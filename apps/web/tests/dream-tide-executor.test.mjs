@@ -475,3 +475,35 @@ test('ordinary furniture receipts attach once at successive autonomous message b
   const furniture=activity.tools.filter(t=>t.tool_name==='library_books').map(t=>t.receipt.furniture.id);
   assert.deepEqual(messages.map(m=>m.furniture_runs[0].id),furniture);
 });
+
+test('wake soil is organized through the shared store, on a separately accounted request',async()=>{
+  const {env,db,cid,opts}=await fixture({allowMessage:true,tokenBudget:22000,toolBudget:5});
+  const {readSoil,writeSoil}=await import('../functions/memory-store.js');
+  await writeSoil(db,cid,{auto_refresh_enabled:true,manual_locked:false});
+  let n=0;
+  const out=await executeDreamTide(env,cid,{...opts,invoke:async(_,payload,label)=>{
+    n++;
+    if(n===1)return response([toolCall('m','dream_send_message',{body:'wake soil source'})]);
+    if(n===2)return response();
+    assert.equal(label,'Elementera Coast Wake Soil');
+    assert.ok(!payload.tools);assert.ok(JSON.stringify(payload.messages).includes('wake soil source'));
+    return {model,usage,choices:[{finish_reason:'stop',message:{content:JSON.stringify({current_text:'wake soil',afterthoughts:[],memory_candidates:[],seed_candidates:[],user_portrait:{should_update:false},self_portrait:{should_update:false}})}}]};
+  }});
+  assert.equal(out.status,'completed');assert.equal(n,3);assert.equal(out.total_tokens,360);
+  assert.equal(out.soil.status,'completed');
+  const h=await readConversationState(db,cid);
+  const last=h.turns.at(-1).assistant.variantsByUserVariant['0'][0];
+  const soil=await readSoil(db,cid);
+  assert.equal(soil.source_assistant_id,last.id);assert.equal(soil.current_text,'wake soil');
+  const activity=(await readDreamActivity(db,cid))[0];
+  assert.equal(activity.steps.at(-1).receipt.purpose,'soil');
+});
+test('wake preserves message when ordinary soil is disabled, without extra request',async()=>{
+  const {env,db,cid,opts}=await fixture({allowMessage:true,tokenBudget:22000,toolBudget:5});
+  const {writeSoil}=await import('../functions/memory-store.js');
+  await writeSoil(db,cid,{auto_refresh_enabled:false});
+  let n=0;
+  const out=await executeDreamTide(env,cid,{...opts,invoke:async()=>++n===1?response([toolCall('m','dream_send_message',{body:'still saved'})]):response()});
+  assert.equal(out.status,'completed');assert.equal(n,2);assert.equal(out.soil.status,'skipped');
+  assert.equal((await readConversationState(db,cid)).turns.at(-1).assistant.variantsByUserVariant['0'][0].content,'still saved');
+});
