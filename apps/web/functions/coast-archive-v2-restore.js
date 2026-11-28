@@ -50,13 +50,14 @@ export async function prepareArchiveChatGroup(db,sessionId,manifest,conversation
   // Raw persisted history is retained byte-for-byte. Refuse records whose visible
   // representation would change under the target's normalizer.
   check(equal(history,normalizeState(history)),'target would normalize or lose original chat fields');
-  const turns=new Set(),variants=new Set(),variantTurns=new Map(),assistantTurns=new Map(),attachmentRefs=new Map(),attachmentTurns=new Map(),snapshotRefs=new Map();
+  const turns=new Set(),variants=new Set(),variantTurns=new Map(),assistantTurns=new Map(),attachmentRefs=new Map(),attachmentTurns=new Map(),snapshotRefs=new Map(),voiceRefs=new Map();
   for(const t of history.turns){
     check(id(t.id)&&!turns.has(t.id),'duplicate turn id');turns.add(t.id);
     for(const v of Object.values(t.assistant.variantsByUserVariant).flat())assistantTurns.set(v.id,t.id);
     for(const v of [...t.user.variants,...Object.values(t.assistant.variantsByUserVariant).flat()]){
       check(id(v.id)&&!variants.has(v.id),'duplicate variant id');variants.add(v.id);variantTurns.set(v.id,t.id);
       for(const a of v.attachments||[]){check(id(a.id),'invalid attachment ref');const old=attachmentRefs.get(a.id);check(!old||equal(old,a),'inconsistent attachment references');attachmentRefs.set(a.id,a);const linked=attachmentTurns.get(a.id)||new Set();linked.add(t.id);attachmentTurns.set(a.id,linked);}
+      for(const clipId of v.voice_ids||[]){check(t.turn_type==='dream_tide'&&v.generation_source==='dream_tide'&&!voiceRefs.has(clipId),'invalid voice message reference');voiceRefs.set(clipId,{turn:t.id,message:v.id});}
       if(v.dogtalk_snapshot_id){check(id(v.dogtalk_snapshot_id),'invalid snapshot reference');const old=snapshotRefs.get(v.dogtalk_snapshot_id);check(!old||old===t.id,'snapshot references different turns');snapshotRefs.set(v.dogtalk_snapshot_id,t.id);}
     }
   }
@@ -84,6 +85,7 @@ export async function prepareArchiveChatGroup(db,sessionId,manifest,conversation
     }else if(r.module==='voice'){
       check(kind==='voice'&&r.media_objects.length===1,'invalid voice record');
       validateDreamMediaOrigin(entry.data.dream_tide,data,'voice');
+      if(data.source==='dream_tide'&&data.message_id!==null){const ref=voiceRefs.get(data.id);check(ref?.turn===data.turn_id&&ref?.message===data.message_id,'autonomous voice message reference missing');voiceRefs.delete(data.id);}
       const d=objects.get(r.media_objects[0]);
       statements.push(...await prepareArchiveVoice(db,data,d,readStagedArchiveChunks(db,sessionId,d.object_sha256),{conversationId:c.id,turns,variantTurns}));voices++;
     }else if(['thinking_soil','thinking_soil_history'].includes(r.module)){
@@ -95,7 +97,7 @@ export async function prepareArchiveChatGroup(db,sessionId,manifest,conversation
       (r.module==='dogtalk_records'?parents:snapshots).push(data);
     }
   }
-  check([...attachmentRefs.keys()].every(k=>foundAttachments.has(k))&&[...snapshotRefs].every(([k,t])=>snapshots.some(s=>s.id===k&&s.source_type==='turn'&&s.source_id===t)),'chat original or historical snapshot missing');
+  check(voiceRefs.size===0&&[...attachmentRefs.keys()].every(k=>foundAttachments.has(k))&&[...snapshotRefs].every(([k,t])=>snapshots.some(s=>s.id===k&&s.source_type==='turn'&&s.source_id===t)),'chat original or historical snapshot missing');
   if(parents.length||snapshots.length)statements.push(...await prepareArchiveDogtalk(db,{records:parents,snapshots},{conversationIds,sourceIds:new Set([...Array.from(turns,t=>'turn:'+t),...(entry.data.dream_tide?.runs||[]).filter(r=>r.conversation_id===c.id).map(r=>'dream_tide:'+r.claim_id)])}));
   check(statements.length<=90,'chat restore exceeds atomic statement budget');
   return {statements,report:{conversation_id:c.id,turns:turns.size,variants:variants.size,attachments:foundAttachments.size,snapshots:snapshots.length,voices,soils,statement_count:statements.length,can_commit:true,scope:'chat_group_only'}};

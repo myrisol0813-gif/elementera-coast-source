@@ -822,3 +822,30 @@ test('wake sticker permission, catalogue, pure sticker delivery and repeated use
   assert.notEqual(msg.attachments[0].id,msg.attachments[1].id);
   for(const a of msg.attachments){assert.equal(a.sticker_delivery.sticker_id,sticker.id);assert.deepEqual(new Uint8Array((await getChatAttachmentRecord(db,cid,a.id)).data),bytes);}
 });
+
+test('wake attaches a real saved voice clip without another synthesis, accepts empty body, rejects reuse',async()=>{
+  const {db,cid}=await fixture({allowMessage:true,allowVoice:true,toolBudget:6,tokenBudget:40000});
+  const {claimDreamTide}=await import('../functions/dream-tide-ledger.js');
+  const {reserveDreamStep,recordDreamStep,reserveDreamTool,recordDreamTool}=await import('../functions/dream-tide-records.js');
+  const {ensureVoiceSchema,voiceClipAudio,listVoiceClips}=await import('../functions/voice-clips.js');
+  const {appendDreamMessage}=await import('../functions/chat-store.js');
+  const claim=await claimDreamTide(db,cid,{now:due,currentModelId:model,busy:false});
+  assert.ok(await reserveDreamStep(db,claim,0,due));assert.ok(await recordDreamStep(db,claim,0,'completed',{},due));
+  assert.ok(await reserveDreamTool(db,claim,0,0,'voice_create',due));
+  await ensureVoiceSchema(db);
+  const id='voice_dream_'+claim.claimId+'_0_0',audio=Uint8Array.from([73,68,51,4,0,0,0,0,0,0,1,2]);
+  await db.prepare("INSERT INTO coast_voice_clips(id,conversation_id,turn_id,message_id,source,model_label,voice_id,text,audio_bytes,created_at) VALUES(?,?,NULL,NULL,'dream_tide',?,?,?,?,?)").bind(id,cid,model,'fixture-voice','fixture voice',audio.length,due).run();
+  await db.prepare('INSERT INTO coast_voice_chunks(clip_id,chunk_index,body_b64) VALUES(?,0,?)').bind(id,Buffer.from(audio).toString('base64')).run();
+  assert.ok(await recordDreamTool(db,claim,0,0,{ok:true,record_id:id},due));
+  assert.ok(await reserveDreamTool(db,claim,0,1,'dream_send_message',due));
+  assert.equal((await appendDreamMessage(db,claim,0,1,'',due,[],[],['voice_dream_foreign_0_0'])).ok,false);
+  const sent=await appendDreamMessage(db,claim,0,1,'',due,[],[],[id]);assert.equal(sent.ok,true);
+  assert.ok(await recordDreamTool(db,claim,0,1,{ok:true,record_id:sent.record_id},due));
+  assert.ok(await reserveDreamTool(db,claim,0,2,'dream_send_message',due));
+  assert.equal((await appendDreamMessage(db,claim,0,2,'',due,[],[],[id])).ok,false);
+  const clip=(await listVoiceClips(db,cid))[0];assert.equal(clip.message_id,sent.record_id);assert.equal(clip.turn_id,sent.turn_id);
+  assert.deepEqual(await voiceClipAudio(db,id),audio);
+  const state=await readConversationState(db,cid),msg=state.turns.at(-1).assistant.variantsByUserVariant['0'][0];assert.deepEqual(msg.voice_ids,[id]);assert.equal(msg.content,'');
+  const {visibleCompletedTurns,soilTurnDigest}=await import('../functions/memory/memory-soil-organizer.js');
+  assert.deepEqual(soilTurnDigest(visibleCompletedTurns(state).at(-1),6000).assistant.voice_ids,[id]);
+});
