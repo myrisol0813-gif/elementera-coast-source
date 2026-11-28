@@ -431,12 +431,12 @@ export async function organizeConversationSoil(env,conversationId,value){
 
 // Internal-only entry: the caller supplies the already authorized, accounted
 // request function. Never expose these callbacks via the owner HTTP route.
-export async function organizeWakeSoil(env,conversationId,{model,assistantId,request,authorize}){
+export async function organizeWakeSoil(env,conversationId,{model,assistantId,request,authorize,includeUserPortrait=false,includeSelfPortrait=false}){
   const state=await readConversationState(env.COAST_CHAT_DB,conversationId);
   const latest=visibleCompletedTurns(state).at(-1);
   if(!assistantId||latest?.assistant?.id!==assistantId||!latest.wake_activity_id||latest.assistant.model_id!==model)
     return {ok:true,skipped:true,reason:'wake_message_not_current'};
-  return organizeConversationSoilInternal(env,conversationId,{model,trigger:'reply',expected_sequence_tail:assistantId,expected_history_revision:state.updated_at},{request,authorize});
+  return organizeConversationSoilInternal(env,conversationId,{model,trigger:'reply',expected_sequence_tail:assistantId,expected_history_revision:state.updated_at},{request,authorize,includeUserPortrait,includeSelfPortrait});
 }
 async function organizeConversationSoilInternal(env, conversationId, value, wake=null) {
   const landing = value.trigger === 'landing';
@@ -459,7 +459,7 @@ async function organizeConversationSoilInternal(env, conversationId, value, wake
     readUserPortrait(env.COAST_CHAT_DB),
     readGlobalExcerpt(env.COAST_CHAT_DB),
   ]);
-  const portraits = { user: userPortrait, self: selfPortrait };
+  const portraits = { user: !wake||wake.includeUserPortrait?userPortrait:null, self: !wake||wake.includeSelfPortrait?selfPortrait:null };
   if (oldSoil.manual_locked) {
     return { ok: true, skipped: true, reason: 'manual_locked', soil: oldSoil };
   }
@@ -648,8 +648,8 @@ async function organizeConversationSoilInternal(env, conversationId, value, wake
 
   if(wake)await wake.authorize();
   const [userPortraitCandidate, selfPortraitCandidate] = await Promise.all([
-    createPortraitRevision('user', userPortrait, userPortraitProposal),
-    createPortraitRevision('self', selfPortrait, selfPortraitProposal),
+    createPortraitRevision('user', portraits.user, userPortraitProposal),
+    createPortraitRevision('self', portraits.self, selfPortraitProposal),
   ]);
 
   const portraitSoilSummary = (candidate, proposal) => candidate ? {
