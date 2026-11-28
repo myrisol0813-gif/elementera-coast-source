@@ -122,7 +122,8 @@ export async function buildDreamContext(db,claim,settings,now,env={COAST_CHAT_DB
 export async function buildDreamToolContext(env,claim,actual,now){
     const db=env.COAST_CHAT_DB,cid=claim.conversationId,currentModelId=claim.modelId,e=actual.execution;
     const windowSettings=(await readConversationState(db,cid)).context_settings||{};
-    const toolContext={cross_window_mode:e.allowCrossWindow&&windowSettings.cross_window_auto===true?'model_decides':'off',dream_readback_enabled:e.allowDreamReadback&&windowSettings.dream_readback_enabled===true,permission:'owner',surface:'main_chat',env,conversation_id:cid,source_turn_id:null,
+    const soilEnabled=(e.allowSelfPortraitProposal||e.allowUserPortraitProposal)?(await readSoil(db,cid)).auto_refresh_enabled===true:false;
+    const toolContext={global_excerpt_write_enabled:soilEnabled&&e.includeSelfPortrait===true&&e.allowSelfPortraitProposal===true&&(await readGlobalExcerpt(db)).write_enabled===true,user_portrait_write_enabled:soilEnabled&&e.includeUserPortrait===true&&e.allowUserPortraitProposal===true&&(await readUserPortrait(db)).write_enabled===true,cross_window_mode:e.allowCrossWindow&&windowSettings.cross_window_auto===true?'model_decides':'off',dream_readback_enabled:e.allowDreamReadback&&windowSettings.dream_readback_enabled===true,permission:'owner',surface:'main_chat',env,conversation_id:cid,source_turn_id:null,
       model_label:currentModelId,local_date:localClock(now,actual.timeZone).day,autonomous_activity:true,autonomous_claim:claim,autonomous_tool_names:dreamToolNames(actual).filter(name=>name!=='voice_create'||autonomousVoiceConfigured(env)),
       independent_web_enabled:e.allowWeb===true};
     const common=resolveToolSelection(toolContext).modelVisibleTools.map(t=>t.function.name==='create_diary'?{...t,function:{...t.function,description:'可选：创建自己的日记，追加而不替换既有日记。',parameters:{...t.function.parameters,properties:Object.fromEntries(Object.entries(t.function.parameters.properties).filter(([k])=>!['replace_id','conflict_mode'].includes(k)))}}}:t.function.name==='create_moment'?{...t,function:{...t.function,description:'可选：在海岸内部新增自己的动态，不外发。'}}:t.function.name==='library_write'?{
@@ -261,6 +262,7 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
               if(name==='library_write'&&value?.note?.id)result.record_id=value.note.id;
               if(['create_moment','create_diary','moment_comment','moment_like'].includes(name)&&value?.record_id)result.record_id=value.record_id;
               if(['calendar_create','voice_create'].includes(name)&&value?.id)result.record_id=value.id;
+              if(['global_excerpt_propose','user_portrait_propose'].includes(name)&&value?.candidate_id)result.record_id=value.candidate_id;
               const encoded=JSON.stringify(value);
               result=encoded.length<=24000?{ok:value?.ok!==false,data:value,...(result.record_id?{record_id:result.record_id}:{})}:result.record_id?{ok:true,record_id:result.record_id,reason:'saved_result_body_omitted'}:{ok:false,reason:'result_too_large'};
               activities.push({kind:name,ok:result.ok});
