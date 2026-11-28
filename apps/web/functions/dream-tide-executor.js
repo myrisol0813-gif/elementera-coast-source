@@ -5,7 +5,7 @@ import {dreamExecutionConfig,reserveDreamStep,recordDreamStep,reserveDreamTool,r
 import {prepareFormalChat} from './models/model-payload.js';
 import {requestOpenRouter} from './models/model-formal-chat.js';
 import {normalizeUsage,normalizeToolCalls} from './models/model-validation.js';
-import {readConversationState} from './chat-store.js';
+import {readConversationState,appendDreamMessage} from './chat-store.js';
 import {readCustomInstructions,readUserPortrait,readGlobalExcerpt} from './memory-store.js';
 import {buildRealityContext} from './reality-context.js';
 import {localClock} from './dream-tide-schedule.js';
@@ -22,6 +22,7 @@ const integer={type:'integer'},string={type:'string'};
 const toolsFor=(cfg,extraAllowed)=>[
   ...(cfg.readHistory?[tool('dream_read_history','自行选读本窗口完整历史轮次，从零开始分页；since_previous 仅返回两次唤醒之间的对话。',{mode:{type:'string',enum:['window','since_previous']},start:integer,count:integer},['mode','start','count'])]:[]),
   ...(cfg.allowMemoryCandidate?[tool('dream_memory_candidate','可选：提议待屋主确认的记忆或种子，不写入正式记忆。只写候选本身，不伪造聊天来源。',{title:{type:'string',maxLength:120},content:{type:'string',maxLength:2000},destination:{type:'string',enum:['memory','seed']}},['title','content','destination'])]:[]),
+  ...(cfg.allowMessage?[tool('dream_send_message','可选：向当前聊天窗口发送一条正式助手消息。发出后可以继续活动，也可以不发。正文 1–12000 字符，计入工具预算。',{body:{type:'string',minLength:1,maxLength:12000}},['body'])]:[]),
   ...(cfg.writeNote?[tool('dream_write_note','可选：写一封独立自主手记，屋主可以稍后回复。不必写，也不发送普通聊天消息。',{body:string},['body'])]:[]),
   ...(extraAllowed?[tool('dream_schedule_extra','可选：安排一次未来额外唤醒，时间为带时区的 ISO 8601 字符串。不会立即执行。',{at:string},['at'])]:[]),
 ];
@@ -184,6 +185,8 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
             }else if(name==='dream_memory_candidate'&&exact(a,['title','content','destination'])){
               const value=await proposeDreamMemory(db,a,{...toolContext,autonomous_event:{step:index,index:callIndex}},clock());
               result={ok:true,data:value,...(value.id?{record_id:value.id}:{})};activities.push({kind:name,ok:true});
+            }else if(name==='dream_send_message'&&exact(a,['body'])){
+              result=await appendDreamMessage(db,claim,index,callIndex,a.body,clock());activities.push({kind:name,ok:result.ok});
             }else if(name==='dream_write_note'&&exact(a,['body'])){
               result={ok:await writeDreamNote(db,claim,a.body,clock())};activities.push({kind:'note',ok:result.ok});
             }else if(name==='dream_schedule_extra'&&exact(a,['at'])&&typeof a.at==='string'&&/(Z|[+-]\d{2}:\d{2})$/.test(a.at)&&extraAt===null){
