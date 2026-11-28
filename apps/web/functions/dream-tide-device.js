@@ -1,3 +1,4 @@
+import {reserveWakeDogtalkSnapshot,confirmWakeDogtalkDelivery} from './dogtalk-store.js';
 import {organizeWakePlanSoil} from './memory/memory-soil-organizer.js';
 import {estimateWireInputTokens} from './context-budget.js';
 import {claimDreamTide,dreamTideClaimAuthorized,heartbeatDreamTide,recoverDreamTide,recordDreamPhase} from './dream-tide-ledger.js';
@@ -47,7 +48,7 @@ export async function claimDeviceDream(env,cid,{revision,modelId,now=Date.now(),
     const context=await buildDreamContext(db,claim,actual,now,env,actual.execution.toolBudget?allowed:[]);
     phase='claim_response_ready';
     if(!await recordDreamPhase(db,claim,phase,clock()))throw new Error('revoked');
-    const saved=await stmt(db,`UPDATE dream_tide_runs SET result_json=json_set(COALESCE(result_json,'{}'),'$.context',json(?)) WHERE claim_id=? AND conversation_id=? AND arm_revision=? AND status='running' AND EXISTS(SELECT 1 FROM dream_tide_arms WHERE conversation_id=? AND revision=? AND enabled=1)`,JSON.stringify(context.contextReceipt),claim.claimId,cid,claim.revision,cid,claim.revision).run();
+    const saved=await stmt(db,`UPDATE dream_tide_runs SET result_json=json_set(COALESCE(result_json,'{}'),'$.context',json(?),'$.dogtalk_reference',json(?)) WHERE claim_id=? AND conversation_id=? AND arm_revision=? AND status='running' AND EXISTS(SELECT 1 FROM dream_tide_arms WHERE conversation_id=? AND revision=? AND enabled=1)`,JSON.stringify(context.contextReceipt),JSON.stringify(context.dogtalkReference),claim.claimId,cid,claim.revision,cid,claim.revision).run();
     if(saved.meta.changes!==1)throw Error('revoked');
     return {status:'claimed',claim,settings:actual,context,tools:actual.execution.toolBudget?allowed:[]};
   }catch{
@@ -213,7 +214,10 @@ export async function deviceDreamAction(env,cid,value,now=Date.now(),clock=Date.
     const events=await toolRows(db,claim);
     if(events.some(r=>r.status==='claimed')||rows.some(r=>r.device_dispatch_done!==1))return failure('tool_unconfirmed');
     const reserved=await reserveDreamStep(db,claim,index,now);
-    if(reserved)await recordDreamPhase(db,claim,'request_reserved',now);
+    if(reserved){
+      if(index===0&&claim.diagnostics.dogtalk_reference){try{await reserveWakeDogtalkSnapshot(db,claim,claim.diagnostics.dogtalk_reference,now);}catch{await recordDreamStep(db,claim,index,'failed',{usage:null,cost:null,error_type:'wake_dogtalk_changed'},now);return failure('wake_dogtalk_changed');}}
+      await recordDreamPhase(db,claim,'request_reserved',now);
+    }
     return {ok:reserved};
   }
   if(value.action==='step'){
@@ -225,6 +229,11 @@ export async function deviceDreamAction(env,cid,value,now=Date.now(),clock=Date.
     if(finish==='failed'&&Number.isInteger(value.http_status)&&value.http_status>=100&&value.http_status<=599)receipt.http_status=value.http_status;
     if(finish==='failed')receipt.error_type=typeof value.reason==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(value.reason)?value.reason:'plan_request_unconfirmed';
     if(!await recordDreamStep(db,claim,index,finish==='failed'?'failed':'completed',receipt,now))return failure('step_unconfirmed');
+    if(index===0&&finish!=='failed'&&await dreamTideClaimAuthorized(db,claim)){
+      const context={...claim.diagnostics.context,stage:'provider_response_received'};
+      if(claim.diagnostics.dogtalk_reference)context.dogtalk=await confirmWakeDogtalkDelivery(db,claim,claim.diagnostics.dogtalk_reference,now);
+      await stmt(db,"UPDATE dream_tide_runs SET result_json=json_remove(json_set(result_json,'$.context',json(?)),'$.dogtalk_reference') WHERE claim_id=? AND status='running'",JSON.stringify(context),claim.claimId).run();
+    }
     await recordDreamPhase(db,claim,'tool_dispatch',now);
     const results=[];
     const after=usage&&totals([...rows.slice(0,-1),{status:'completed',receipt_json:JSON.stringify(receipt)}]);
