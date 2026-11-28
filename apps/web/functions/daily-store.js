@@ -1,4 +1,4 @@
-import {insertAutonomousRecord} from './dream-tide-write-fence.js';
+import {insertAutonomousRecord,prepareAutonomousRecord} from './dream-tide-write-fence.js';
 import { ensureDailySchema } from './daily-schema.js';
 import { validateCoastIdentity } from './coast-identity.js';
 
@@ -141,11 +141,19 @@ export async function patchMoment(db, id, value = {}) {
   updates.push('updated_at = ?'); params.push(Date.now(), row.id); await run(db, `UPDATE daily_moments SET ${updates.join(', ')} WHERE id = ?`, params); return getMoment(db, row.id);
 }
 export async function deleteMoment(db, id) { await ensureDailySchema(db); const row = await requireMomentRow(db, id); await run(db, 'DELETE FROM daily_moment_comments WHERE moment_id = ?', [row.id]); await run(db, 'DELETE FROM daily_moment_likes WHERE moment_id = ?', [row.id]); await run(db, 'DELETE FROM daily_moments WHERE id = ?', [row.id]); return momentFromRow(row); }
-export async function addMomentComment(db, id, value = {}) {
+export async function addMomentComment(db, id, value = {}, wake=null) {
   await ensureDailySchema(db); const momentId = (await requireMomentRow(db, id)).id; const text = clip(value.text, 2000);
   if (!text) throw new DailyStoreError('empty_comment', '评论不能为空。', 400);
-  const commentId = cleanId(value.id, 'moment_comment');
+  const commentId = wake?cleanId('moment_comment_dream_'+wake.autonomous_claim.claimId+'_'+wake.autonomous_event.step+'_'+wake.autonomous_event.index,'moment_comment'):cleanId(value.id, 'moment_comment');
   const usage = normalizeUsage(value.usage);
+  if(wake){
+    const now=Date.now(), args=[commentId,momentId,'api',text,clip(value.model_id,180)||null,usage?JSON.stringify(usage):null,now];
+    const insert=prepareAutonomousRecord(db,'INSERT OR IGNORE INTO daily_moment_comments (id,moment_id,author,text,model_id,usage_json,created_at) SELECT ?,?,?,?,?,?,?',args,wake,'allowDailyInteract','moment_comment');
+    const touch=prepareAutonomousRecord(db,"UPDATE daily_moments SET updated_at=? WHERE id=? AND status='published'",[now,momentId],wake,'allowDailyInteract','moment_comment',{hasWhere:true});
+    const results=await db.batch([touch,insert]);
+    if(results[0].meta.changes!==1)throw new DailyStoreError('tool_forbidden','自主互动权限已撤回。',403);
+    return {...await getMoment(db,momentId,'api'),wake_comment_id:commentId};
+  }
   await run(db, `INSERT OR IGNORE INTO daily_moment_comments (id, moment_id, author, text, model_id, usage_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, [
     commentId,
     momentId,
@@ -162,8 +170,17 @@ export async function deleteMomentComment(db, id, commentId) {
   const row = await first(db, 'SELECT id FROM daily_moment_comments WHERE id = ? AND moment_id = ?', [cleanCommentId, momentId]); if (!row) throw new DailyStoreError('moment_comment_not_found', '这条评论不存在。', 404);
   await run(db, 'DELETE FROM daily_moment_comments WHERE id = ? AND moment_id = ?', [cleanCommentId, momentId]); await run(db, 'UPDATE daily_moments SET updated_at = ? WHERE id = ?', [Date.now(), momentId]); return getMoment(db, momentId);
 }
-export async function setMomentLike(db, id, liked, actorValue = 'owner') {
+export async function setMomentLike(db, id, liked, actorValue = 'owner', wake=null) {
   await ensureDailySchema(db); const momentId = (await requireMomentRow(db, id)).id; const actor = enumValue(actorValue, AUTHORS, 'owner', '点赞者');
+  if(wake){
+    if(typeof liked!=='boolean'||actor!=='api')throw new DailyStoreError('invalid_like','自主活动仅能改变模型自己的点赞。',400);
+    const now=Date.now();
+    const touch=prepareAutonomousRecord(db,"UPDATE daily_moments SET updated_at=? WHERE id=? AND status='published'",[now,momentId],wake,'allowDailyInteract','moment_like',{hasWhere:true});
+    const change=liked?prepareAutonomousRecord(db,'INSERT OR IGNORE INTO daily_moment_likes (moment_id,actor,created_at) SELECT ?,?,?',[momentId,actor,now],wake,'allowDailyInteract','moment_like'):prepareAutonomousRecord(db,'DELETE FROM daily_moment_likes WHERE moment_id=? AND actor=?',[momentId,actor],wake,'allowDailyInteract','moment_like',{hasWhere:true});
+    const results=await db.batch([touch,change]);
+    if(results[0].meta.changes!==1)throw new DailyStoreError('tool_forbidden','自主互动权限已撤回。',403);
+    return getMoment(db,momentId,actor);
+  }
   if (liked) await run(db, `INSERT OR IGNORE INTO daily_moment_likes (moment_id, actor, created_at) VALUES (?, ?, ?)`, [momentId, actor, Date.now()]);
   else await run(db, 'DELETE FROM daily_moment_likes WHERE moment_id = ? AND actor = ?', [momentId, actor]);
   await run(db, 'UPDATE daily_moments SET updated_at = ? WHERE id = ?', [Date.now(), momentId]); return getMoment(db, momentId, actor);

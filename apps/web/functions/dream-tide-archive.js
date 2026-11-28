@@ -96,12 +96,18 @@ export function validateDreamMediaOrigin(archive,row,kind){
   const prefix=kind==='voice'?'voice_dream_':'att_dream_';
   const independent=String(row.id).startsWith(prefix)||kind==='voice'&&row.source==='dream_tide';
   if(!independent)return;
-  check(row.turn_id===null&&(kind==='voice'?row.message_id===null&&row.source==='dream_tide':row.kind==='image'),'invalid autonomous media origin');
+  check(kind==='voice'?row.id.startsWith(prefix)&&row.source==='dream_tide'&&((row.turn_id===null&&row.message_id===null)||(typeof row.turn_id==='string'&&typeof row.message_id==='string'&&row.message_id===row.turn_id.replace(/^turn_dream_/,'msg_dream_')&&row.turn_id.startsWith('turn_dream_'))):row.kind==='image','invalid autonomous media origin');
   const name=kind==='voice'?'voice_create':'image_generate';
   const event=archive?.tools?.find(e=>e.tool_name===name&&row.id===prefix+e.claim_id+'_'+e.step_index+'_'+e.call_index);
   check(event&&archive.runs.some(r=>r.claim_id===event.claim_id&&r.conversation_id===row.conversation_id),'autonomous media activity missing');
   const receipt=event.receipt_json==null?null:JSON.parse(event.receipt_json);
   check(!receipt?.record_id||receipt.record_id===row.id,'autonomous media receipt differs');
+  if(row.turn_id!==null){
+    check(event.status==='completed'&&receipt?.record_id===row.id,'autonomous image generation unconfirmed');
+    check(archive.tools.some(send=>send.claim_id===event.claim_id&&send.tool_name==='dream_send_message'&&
+      row.turn_id==='turn_dream_'+send.claim_id+'_'+send.step_index+'_'+send.call_index&&
+      (send.step_index>event.step_index||send.step_index===event.step_index&&send.call_index>event.call_index)),'autonomous media send event missing');
+  }
 }
 // Prepared statements participate in the existing atomic chat restore. No
 // original permission survives; even an archive of an enabled window creates

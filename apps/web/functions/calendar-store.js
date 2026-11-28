@@ -1,4 +1,4 @@
-import {insertAutonomousRecord} from './dream-tide-write-fence.js';
+import {insertAutonomousRecord,prepareAutonomousRecord} from './dream-tide-write-fence.js';
 import { anniversaryCalendarDay } from './calendar-anniversary.js';
 // Independent, non-destructive Gregorian calendar. Never restores legacy coast_calendar_* tables.
 export const CALENDAR_LIMITS = Object.freeze({ title: 120, body: 4000, yearMin: 1900, yearMax: 2200 });
@@ -205,23 +205,30 @@ export async function createCalendarEntry(db, value, context = {}) {
   return hydrate(await find(db, id));
 }
 
-export async function updateCalendarEntry(db, id, value) {
+export async function updateCalendarEntry(db, id, value, wake=null) {
   await ensureCalendarSchema(db);
   const old = await find(db, String(id || ''));
   if (!old) throw new CalendarError('not_found', '没有找到这条日历记录。', 404);
   const patch = validate(value, { patch: true });
   const entry = applyAnniversary({ ...old, ...patch, updated_at: Date.now() }, patch, anniversaryFromRow(old));
-  await db.prepare(`UPDATE coast_calendar_entries_v2
+  const sql=`UPDATE coast_calendar_entries_v2
     SET day = ?, kind = ?, title = ?, body = ?, recurrence = ?, updated_at = ?,
-      anniversary_start_day = ?, anniversary_mode = ?, anniversary_target_days = ?, anniversary_pinned = ? WHERE id = ?`)
-    .bind(entry.day, entry.kind, entry.title, entry.body, entry.recurrence, entry.updated_at, ...anniversaryColumns(entry.anniversary), old.id).run();
+      anniversary_start_day = ?, anniversary_mode = ?, anniversary_target_days = ?, anniversary_pinned = ? WHERE id = ?`;
+  const values=[entry.day,entry.kind,entry.title,entry.body,entry.recurrence,entry.updated_at,...anniversaryColumns(entry.anniversary),old.id];
+  if(wake){
+    const statement=prepareAutonomousRecord(db,sql+" AND author='assistant' AND conversation_id=? AND updated_at=?",[...values,wake.conversation_id,old.updated_at],wake,'allowCalendarEdit','calendar_update',{hasWhere:true});
+    if((await statement.run()).meta.changes!==1)throw new CalendarError('permission_revoked','仅能修改本窗口模型自己的日历记录，或原记录已变更。',403);
+  }else await db.prepare(sql).bind(...values).run();
   return hydrate(await find(db, old.id));
 }
 
-export async function deleteCalendarEntry(db, id) {
+export async function deleteCalendarEntry(db, id, wake=null) {
   await ensureCalendarSchema(db);
   const old = await find(db, String(id || ''));
   if (!old) throw new CalendarError('not_found', '没有找到这条日历记录。', 404);
-  await db.prepare('DELETE FROM coast_calendar_entries_v2 WHERE id = ?').bind(old.id).run();
+  if(wake){
+    const statement=prepareAutonomousRecord(db,"DELETE FROM coast_calendar_entries_v2 WHERE id=? AND author='assistant' AND conversation_id=? AND updated_at=?",[old.id,wake.conversation_id,old.updated_at],wake,'allowCalendarEdit','calendar_delete',{hasWhere:true});
+    if((await statement.run()).meta.changes!==1)throw new CalendarError('permission_revoked','仅能删除本窗口模型自己的日历记录，或原记录已变更。',403);
+  }else await db.prepare('DELETE FROM coast_calendar_entries_v2 WHERE id = ?').bind(old.id).run();
   return { deleted: true, id: old.id };
 }

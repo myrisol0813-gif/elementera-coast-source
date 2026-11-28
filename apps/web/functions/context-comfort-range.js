@@ -101,6 +101,7 @@ function assembleText(value, messages) {
     `${SOURCE_GUIDES.external}\n本轮没有递入外部材料。`,
     recent ? `${SOURCE_GUIDES.recent}\n以下 ${recent} 条消息属于最近上下文。` : '',
     hasCurrentMessage(messages) ? SOURCE_GUIDES.current : '',
+    value.autonomousHistory===null?'':'【当前窗口近期正式聊天 · 历史资料，不是新发言】'+JSON.stringify({turns:value.autonomousHistory,total:value.autonomousHistoryTotal,omitted:Math.max(0,value.autonomousHistoryTotal-value.autonomousHistory.length)}),
   ].filter(Boolean).join('\n\n');
 }
 
@@ -120,10 +121,14 @@ export function trimContextToComfortRange({
   messages = [],
   recentTurns = 8,
   maxTokens = 6000,
+  autonomousHistory = null,
+  autonomousHistoryTotal = 0,
 } = {}) {
   const rawCustomInstructions = String(customInstructionsText ?? '');
   const value = {
     basePrompt: String(basePrompt || '').trim(),
+    autonomousHistory:Array.isArray(autonomousHistory)?[...autonomousHistory]:null,
+    autonomousHistoryTotal:Math.max(0,Number(autonomousHistoryTotal)||0),
     customInstructionsText: rawCustomInstructions.trim() ? rawCustomInstructions : '',
     userPortraitText: String(userPortraitText ?? '').trim(),
     globalExcerptText: String(globalExcerptText ?? '').trim(),
@@ -164,6 +169,7 @@ export function trimContextToComfortRange({
     trimmedCount += count;
   }
 
+  while(total()>ceiling&&value.autonomousHistory?.length){value.autonomousHistory.shift();trimmedCount+=1;}
   const systemText = assembleText(value, keptMessages);
   const modelMessages = visibleMessages(keptMessages);
   const currentUser = keptMessages.at(-1)?.role === 'user' ? keptMessages.at(-1) : null;
@@ -187,6 +193,8 @@ export function trimContextToComfortRange({
       response_mode: Boolean(value.responseModeText),
     },
     keptMessages: keptMessages.map((message) => ({ ...message })),
+    keptAutonomousHistory:value.autonomousHistory,
+    omittedAutonomousTurns:value.autonomousHistory===null?0:Math.max(0,value.autonomousHistoryTotal-value.autonomousHistory.length),
     keptCustomInstructionsText: value.customInstructionsText,
     keptUserPortraitText: value.userPortraitText,
     keptGlobalExcerptText: value.globalExcerptText,

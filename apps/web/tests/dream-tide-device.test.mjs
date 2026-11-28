@@ -46,9 +46,9 @@ test('revoked revision cannot claim a device activity',async()=>{
 });
 
 const key='a'.repeat(64),usage={total_tokens:321,prompt_tokens:200,completion_tokens:121};
-async function armedFixture(){
+async function armedFixture(overrides={}){
   const f=await fixture();
-  const s=await configureDreamTide(f.db,f.cid,{...config,allowExtra:true,execution:{...config.execution,extraPerDay:2}},modelId,{expectedRevision:f.opts.revision,enable:true,now:due-86400000,deviceGrant:{digest:await deviceKeyDigest(key),requestLimit:4}});
+  const s=await configureDreamTide(f.db,f.cid,{...config,allowExtra:true,execution:{...config.execution,extraPerDay:2,...overrides}},modelId,{expectedRevision:f.opts.revision,enable:true,now:due-86400000,deviceGrant:{digest:await deviceKeyDigest(key),requestLimit:4}});
   const base={revision:s.revision,modelId,deviceKey:key};
   const send=(value)=>deviceDreamAction(f.env,f.cid,{...base,...value},due,()=>due);
   return {...f,send,base};
@@ -179,4 +179,85 @@ test('activity GET recovers only stale claims and reports the durable reason',as
   const res=await routeChatApi(new Request('https://coast.test/api/chat/dream-tide/activity?conversation_id='+cid),env);
   assert.equal(res.status,200);const data=await res.json();assert.equal(data.items[0].status,'interrupted');
   assert.equal(data.items[0].result.reason,'heartbeat_expired');assert.equal(data.items[0].steps.length,0);
+});
+
+test('device soil uses a single additional reserved plan request and real message identity',async()=>{
+  const {db,cid,env,opts}=await fixture();
+  const {writeSoil,readSoil}=await import('../functions/memory-store.js');
+  await writeSoil(db,cid,{auto_refresh_enabled:true,manual_locked:false});
+  const s=await configureDreamTide(db,cid,{...config,execution:{...config.execution,allowMessage:true,tokenBudget:22000}},modelId,{expectedRevision:opts.revision,enable:true,now:due-86400000,deviceGrant:{digest:await deviceKeyDigest(key),requestLimit:4}});
+  const base={revision:s.revision,modelId,deviceKey:key};
+  const send=v=>deviceDreamAction(env,cid,{...base,...v},due,()=>due);
+  const started=await send({action:'claim'});assert.equal(started.ok,true);
+  const action=v=>send({claim_id:started.claim.claimId,...v});
+  assert.equal((await action({action:'reserve',step:0})).ok,true);
+  const sent=await action({action:'step',step:0,finish:'tool_calls',usage,calls:[call('m','dream_send_message',{body:'a real wake message'})]});
+  const mid=JSON.parse(sent.results[0].content).record_id;assert.ok(mid);
+  assert.equal((await action({action:'reserve',step:1})).ok,true);
+  assert.equal((await action({action:'step',step:1,finish:'stop',usage,calls:[]})).ok,true);
+  const prepared=await action({action:'soil_prepare'});assert.equal(prepared.ok,true);assert.equal(prepared.step,2);assert.ok(prepared.prompt.includes('a real wake message'));
+  assert.equal((await action({action:'soil_prepare'})).ok,false);
+  assert.equal((await action({action:'step',step:2,finish:'stop',usage,calls:[]})).ok,false);
+  const body={action:'soil_commit',step:2,finish:'stop',usage,result_text:JSON.stringify({current_text:'prepared soil',afterthoughts:[],memory_candidates:[],seed_candidates:[],user_portrait:{should_update:false},self_portrait:{should_update:false}})};
+  const committed=await action(body);assert.equal(committed.ok,true);assert.equal(committed.soil.status,'completed');
+  assert.equal((await action(body)).ok,false);
+  const soil=await readSoil(db,cid);assert.equal(soil.source_assistant_id,mid);assert.equal(soil.current_text,'prepared soil');
+  assert.equal((await action({action:'finish',completed:true})).status,'completed');
+  const run=await db.prepare('SELECT result_json FROM dream_tide_runs WHERE claim_id=?').bind(started.claim.claimId).first();
+  const receipt=JSON.parse(run.result_json);assert.equal(receipt.requests_reserved,3);assert.equal(receipt.total_tokens,963);assert.equal(receipt.soil.status,'completed');
+});
+
+test('device historical pixels require explicit vision and revalidate at next reservation',async()=>{
+  for(const mode of ['unknown','success','changed']){
+    const {db,cid,send}=await armedFixture({readHistory:true,includeHistoryAttachments:true,allowHistoryImageRead:true,tokenBudget:24000});
+    const {ensureChatAttachmentSchema}=await import('../functions/chat-attachments.js');
+    const {writeConversationState,readConversationState}=await import('../functions/chat-store.js');
+    const {readDreamActivity}=await import('../functions/dream-tide-records.js');
+    const bytes=Uint8Array.from([137,80,78,71,13,10,26,10,...Array(16).fill(0)]),id='att-device-history-image';
+    await ensureChatAttachmentSchema(db);
+    await db.prepare("INSERT INTO chat_attachments(id,conversation_id,turn_id,kind,name,mime,size,data,created_at,updated_at) VALUES(?,?,?,'image','fixture.png','image/png',?,?,?,?)").bind(id,cid,'turn-one',bytes.length,bytes,due-10,due-10).run();
+    await writeConversationState(db,cid,{turns:[{id:'turn-one',user:{variants:[{id:'u-one',content:'old image',attachments:[{id,type:'image',name:'fixture.png',mime:'image/png',size:bytes.length,storage_key:'chat-attachment:'+id}]}]}}]});
+    const started=await send({action:'claim',history_vision:mode!=='unknown'});assert.equal(started.ok,true);
+    assert.equal(started.tools.some(t=>t.function.name==='dream_read_history_image'),mode!=='unknown');
+    const action=v=>send({claim_id:started.claim.claimId,...v});
+    assert.equal((await action({action:'reserve',step:0})).ok,true);
+    const result=await action({action:'step',step:0,finish:'tool_calls',usage,calls:[call('i','dream_read_history_image',{start:0,message_id:'u-one',attachment_id:id})]});
+    assert.equal(result.ok,true);
+    if(mode==='unknown'){assert.equal(result.images.length,0);assert.equal(JSON.parse(result.results[0].content).ok,false);continue;}
+    assert.equal(result.images.length,1);assert.equal(result.images[0].id,id);
+    assert.deepEqual(new Uint8Array(Buffer.from(result.images[0].message.content[1].image_url.url.split(',')[1],'base64')),bytes);
+    assert.ok(!JSON.stringify(result.results).includes('data:image/'));
+    if(mode==='changed'){
+      const h=await readConversationState(db,cid);h.turns[0].user.variants[0].hidden=true;
+      await writeConversationState(db,cid,h);
+      assert.equal((await action({action:'reserve',step:1,image_ids:[id]})).ok,false);continue;
+    }
+    assert.equal((await action({action:'reserve',step:1,image_ids:[]})).ok,false);
+    assert.equal((await action({action:'reserve',step:1,image_ids:[id]})).ok,true);
+    assert.equal((await action({action:'step',step:1,finish:'stop',usage,calls:[]})).ok,true);
+    assert.equal((await action({action:'finish',completed:true})).status,'completed');
+    const activity=(await readDreamActivity(db,cid))[0];
+    assert.ok(activity.steps.some(s=>s.receipt?.image_readback_accepted?.includes(id)));
+    assert.ok(!JSON.stringify(activity).includes('data:image/'));
+  }
+});
+
+test('schedule-only save keeps exact device authorization but fences old configuration revisions',async()=>{
+  const {db,cid,env,base}=await armedFixture();
+  const {readDreamSettings}=await import('../functions/dream-tide-ledger.js');
+  const {deviceGrant}=await import('../functions/dream-tide-device.js');
+  const {routeDreamTide}=await import('../functions/dream-tide-api.js');
+  const original=await readDreamSettings(db,cid);
+  const save=async (configuration,revision=original.revision)=>routeDreamTide(new Request('https://coast.example/api/chat/dream-tide',{method:'POST',headers:{'Content-Type':'application/json','Origin':'https://coast.example'},body:JSON.stringify({conversation_id:cid,revision,action:'save',modelId,config:configuration})}),env);
+  const updated=(await (await save({...original.config,dailyTime:'10:00'})).json()).settings;
+  assert.notEqual(updated.revision,original.revision);assert.equal(updated.authorizationRevision,base.revision);
+  assert.equal(await deviceGrant(db,cid,base.revision,key),null);
+  assert.equal((await deviceGrant(db,cid,updated.revision,key)).device_request_limit,4);
+  assert.equal(await deviceGrant(db,cid,updated.revision,'b'.repeat(64)),null);
+  await assert.rejects(()=>save({...updated.config,execution:{...updated.config.execution,tokenBudget:16000}},updated.revision),e=>e.type==='dream_reauthorization_required');
+  assert.equal((await readDreamSettings(db,cid)).revision,updated.revision);
+  const {readDreamArchive}=await import('../functions/dream-tide-archive.js');
+  assert.equal(JSON.stringify(await readDreamArchive(db,cid)).includes('authorizationRevision'),false);
+  assert.equal(await disarmDreamTide(db,cid,updated.revision),true);
+  assert.equal(await deviceGrant(db,cid,updated.revision,key),null);
 });

@@ -1,3 +1,4 @@
+import {listWorldbookEntries} from './worldbook.js';
 import {apiModelPartnerIdentity} from './coast-identity.js';
 import { readDreamChatHistory } from './dream-tide-readback.js';
 import { independentWebAllowed, independentSearch, independentRead } from './independent-web.js';
@@ -95,11 +96,20 @@ function parseArguments(value) {
 function dailyHandler(kind) {
   return async (db, input, context) => {
     if(context.autonomous_activity===true){
-      if(!context.autonomous_claim||!['moment','diary'].includes(kind))throw new ToolRegistryError('tool_forbidden','自主活动只可新建已授权的日常记录。',403);
+      if(!context.autonomous_claim||!['moment','diary','comment','like'].includes(kind))throw new ToolRegistryError('tool_forbidden','自主活动只可新建已授权的日常记录。',403);
       const args=parseArguments(input?.function?.arguments??input);
       const trusted={author:'api',source:'chat_tool',conversation_id:context.conversation_id,source_turn_id:null,
         tool_call_id:context.tool_call_id,identity:apiModelPartnerIdentity({model_label:context.model_label}),
         autonomous_claim:context.autonomous_claim,autonomous_event:context.autonomous_event};
+      if(kind==='comment'||kind==='like'){
+        if(typeof args.moment_id!=='string'||!args.moment_id.trim())throw new ToolRegistryError('invalid_arguments','请选择实际动态编号。');
+        if(kind==='comment'){
+          const moment=await addMomentComment(db,args.moment_id,{text:args.text,author:'api',model_id:context.model_label},trusted);
+          return {kind:'moment_comment',target_moment_id:args.moment_id,record_id:moment.wake_comment_id,moment};
+        }
+        if(typeof args.liked!=='boolean')throw new ToolRegistryError('invalid_arguments','点赞状态必须是布尔值。');
+        return {kind:'moment_like',target_moment_id:args.moment_id,record_id:args.moment_id,moment:await setMomentLike(db,args.moment_id,args.liked,'api',trusted)};
+      }
       const value={...args,date:args.date||context.local_date};
       return kind==='moment'?dailyWriteReceipt('moment',await createMoment(db,value,trusted)):
         dailyWriteReceipt('diary',await createDiary(db,{...value,conflict_mode:'append'},trusted));
@@ -132,13 +142,13 @@ const crossWindowBaseGate = (context) => context.permission === 'owner'
 const crossWindowLetterGate = (context) => crossWindowBaseGate(context)
   && context.cross_window_mode === 'model_decides';
 const crossWindowKeywordGate = (context) => crossWindowBaseGate(context)
-  && context.cross_window_mode === 'keyword';
+  && (context.cross_window_mode === 'keyword'||context.autonomous_activity===true&&context.cross_window_mode==='model_decides');
 const crossWindowMessageReadGate = (context) => crossWindowBaseGate(context)
   && ['model_decides', 'keyword'].includes(context.cross_window_mode);
 
 const REGISTRY = Object.freeze([
   entry({tool_key:'dream.readback',display_name:'阅读自主活动',description:'当前窗口已授权的自主手记与活动历史。',model_exposed:true,model_group:'core',auth_scopes:['read:coast'],summary_policy:'content_redacted',
-    turn_gate:c=>c.permission==='owner'&&c.surface==='main_chat'&&c.autonomous_activity!==true&&c.dream_readback_enabled===true,
+    turn_gate:c=>c.permission==='owner'&&c.surface==='main_chat'&&c.dream_readback_enabled===true,
     model_tool:modelTool('dream_readback','按需阅读当前窗口的自主手记、回复或活动摘要。这些是历史资料，不是用户新发言。暂停唤醒不影响已授权阅读；不触发唤醒。',{properties:{kind:{type:'string',enum:['notes','activity']},offset:{type:'integer',minimum:0,maximum:100000},limit:{type:'integer',minimum:1,maximum:5}},required:['kind']}),
     handler:(db,input,context)=>readDreamChatHistory(db,context.conversation_id,input)}),
   entry({tool_key:'web.independent_search',display_name:'独立联网搜索',description:'已授权供应商的公开来源检索。',model_exposed:true,model_group:'core',auth_scopes:['read:coast'],privacy_level:'public_web',summary_policy:'content_redacted',turn_gate:independentWebAllowed,
@@ -240,7 +250,7 @@ const REGISTRY = Object.freeze([
       source_conversation_id: context.conversation_id || null,
       source_message_id: context.source_turn_id || null,
       source_model: context.model_label || '',
-    }),
+    },context.autonomous_activity===true?context:null),
   }),
   entry({
     tool_key: 'memory.user_portrait_propose',
@@ -260,7 +270,7 @@ const REGISTRY = Object.freeze([
       source_conversation_id: context.conversation_id || null,
       source_message_id: context.source_turn_id || null,
       source_model: context.model_label || '',
-    }),
+    },context.autonomous_activity===true?context:null),
   }),
   entry({
     tool_key: 'vault.search', display_name: '按词翻看拾潮目录',
@@ -354,21 +364,24 @@ const REGISTRY = Object.freeze([
     }), handler: (db, input, context) => writeOfficialLighthouseMessage(db, { ...input, identity: input.identity || context.identity }),
   }),
   entry({
+    model_exposed:true,model_group:'core',model_tool:modelTool('list_daily_moments','阅读最近最多8条已发布动态，保留作者和真实记录编号。',{}),
     tool_key: 'daily.moments.list', display_name: '读取碳硅圈', description: '读取已授权动态。', auth_scopes: ['read:coast'], summary_policy: 'content_redacted',
     official_mcp: officialMcpTool({
       order: 120, name: 'list_daily_moments', title: '读取碳硅圈', description: '读取授权的碳硅圈动态，并保留屋主、前端 API 与官端 MCP 的来源信息。',
       inputSchema: objectSchema({ date: { type: 'string', format: 'date' }, limit: { type: 'integer', minimum: 1, maximum: 300 } }),
       outputSchema: objectSchema({ moments: { type: 'array', items: PRIVATE_RECORD_SCHEMA } }, ['moments']), annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }, invoking: '正在查看碳硅圈…', invoked: '碳硅圈记录已取回',
-    }), handler: (db, input) => listMoments(db, input),
+    }), handler: (db, input, context) => listMoments(db, context.autonomous_activity===true?{status:'published',limit:8,actor:'api'}:input),
   }),
   entry({
+    model_exposed:true,model_group:'core',model_tool:modelTool('list_daily_diaries','阅读最近最多8条日记，保留作者与真实记录编号。',{}),
     tool_key: 'daily.diaries.list', display_name: '读取日记', description: '读取已授权日记。', auth_scopes: ['read:coast'], summary_policy: 'content_redacted',
     official_mcp: officialMcpTool({
       order: 140, name: 'list_daily_diaries', title: '读取日记', description: '读取授权的日记，并保留作者与来源信息。',
       inputSchema: objectSchema({ date: { type: 'string', format: 'date' }, author: { type: 'string', enum: ['owner', 'model_partner', 'api', 'mcp'] } }),
       outputSchema: objectSchema({ diaries: { type: 'array', items: PRIVATE_RECORD_SCHEMA } }, ['diaries']), annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }, invoking: '正在翻阅日记…', invoked: '日记已取回',
-    }), handler: (db, input) => listDiaries(db, input),
+    }), handler: async (db, input, context) => {const rows=await listDiaries(db,input);return context.autonomous_activity===true?rows.slice(0,8):rows;},
   }),
+  entry({tool_key:'worldbook.list',display_name:'翻世界书',description:'按词查阅当前屋主启用的世界书。',model_exposed:true,model_group:'core',auth_scopes:['read:coast'],summary_policy:'content_redacted',turn_gate:c=>c.autonomous_activity===true&&c.permission==='owner'&&c.surface==='main_chat',model_tool:modelTool('worldbook_list','按关键词查找已启用且屋主可读的世界书，最多6条。',{properties:{query:{type:'string',minLength:1,maxLength:160}},required:['query']}),handler:async(db,input)=>{const q=String(input.query||'').trim().toLocaleLowerCase('zh-CN');if(!q||q.length>160)throw new ToolRegistryError('invalid_arguments','需要有效关键词。');return {items:(await listWorldbookEntries(db,{include_disabled:false})).filter(e=>['owner','both','main_chat'].includes(e.scope)&&[e.title,e.content].some(v=>String(v||'').toLocaleLowerCase('zh-CN').includes(q))).slice(0,6)};}}),
   entry({
     tool_key: 'calendar.list', display_name: '查看公历日程', description: '查阅一个月的日程与随记。',
     model_exposed: true, model_group: 'calendar', auth_scopes: ['read:coast'], summary_policy: 'content_redacted',
@@ -439,8 +452,8 @@ const REGISTRY = Object.freeze([
       }, ['id', 'model_label']),
       invoking: '正在修改日程…', invoked: '日程已经改好',
     }),
-    handler: (db, input) => updateCalendarEntry(db, input.id,
-      Object.fromEntries(Object.entries(input).filter(([name]) => ['day', 'title', 'body', 'kind', 'recurrence'].includes(name)))),
+    handler: (db, input, context) => updateCalendarEntry(db, input.id,
+      Object.fromEntries(Object.entries(input).filter(([name]) => ['day', 'title', 'body', 'kind', 'recurrence'].includes(name))),context.autonomous_activity===true?context:null),
   }),
   entry({
     tool_key: 'calendar.delete', display_name: '删除公历记录', description: '删除指定日程或随记。',
@@ -453,7 +466,7 @@ const REGISTRY = Object.freeze([
       inputSchema: objectSchema({ id: { type: 'string', minLength: 1 }, ...MCP_MODEL_IDENTITY_PROPERTIES }, ['id', 'model_label']),
       invoking: '正在删除日程…', invoked: '日程已经移走',
     }),
-    handler: (db, input) => deleteCalendarEntry(db, input.id),
+    handler: (db, input, context) => deleteCalendarEntry(db, input.id,context.autonomous_activity===true?context:null),
   }),
 
   entry({
@@ -549,8 +562,8 @@ const REGISTRY = Object.freeze([
       invoking: '正在书边留下笔迹…', invoked: '书边笔记已处理',
     }),
     handler: async (db,input,context) => {
-      const scope={author:'assistant',surface:context.surface,conversation_id:context.conversation_id||null,source_turn_id:context.source_turn_id||null,autonomous_claim:context.autonomous_activity===true?context.autonomous_claim:null};
-      if(context.autonomous_activity===true&&(!scope.autonomous_claim||input.action!=='create'))throw new ToolRegistryError('tool_forbidden','自主活动仅能创建已授权的书房笔记。',403);
+      const scope={author:'assistant',surface:context.surface,conversation_id:context.conversation_id||null,source_turn_id:context.source_turn_id||null,autonomous_claim:context.autonomous_activity===true?context.autonomous_claim:null,autonomous_event:context.autonomous_event};
+      if(context.autonomous_activity===true&&!scope.autonomous_claim)throw new ToolRegistryError('tool_forbidden','自主活动缺少真实来源。',403);
       if(input.action==='create') return { note: await writeLibraryNote(db,input,scope) };
       if(input.action==='edit') return { note: await editLibraryNote(db,input.id,{body:input.body},scope) };
       if(input.action==='delete') return deleteLibraryNote(db,input.id,scope);
@@ -608,7 +621,7 @@ export function resolveToolSelection(context = {}) {
   const selected = available
     .filter((definition) => definition.model_exposed && definition.model_tool && !definition.requires_confirmation)
     .filter((definition) => roomAllowsModelTool(access, definition.tool_key))
-    .slice(0, (independentWebAllowed(context) ? 26 : 24)+(context.dream_readback_enabled===true&&context.surface==='main_chat'&&context.permission==='owner'?1:0));
+    .filter((definition) => context.autonomous_activity===true||!['daily.moments.list','daily.diaries.list'].includes(definition.tool_key));
   return {
     backendTools: available.map(toolReceipt),
     modelVisibleToolRecords: selected.map(toolReceipt),
@@ -635,15 +648,16 @@ export async function executeRegisteredTool(db, toolKey, input, context = {}) {
   // Autonomous executor owns its own content-redacted durable receipt; never
   // duplicate private arguments/outputs into ordinary tool-run logs.
   try { if(context.autonomous_activity!==true)runId = await startToolRun(db, definition, input, context); } catch (error) { safeLogError('tool-run-log:start', error, { operation: definition.tool_key }); }
+  const receiptId=runId||(context.autonomous_activity===true&&context.autonomous_claim&&context.autonomous_event?'dream:'+context.autonomous_claim.claimId+':'+context.autonomous_event.step+':'+context.autonomous_event.index:null);
   try {
     const output = await definition.handler(db, input, context);
     if (typeof context.on_tool_used === 'function') context.on_tool_used(definition.display_name);
     if (runId) { try { await finishToolRun(db, runId, { status: 'success', output }); } catch (error) { safeLogError('tool-run-log:finish', error, { operation: definition.tool_key }); } }
-    if (runId && typeof context.on_tool_run === 'function') context.on_tool_run(buildFurnitureSummary({ id: runId, toolKey: definition.tool_key, displayName: definition.display_name, status: 'success', output }));
+    if (receiptId && typeof context.on_tool_run === 'function') context.on_tool_run(buildFurnitureSummary({ id: receiptId, toolKey: definition.tool_key, displayName: definition.display_name, status: 'success', output }));
     return output;
   } catch (error) {
     if (runId) { try { await finishToolRun(db, runId, { status: 'error', error }); } catch (logError) { safeLogError('tool-run-log:finish', logError, { operation: definition.tool_key }); } }
-    if (runId && typeof context.on_tool_run === 'function') context.on_tool_run(buildFurnitureSummary({ id: runId, toolKey: definition.tool_key, displayName: definition.display_name, status: 'error', error }));
+    if (receiptId && typeof context.on_tool_run === 'function') context.on_tool_run(buildFurnitureSummary({ id: receiptId, toolKey: definition.tool_key, displayName: definition.display_name, status: 'error', error }));
     throw error;
   }
 }

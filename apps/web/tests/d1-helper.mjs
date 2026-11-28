@@ -11,10 +11,12 @@ export class D1Statement {
     return new D1Statement(this.database, this.sql, params);
   }
 
-  async run() {
+  runSync() {
     const result = this.database.prepare(this.sql).run(...this.params);
     return { success: true, meta: { changes: Number(result.changes || 0) } };
   }
+
+  async run() { return this.runSync(); }
 
   async first() {
     return this.database.prepare(this.sql).get(...this.params) || null;
@@ -38,7 +40,8 @@ export class D1Database {
     this.database.exec('BEGIN');
     try {
       const results = [];
-      for (const statement of statements) results.push(await statement.run());
+      // D1 batches execute without interleaving other statements on the same DB.
+      for (const statement of statements) results.push(statement.runSync());
       this.database.exec('COMMIT');
       return results;
     } catch (error) {

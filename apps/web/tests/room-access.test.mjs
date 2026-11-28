@@ -32,13 +32,13 @@ for (const access of ownerAccess) {
     'cross_window.search', 'cross_window.keyword_search', 'cross_window.read_messages', 'cross_window.read_recent',
     'calendar.list', 'calendar.create', 'calendar.update', 'calendar.delete',
     'library.books', 'library.read', 'library.notes', 'library.write', 'voice.create',
-    ...(access.surface==='main_chat'?['dream.readback']:[]),
+    ...(access.surface==='main_chat'?['dream.readback','daily.moments.list','daily.diaries.list','worldbook.list']:[]),
   ]);
-  assert.deepEqual(access.backendTools, ['web.independent_search', 'web.independent_read', 'daily.*', 'dogtalk.*', 'memory.*', 'cross_window.*', 'calendar.*', 'library.*', 'voice.create', 'vault.*', ...(access.surface==='main_chat'?['dream.readback']:[])]);
+  assert.deepEqual(access.backendTools, ['web.independent_search', 'web.independent_read', 'daily.*', 'dogtalk.*', 'memory.*', 'cross_window.*', 'calendar.*', 'library.*', 'voice.create', 'vault.*', ...(access.surface==='main_chat'?['dream.readback','worldbook.list']:[])]);
 }
 for (const access of ownerAccess.slice(1)) {
-  assert.deepEqual(access.backendTools, ownerAccess[0].backendTools.filter(k=>k!=='dream.readback'), 'only main chat may read autonomous history');
-  assert.deepEqual(access.modelVisibleTools, ownerAccess[0].modelVisibleTools.filter(k=>k!=='dream.readback'), 'only main chat may expose autonomous history');
+  assert.deepEqual(access.backendTools, ownerAccess[0].backendTools.filter(k=>!['dream.readback','worldbook.list'].includes(k)), 'only main chat may read autonomous history');
+  assert.deepEqual(access.modelVisibleTools, ownerAccess[0].modelVisibleTools.filter(k=>!['dream.readback','daily.moments.list','daily.diaries.list','worldbook.list'].includes(k)), 'only main chat may expose autonomous history');
   assert.equal(access.soil, ownerAccess[0].soil);
   assert.equal(access.memory, ownerAccess[0].memory);
 }
@@ -62,6 +62,7 @@ for (const [surface, conversation, expected, forbidden] of [
     assert.ok(functionToolNames.includes(required), `${surface} lost required owner tool ${required}`);
   }
   assert.ok(!functionToolNames.includes('dream_readback'),'readback defaults off');
+  for(const name of ['list_daily_moments','list_daily_diaries','worldbook_list']) assert.ok(!functionToolNames.includes(name),`${surface} must not expose wake-only reader ${name}`);
   assert.ok(functionToolNames.includes('calendar_list'), `${surface} lost owner calendar tool`);
   assert.ok(functionToolNames.includes('library_read'), `${surface} lost owner reader tool`);
   assert.equal(

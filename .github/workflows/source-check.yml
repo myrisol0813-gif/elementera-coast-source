@@ -7,12 +7,17 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: source-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
   web:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: apps/web
@@ -23,6 +28,7 @@ jobs:
           node-version: 24
       - run: npm install --no-audit --no-fund
       - run: npm test
+        timeout-minutes: 10
       - name: Audit tracked source for private markers
         run: node ../../scripts/source-safety-audit.mjs
 

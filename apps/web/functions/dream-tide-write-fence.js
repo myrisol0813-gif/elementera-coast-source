@@ -1,9 +1,9 @@
 // Only static trusted SQL prefixes/flags are used by the canonical stores.
-export function prepareAutonomousRecord(db,sql,values,context,flag,name){
+export function prepareAutonomousRecord(db,sql,values,context,flag,name,{hasWhere=false}={}){
   const claim=context?.autonomous_claim,event=context?.autonomous_event;
   if(!claim||claim.conversationId!==context.conversation_id||!event||!Number.isSafeInteger(event.step)||!Number.isSafeInteger(event.index))
     throw Object.assign(Error('自主写入缺少有效活动身份。'),{type:'tool_forbidden',status:403});
-  return db.prepare(sql+` WHERE EXISTS(
+  return db.prepare(sql+` ${hasWhere?'AND':'WHERE'} EXISTS(
     SELECT 1 FROM dream_tide_runs r JOIN dream_tide_arms a ON a.conversation_id=r.conversation_id
     JOIN conversations c ON c.id=r.conversation_id
     JOIN dream_tide_tool_events t ON t.claim_id=r.claim_id

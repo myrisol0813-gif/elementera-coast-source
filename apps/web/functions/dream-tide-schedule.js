@@ -41,3 +41,23 @@ export function dreamTideCandidate(config, state, now) {
   }
   return null;
 }
+
+// Read-only schedule projection. A due slot is eligible, not a promise that
+// the scheduler, device or provider will execute at that exact minute.
+export function dreamScheduleView(config,state,now){
+  const empty={dailyStatus:'disabled',extraStatus:'none',extraAt:null,eligibleKind:null};
+  if(!config?.execution||!state?.armed||!Number.isSafeInteger(state.armedAt))return empty;
+  const here=localClock(now,config.timeZone),armed=localClock(state.armedAt,config.timeZone),daily=minuteOfDay(config.dailyTime);
+  const quiet=inQuietTime(here.minute,config.quietHours),used=state.lastDailyDay===here.day;
+  const dailyStatus=used?'used':armed.day===here.day&&armed.minute>daily?'tomorrow':here.minute<daily?'waiting':quiet?'quiet':'due';
+  const extra=state.extra;
+  let extraStatus='none',extraAt=null;
+  if(extra&&Number.isSafeInteger(extra.at)&&config.allowExtra&&config.execution.extraPerDay>0&&extra.at>=state.armedAt&&state.lastExtraId!==extra.id){
+    const day=localClock(extra.at,config.timeZone).day;
+    if(day>=here.day&&!(day===here.day&&state.extraCount>=config.execution.extraPerDay)){
+      extraAt=extra.at;extraStatus=extra.at>now?'waiting':quiet?'quiet':'due';
+    }
+  }
+  const candidate=dreamTideCandidate(config,{...state,extra:extraAt===null?null:extra},now);
+  return {dailyStatus,extraStatus,extraAt,eligibleKind:candidate?.kind??null};
+}

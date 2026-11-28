@@ -100,7 +100,7 @@ export async function resolveStickerOriginal(db,id,{allowSend=false}={}){
   const entry=await query(db,'SELECT * FROM coast_sticker_library WHERE id=? AND enabled=1',[identifier(id)]).first();
   if(!entry)fail('sticker_unavailable','素材已停用或不存在。',404);
   const {row,bytes}=await verifiedOriginal(db,entry.conversation_id,entry.attachment_id);
-  return {id:entry.id,description:entry.description,name:row.name,mime:row.mime,bytes};
+  return {id:entry.id,description:entry.description,name:row.name,mime:row.mime,bytes,sourceConversationId:entry.conversation_id,sourceAttachmentId:entry.attachment_id,sourceRevision:entry.updated_at};
 }
 
 /** Atomically copy a verified original into the exact reserved assistant reply.

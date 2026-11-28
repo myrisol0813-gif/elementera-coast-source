@@ -1,7 +1,7 @@
 import {escapeHtml as h,escapeAttribute as a,q} from '../core/dom.js';
 import {requestJson} from '../core/api.js';
 const BASE='/api/chat/dream-tide';
-const modules=[['includeTime','当前时间'],['includePrevious','上次活动与间隔'],['includeReplies','自主手记与回复'],['readHistory','允许自主选读窗口历史'],['writeNote','允许写自主手记'],['includeCustom','核心自定义'],['includeUserPortrait','用户画像'],['includeSelfPortrait','自我画像'],['includeConversationCount','期间新增对话轮数'],['includeWeather','天气（需窗口现实权限）'],['includeCalendar','未来日历（需窗口现实权限）'],['includeSteps','步数（目前仅本机 Android 可取得）'],['includeAppUsage','应用使用情况（目前仅本机 Android 可取得）'],['allowWeb','独立联网（已配置供应商）'],['allowLibrary','书房阅读'],['allowMemory','按需检索正式记忆'],['allowMemoryCandidate','提议记忆候选（仅待确认）'],['allowCalendar','查阅日历'],['allowCollection','查阅收藏'],['allowLibraryWrite','创建自己的书房笔记'],['allowDailyWrite','新增自己的日记与动态'],['allowCalendarWrite','新增日历事项'],['allowVoice','自主语音（独立供应商费用）'],['allowImage','自主生图（独立供应商费用）'],['allowImageReadback','允许将本次自主生图原件转交支持视觉的模型（计入推理预算）']];
+const modules=[['includeTime','当前时间'],['includePrevious','上次活动与间隔'],['includeReplies','自主手记与回复'],['includeRecentChat','自动携带近期正式聊天（按阅读轮数上限，最多60000字符，超出整轮省略）'],['includeHistoryAttachments','历史附件目录（文件名等，不含原件）'],['allowHistoryFileRead','读取历史文本原件（需历史读取与附件目录授权，单件12000字节）'],['allowHistoryImageRead','读取历史图片原件（仅明确支持视觉的模型，单件及每请求合计8 MiB）'],['readHistory','允许自主选读窗口历史'],['writeNote','允许写自主手记'],['allowMessage','允许在当前窗口主动发送正式消息（计入工具预算，每条最多12000字符）'],['allowStickerSend','查找并发送现有表情包（需同时允许正式消息与窗口表情包开关，每条图片和表情包合计最多12张）'],['includeSoil','当前窗口思维壤（沿用窗口开关，最多1200字符）'],['includeRecall','自动召回正式记忆（以活动邀请为检索意图，沿用普通召回规则）'],['includeWorldbook','世界书（活动邀请及已递入历史触发，最多6条）'],['includeDogtalk','狗话（仅明确选择立即阅读的当前草稿；确认递送后消耗一次授权）'],['includeCustom','核心自定义'],['includeUserPortrait','用户画像'],['allowUserPortraitProposal','用户画像修改候选（需同时允许读取）'],['includeSelfPortrait','自我画像'],['allowSelfPortraitProposal','自我画像修改候选（需同时允许读取）'],['includeConversationCount','期间新增对话轮数'],['includeWeather','天气（需窗口现实权限）'],['includeCalendar','未来日历（需窗口现实权限）'],['includeSteps','步数（目前仅本机 Android 可取得）'],['includeAppUsage','应用使用情况（目前仅本机 Android 可取得）'],['allowWeb','独立联网（已配置供应商）'],['allowLibrary','书房阅读'],['allowMemory','按需检索正式记忆'],['allowDailyRead','阅读朋友圈与日记（各最多8条）'],['allowWorldbookRead','按词查阅世界书（最多6条）'],['allowCrossWindow','跨窗口检索与精读（需窗口自主跨窗权限）'],['allowDreamReadback','回读自主活动（需窗口回读权限）'],['allowMemoryCandidate','提议记忆候选（仅待确认）'],['allowCalendar','查阅日历'],['allowCollection','查阅收藏'],['allowLibraryWrite','创建自己的书房笔记'],['allowLibraryEdit','修改或删除本窗口自己的书房笔记'],['allowDailyWrite','新增自己的日记与动态'],['allowDailyInteract','评论与点赞朋友圈（只改变自己的点赞）'],['allowCalendarWrite','新增日历事项'],['allowCalendarEdit','修改或删除本窗口自己的日历'],['allowVoice','自主语音（独立供应商费用）'],['allowImage','自主生图（独立供应商费用）'],['allowImageReadback','允许将本次自主生图原件转交支持视觉的模型（计入推理预算）']];
 const names={running:'活动中',completed:'已结束',failed:'未完成',cancelled:'已取消',interrupted:'已中断',claimed:'已认领，结果未确认'};
 const toolNames={voice_create:'自主语音',image_generate:'自主生图',dream_read_history:'阅读历史',dream_write_note:'写自主手记',dream_memory_candidate:'提议记忆候选',dream_schedule_extra:'提议额外唤醒'};
 const row=(label,body)=>'<label>'+h(label)+body+'</label>';
@@ -43,9 +43,23 @@ function activityDiagnostic(r){
 }
 
 const query=(path,cid,offset=0)=>BASE+path+'?'+new URLSearchParams({conversation_id:cid,limit:'20',offset:String(offset)});
+const scheduleText=(data)=>{const s=data.settings||{},c=s.config||{},v=data.schedule;if(!s.enabled)return '尚未授权';const daily={used:'本日时段已使用',tomorrow:'本日已错过，从次日开始',waiting:'等待固定时段',quiet:'安静时段内',due:'已到时段，等待调度'};const extra={waiting:'额外预约',quiet:'额外预约已到，安静时段内',due:'额外预约已到，等待调度'};return ['每日 '+(c.dailyTime||'—')+' · '+(c.timeZone||'')+(v?' · '+(daily[v.dailyStatus]||'—'):''),v?.extraAt!=null?extra[v.extraStatus]+'：'+stamp(v.extraAt):'暂无有效额外预约',s.running?'活动进行中':v?.eligibleKind?'当前有可认领时段（非精确执行保证）':''].filter(Boolean).join('\n');};
 const post=(path,data)=>requestJson(BASE+path,{method:'POST',body:JSON.stringify(data)});
 export function createDreamTideViews({router,chat,toast}){
   let configState=null,busy=false,notesOffset=0,activityOffset=0,notesWindow=null,activityWindow=null;
+  let activityTimer=null;
+  const stopActivityRefresh=()=>{if(activityTimer!==null){clearTimeout(activityTimer);activityTimer=null;}};
+  function scheduleActivityRefresh(root,route){
+    stopActivityRefresh();
+    if(!route||route.name!=='dream-tide-activity')return;
+    activityTimer=setTimeout(async()=>{
+      activityTimer=null;
+      if(router.current()!==route)return;
+      // Do not replace an expanded receipt while the owner is reading/copying it.
+      if(document.hidden||root.querySelector('.dream-diagnostic[open]')){scheduleActivityRefresh(root,route);return;}
+      try{await router.refresh();}catch{if(router.current()===route)scheduleActivityRefresh(root,route);}
+    },5000);
+  }
   const current=()=>chat.getCurrentConversationId();
   const pinned=()=>router.current()?.params?.conversationId||null;
   const open=cid=>router.open('dream-tide',{conversationId:cid});
@@ -59,9 +73,9 @@ export function createDreamTideViews({router,chat,toast}){
     const zone=c.timeZone||Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
     const status=s.enabled?(s.running?'活动中':'已授权'):'未授权';
     const deviceModel=model.startsWith('chatgpt-plan:');
-    const notice=deviceModel?(data.planExecutionAvailable?'套餐唤醒由已授权 Android 设备执行，网页可查看、保存设置或撤销；不能在网页授权手机账号。':'手机端套餐调度尚未开放，可保存草稿。'):configState.available?'服务端已配置调度；授权后才会请求模型。':'当前服务端未开通实际调度；可保存设置，不会自动请求模型。';
+    const notice=deviceModel?(data.planExecutionAvailable?'套餐唤醒由已授权 Android 设备执行，网页可查看、修改定时或撤销；新增或改变执行授权须在 Android 完成。':'手机端套餐调度尚未开放，可保存草稿。'):configState.available?'服务端已配置调度；授权后才会请求模型。':'当前服务端未开通实际调度；可保存设置，不会自动请求模型。';
     return page('自主唤醒',section('当前状态','<p class="feature-note">'+h(status+' · '+notice)+'</p>'+
-      (s.extraAt?'<p class="feature-note">下一次额外预约：'+h(stamp(s.extraAt))+'</p>':'')+
+      '<p id="dreamScheduleStatus" class="feature-note" style="white-space:pre-line">'+h(scheduleText(data))+'</p>'+
       (s.enabled?button('关闭唤醒授权','disarm'):''))
       +section('唤醒与模型','<div class="form-stack">'+row('绑定模型 ID',input('dreamModel',model,'text','maxlength="180"'))+
       '<div class="coast-field-pair">'+row('时区（IANA）',input('dreamZone',zone))+row('每日固定时间',input('dreamTime',c.dailyTime||'09:00','time'))+'</div>'+
@@ -76,10 +90,13 @@ export function createDreamTideViews({router,chat,toast}){
        row('每次活动生图尝试上限',input('dreamImageLimit',e.imageLimit??1,'number','min="0" max="2147483646" step="1"'))+
       '</div>'+row('唤醒邀请词','<textarea id="dreamInvitation" maxlength="16000" rows="7">'+h(e.invitation||'')+'</textarea>')+
       '<p class="feature-note">预算为自填整数，范围 1–2147483646；次数允许 0 表示禁止该项。输出仍受累计剩余预算、供应商与上下文约束。单次历史读取正文最多 60000 字符，请按需分页。邀请词最多 16000 字符。模型可以什么也不做。实际收费以供应商为准。</p></div>')
-      +section('注入与工具','<div class="form-stack coast-toggle-stack">'+modules.map(([key,label])=>checkbox('dream-'+key,label,e[key]===true)).join('')+'</div>')
-      +section('保存与授权','<p class="feature-note">保存为草稿会保持或恢复暂停状态，不会发起请求。授权绑定本窗口及指定模型。</p>'+
-      button('保存设置（不启用）','save')+checkbox('dreamConsent','我确认允许按上述设置进行模型调用并产生相应费用',false)+
-      (configState.available&&!deviceModel?button('保存并授权唤醒','arm'):'<p class="feature-note">'+(deviceModel?'套餐授权请在 Android 在线模式完成。':'实际调度尚未开通。')+'</p>')));
+      +section('上下文与阅读','<div class="form-stack coast-toggle-stack">'+modules.filter(([key])=>["includeTime","includePrevious","includeReplies","includeRecentChat","includeHistoryAttachments","readHistory","allowHistoryFileRead","allowHistoryImageRead","includeSoil","includeRecall","includeWorldbook","includeDogtalk","includeCustom","includeUserPortrait","includeSelfPortrait","includeConversationCount","includeWeather","includeCalendar","includeSteps","includeAppUsage"].includes(key)).map(([key,label])=>checkbox('dream-'+key,label,e[key]===true)).join('')+'</div>')
+      +section('通用工具','<div class="form-stack coast-toggle-stack">'+modules.filter(([key])=>["writeNote","allowMessage","allowWeb","allowLibrary","allowMemory","allowDailyRead","allowWorldbookRead","allowCrossWindow","allowDreamReadback","allowCalendar","allowCollection"].includes(key)).map(([key,label])=>checkbox('dream-'+key,label,e[key]===true)).join('')+'</div>'+'<p class="feature-note">外部连接器：当前版本未接入通用远程 MCP 客户端；官端账号内已连接的应用不会自动继承。已配置的海岸内置工具仍按窗口和唤醒授权运行。</p>')
+      +section('修改与创作','<div class="form-stack coast-toggle-stack">'+modules.filter(([key])=>["allowUserPortraitProposal","allowSelfPortraitProposal","allowMemoryCandidate","allowLibraryWrite","allowLibraryEdit","allowDailyWrite","allowDailyInteract","allowCalendarWrite","allowCalendarEdit"].includes(key)).map(([key,label])=>checkbox('dream-'+key,label,e[key]===true)).join('')+'</div>')
+      +section('媒体与原件','<div class="form-stack coast-toggle-stack">'+modules.filter(([key])=>["allowStickerSend","allowVoice","allowImage","allowImageReadback"].includes(key)).map(([key,label])=>checkbox('dream-'+key,label,e[key]===true)).join('')+'</div>')
+      +section('保存与授权','<p class="feature-note">未授权时保存草稿；已授权时保存不会撤销授权。修改模型、预算或权限须重新授权。</p>'+
+      button(s.enabled?'保存设置（保留授权）':'保存草稿（不启用）','save')+checkbox('dreamConsent','我确认允许按上述设置进行模型调用并产生相应费用',false)+
+      (configState.available&&!deviceModel?button(s.enabled?'保存并重新授权':'保存并授权唤醒','arm'):'<p class="feature-note">'+(deviceModel?'套餐授权请在 Android 在线模式完成。':'实际调度尚未开通。')+'</p>')));
   });
   router.register('dream-tide-notes',async({conversationId:cid}={})=>{if(!cid)return noWindow();
     if(notesWindow!==cid){notesWindow=cid;notesOffset=0;}
@@ -106,8 +123,10 @@ export function createDreamTideViews({router,chat,toast}){
       (r.result?.extra_scheduled?'<p class="feature-note">已保存额外预约。</p>':'')+
       r.steps.map(s=>'<p class="feature-note">'+h(Array.isArray(s.receipt?.image_readback_accepted)?'图像回读请求已获得响应 · '+s.receipt.image_readback_accepted.length+' 张':Array.isArray(s.receipt?.image_readback_unconfirmed)?'图像回读请求结果未确认 · '+s.receipt.image_readback_unconfirmed.length+' 张':'')+'</p>').filter(x=>x!=='<p class="feature-note"></p>').join('')+
       (r.steps.some(s=>s.status==='claimed')?'<p class="feature-note">存在未确认请求，不会自动重放。</p>':''))).join('');
-    return page('活动记录',(mediaId?'<p class="feature-note">作品来源 · '+h(mediaId)+'</p>':'')+(body||'<p class="feature-note">'+(mediaId?'未找到对应的活动记录。':'还没有活动记录。')+'</p>')+
+    const view=page('活动记录',(mediaId?'<p class="feature-note">作品来源 · '+h(mediaId)+'</p>':'')+(body||'<p class="feature-note">'+(mediaId?'未找到对应的活动记录。':'还没有活动记录。')+'</p>')+
       button('刷新活动记录','refresh-activity')+(mediaId?button('查看全部活动','activity'):(activityOffset?button('上一页','activity-prev'):'')+(d.nextOffset!==null?button('下一页','activity-next'):'')));
+    view.afterRender=root=>{stopActivityRefresh();if(d.items.some(r=>r.status==='running'))scheduleActivityRefresh(root,router.current());};
+    return view;
   });
   const value=id=>q('#'+id)?.value??'';
   const checked=id=>q('#'+id)?.checked===true;
@@ -148,16 +167,18 @@ export function createDreamTideViews({router,chat,toast}){
           execution:{invitation:value('dreamInvitation'),tokenBudget:number('dreamTokens'),outputLimit:number('dreamOutput'),toolBudget:number('dreamTools'),readTurns:number('dreamReadTurns'),extraPerDay:number('dreamExtraLimit'),voiceLimit:number('dreamVoiceLimit'),imageLimit:number('dreamImageLimit'),
             ...Object.fromEntries(modules.map(([key])=>[key,checked('dream-'+key)]))}};
       }
-      await post('',data);toast(name==='arm'?'已授权自主唤醒':name==='disarm'?'已撤回授权':'设置已保存 · 未启用');return router.refresh();
+      await post('',data);toast(name==='arm'?'已授权自主唤醒':name==='disarm'?'已撤回授权':(configState.s.enabled?'设置已保存 · 保留授权':'草稿已保存 · 未启用'));return router.refresh();
     }catch(e){toast(e.message||'操作未完成',4500);}finally{busy=false;}
   }
   function ownsRoute(route){return ['dream-tide','dream-tide-notes','dream-tide-activity'].includes(route?.name);}
   function ownsEvent(_event,context){return context.namespace==='dream-tide'&&context.eventType==='click'?{preventDefault:true}:false;}
   function handleEvent(_event,context){return handle(context.name,context.target);}
+  async function onForegroundTick(){const route=router.current();if(route?.name!=='dream-tide'||busy||!configState)return;const cid=route.params?.conversationId,revision=configState.s.revision;if(!cid||cid!==configState.cid)return;try{const data=await requestJson(query('',cid));if(router.current()!==route||busy||configState?.cid!==cid||configState.s.revision!==revision)return;const node=q('#dreamScheduleStatus');if(node)node.textContent=data.settings.revision===revision?scheduleText(data):'设置已在其他端更改，请重新打开后编辑。';}catch{}}
   function mount(){}
   function refresh({navigation}={}){
+    if(navigation&&navigation.current?.name!=='dream-tide-activity')stopActivityRefresh();
     if(navigation&&!ownsRoute(navigation.current)){configState=null;notesOffset=0;activityOffset=0;notesWindow=null;activityWindow=null;}
   }
-  function destroy(){configState=null;notesOffset=0;activityOffset=0;notesWindow=null;activityWindow=null;}
-  return Object.freeze({id:'dream-tide',priority:60,mountOrder:60,ownsRoute,ownsEvent,handleEvent,mount,refresh,destroy,open,handleAction:handle});
+  function destroy(){stopActivityRefresh();configState=null;notesOffset=0;activityOffset=0;notesWindow=null;activityWindow=null;}
+  return Object.freeze({id:'dream-tide',priority:60,mountOrder:60,ownsRoute,ownsEvent,handleEvent,onForegroundTick,mount,refresh,destroy,open,handleAction:handle});
 }

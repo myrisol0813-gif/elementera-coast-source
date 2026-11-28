@@ -135,7 +135,17 @@ async function boot() {
   await serviceWorkerReady;
 }
 
-boot().catch((error) => {
+export const appReady = boot();
+appReady.catch((error) => {
   console.error('[bootstrap]', error);
   toast('前端载入失败，请刷新重试。');
 });
+
+// Release the mounted application through its normal owner lifecycle.
+export async function unmountApp() {
+  try {
+    await eventSpine.unmount();
+  } finally {
+    clearTimeout(toastTimer);
+  }
+}

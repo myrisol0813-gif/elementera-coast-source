@@ -123,6 +123,38 @@ export function createEventSpine({
   let mounted = false;
   let mountContext = Object.freeze({});
   let unsubscribeRouter = null;
+  let foregroundTimer = null, foregroundRunning=false, foregroundEpoch=0;
+  const foregroundOwners=lifecycleOwners.filter(owner=>typeof owner.onForegroundTick==='function');
+  async function foregroundTick(){
+    if(!mounted||foregroundRunning||root.hidden)return;
+    const epoch=foregroundEpoch;
+    foregroundRunning=true;
+    if(foregroundTimer!==null){clearTimeout(foregroundTimer);foregroundTimer=null;}
+    try{
+      for(const owner of foregroundOwners){
+        if(!mounted||epoch!==foregroundEpoch)break;
+        if(mountedOwners.includes(owner))await Promise.resolve().then(()=>owner.onForegroundTick(mountContext)).catch(error=>onError(error,{eventType:'foreground-tick',route:owner.id}));
+      }
+    }finally{
+      foregroundRunning=false;
+      // If a previous mount finishes while the new mount is active,
+      // continue the new mount's schedule without overlapping requests.
+      if(mounted)scheduleForeground();
+    }
+  }
+  function scheduleForeground(){
+    if(foregroundTimer!==null){clearTimeout(foregroundTimer);foregroundTimer=null;}
+    if(!mounted||root.hidden||foregroundRunning)return;
+    foregroundTimer=setTimeout(()=>{
+      foregroundTimer=null;
+      void foregroundTick();
+    },15000);
+  }
+  function foregroundVisibility(){
+    if(root.hidden){
+      if(foregroundTimer!==null){clearTimeout(foregroundTimer);foregroundTimer=null;}
+    }else void foregroundTick();
+  }
 
   async function dispatch(event) {
     const context = eventContext(event);
@@ -191,6 +223,10 @@ export function createEventSpine({
         await owner.mount(mountContext);
         mountedOwners.push(owner);
       }
+      if(foregroundOwners.length){
+        root.addEventListener('visibilitychange',foregroundVisibility);
+        scheduleForeground();
+      }
       return true;
     } catch (error) {
       await unmount();
@@ -200,6 +236,9 @@ export function createEventSpine({
 
   async function unmount() {
     if (!mounted) return false;
+    foregroundEpoch++;
+    if(foregroundTimer!==null){clearTimeout(foregroundTimer);foregroundTimer=null;}
+    if(foregroundOwners.length)root.removeEventListener('visibilitychange',foregroundVisibility);
     for (const [type, listener] of listeners) root.removeEventListener(type, listener);
     listeners.clear();
     unsubscribeRouter?.();

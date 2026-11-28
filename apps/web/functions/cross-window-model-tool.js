@@ -1,3 +1,4 @@
+import {readConversationState} from './chat-store.js';
 import { CROSS_WINDOW_LIMITS, listCrossWindowSources, readCrossWindow, searchCrossWindowMessages } from './cross-window-service.js';
 
 function objectSchema(properties = {}, required = []) {
@@ -56,9 +57,13 @@ export const CROSS_WINDOW_MODEL_TOOLS = Object.freeze({
 
 export async function executeCrossWindowModelTool(db, kind, input = {}, context = {}) {
   const mode = String(context.cross_window_mode || 'off');
+  if(context.autonomous_activity===true){
+    const current=await readConversationState(db,context.conversation_id);
+    if(current.context_settings?.cross_window_auto!==true)throw Object.assign(Error('cross_window_permission_revoked'),{type:'cross_window_permission_revoked',status:403});
+  }
   const allowed = context.permission === 'owner' && (
     (['search', 'read_recent'].includes(kind) && mode === 'model_decides')
-    || (kind === 'keyword_search' && mode === 'keyword')
+    || (kind === 'keyword_search' && (mode === 'keyword'||context.autonomous_activity===true&&mode==='model_decides'))
     || (kind === 'read_messages' && ['model_decides', 'keyword'].includes(mode))
   );
   if (!allowed) {

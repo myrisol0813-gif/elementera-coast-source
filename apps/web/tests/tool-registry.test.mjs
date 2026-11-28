@@ -188,3 +188,13 @@ assert.equal(webCalls,2);
 assert.doesNotMatch(summarizeToolValue('web.independent_search',{query:'private-test'}),/private-test/);
 const {SAFE_TOOL_KEYS}=await import('../functions/coast-archive-v2-tool-audit.js');
 assert.ok(SAFE_TOOL_KEYS.includes('web.independent_search')&&SAFE_TOOL_KEYS.includes('web.independent_read'));
+
+// Tool definitions are not calls. Keep every permitted definition visible;
+// actual invocation count is still limited by the ordinary turn budget.
+for(const mode of ['model_decides','keyword']){
+  const all=resolveToolSelection({permission:'owner',surface:'main_chat',cross_window_mode:mode,global_excerpt_write_enabled:true,user_portrait_write_enabled:true,dream_readback_enabled:true,independent_web_enabled:true,env:{COAST_INDEPENDENT_WEB_ENABLED:'true',TAVILY_API_KEY:'fixture'}});
+  const names=new Set(all.modelVisibleTools.map(t=>t.function.name));
+  for(const name of ['calendar_delete','library_write','voice_create','dream_readback','global_excerpt_propose','user_portrait_propose'])assert.ok(names.has(name),name);
+  assert.equal(names.size,all.modelVisibleTools.length);
+  assert.ok(!names.has('worldbook_list')); // wake-only scope
+}

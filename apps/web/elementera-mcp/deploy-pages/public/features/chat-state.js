@@ -5,7 +5,7 @@ const MAX_ERROR_DETAIL = 12000;
 const MAX_TURNS = 400;
 const MAX_VARIANTS = 20;
 const MAX_DESK_SLIP_JSON = 256000;
-const GENERATION_SOURCES = new Set(['chat', 'landing', 'relay', 'radio', 'lighthouse', 'other']);
+const GENERATION_SOURCES = new Set(['chat', 'landing', 'relay', 'radio', 'lighthouse', 'other', 'dream_tide']);
 const MESSAGE_SOURCES = new Set(['owner_web', 'official_mcp', 'rikkahub']);
 const REALITY_CONTEXT_FIELDS = new Set([
   'date', 'time', 'battery', 'weather', 'location', 'recent_app', 'app_usage', 'calendar', 'steps',
@@ -158,6 +158,7 @@ export function normalizeVariant(value = {}, prefix = 'variant') {
   const sourceModelLabel = String(value.source_model_label || '').trim().slice(0, 180);
   const furnitureRuns = normalizeFurnitureRuns(value.furniture_runs);
   const attachments = normalizeAttachments(value.attachments, prefix.startsWith('assistant') ? value.id : null);
+  const voiceIds=generationSource==='dream_tide'&&prefix.startsWith('assistant')&&Array.isArray(value.voice_ids)?[...new Set(value.voice_ids.filter(id=>typeof id==='string'&&/^voice_dream_[A-Za-z0-9_.:-]{1,148}$/.test(id)))].slice(0,12):[];
   const deskSlip = normalizeDeskSlip(value.desk_slip);
   const seq=value.reply_sequence;
   const sequence=prefix.startsWith('assistant')&&seq&&typeof seq.id==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(seq.id)&&Number.isInteger(seq.index)&&seq.index>=0&&seq.index<20?{id:seq.id,index:seq.index}:null;
@@ -181,6 +182,7 @@ export function normalizeVariant(value = {}, prefix = 'variant') {
     ...(sourceModelLabel ? { source_model_label: sourceModelLabel } : {}),
     ...(furnitureRuns.length ? { furniture_runs: furnitureRuns } : {}),
     ...(attachments.length ? { attachments } : {}),
+    ...(voiceIds.length ? { voice_ids:voiceIds } : {}),
     ...(deskSlip ? { desk_slip: deskSlip, ...(value.archive_retained_desk_slip === true ? { archive_retained_desk_slip: true } : {}) } : {}),
     ...(errorDetail ? { errorDetail } : {}),
   };
@@ -203,10 +205,12 @@ export function normalizeTurn(value = {}) {
       .slice(0, MAX_VARIANTS);
     active[key] = clamp(value?.assistant?.activeByUserVariant?.[key], branches[key].length || 1);
   }
-  const turnType = value.turn_type === 'landing' ? 'landing' : '';
+  const wakeActivityId = typeof value.wake_activity_id === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/.test(value.wake_activity_id) ? value.wake_activity_id : '';
+  const turnType = value.turn_type === 'landing' ? 'landing' : value.turn_type === 'dream_tide' && !userVariants.length && wakeActivityId ? 'dream_tide' : '';
   return {
     id: sanitizeId(value.id || id('turn'), 'turn'),
     ...(turnType ? { turn_type: turnType, model_id: String(value.model_id || '').slice(0, 180) } : {}),
+    ...(turnType === 'dream_tide' ? { wake_activity_id: wakeActivityId } : {}),
     user: {
       active: clamp(value?.user?.active, userVariants.length || 1),
       variants: userVariants,

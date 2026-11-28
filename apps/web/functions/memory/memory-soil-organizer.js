@@ -141,6 +141,7 @@ export function activeBranch(turn = {}) {
   return {
     turn_id: String(turn.id || ''),
     user: userVariants[userIndex] || null,
+    ...(turn.turn_type==='dream_tide'&&!userVariants.length&&turn.wake_activity_id?{wake_activity_id:turn.wake_activity_id}:{}),
     assistant: group.at(-1)||assistant,
     ...(group.length?{assistant_messages:group}:{}),
   };
@@ -149,8 +150,8 @@ export function activeBranch(turn = {}) {
 export function completedTurns(state) {
   return (Array.isArray(state?.turns) ? state.turns : [])
     .map(activeBranch)
-    .filter((branch) => branch.user?.content
-      && branch.assistant?.content
+    .filter((branch) => (branch.user?.content || branch.wake_activity_id && branch.assistant?.generation_source==='dream_tide')
+      && (branch.assistant?.content || branch.wake_activity_id && (branch.assistant?.attachments?.length||branch.assistant?.voice_ids?.length))
       && branch.assistant.content !== '正在连接当前模型……');
 }
 
@@ -215,13 +216,16 @@ export function soilTurnDigest(branch, maxChars) {
   if (!branch) return null;
   return {
     turn_id: branch.turn_id,
-    user: {
-      message_id: String(branch.user?.id || ''),
-      content: clipSoilContent(branch.user?.content, maxChars),
-    },
+    ...(branch.wake_activity_id?{generation_source:'dream_tide',wake_activity_id:branch.wake_activity_id}:{}),
+    user: branch.user ? {
+      message_id: String(branch.user.id || branch.user.message_id || ''),
+      content: clipSoilContent(branch.user.content, maxChars),
+    } : null,
     assistant: {
       message_id: String(branch.assistant?.id || ''),
       content: clipSoilContent(branch.assistant?.content, branch.assistant_messages?.length?Math.floor(maxChars/2):maxChars),
+      ...(branch.wake_activity_id&&branch.assistant?.voice_ids?.length?{voice_ids:branch.assistant.voice_ids,voice_delivery:'metadata_only'}:{}),
+      ...(branch.wake_activity_id&&branch.assistant?.attachments?.length?{attachments:branch.assistant.attachments.map(({id,type,name,mime,size})=>({id,type,name,mime,size,delivery:'metadata_only'}))}:{}),
     },
     ...(branch.assistant_messages?.length?{
       assistant_messages:branch.assistant_messages.map((message,index)=>{
@@ -279,6 +283,7 @@ export function boundedSoilContext(context) {
     previous_turn_excerpt: context.previous_turn_excerpt ? soilTurnDigest({
       turn_id: context.previous_turn_excerpt.turn_id,
       user: context.previous_turn_excerpt.user,
+      wake_activity_id: context.previous_turn_excerpt.wake_activity_id,
       assistant: {...context.previous_turn_excerpt.assistant,id:context.previous_turn_excerpt.assistant?.message_id},
       assistant_messages:context.previous_turn_excerpt.assistant_messages,
     }, 400) : null,
@@ -426,7 +431,30 @@ export async function organizeConversationSoil(env,conversationId,value){
   }finally{await finishReplyRunSoil(db,conversationId,seq,status);}
 }
 
-async function organizeConversationSoilInternal(env, conversationId, value) {
+// Internal-only entry: the caller supplies the already authorized, accounted
+// request function. Never expose these callbacks via the owner HTTP route.
+export async function organizeWakeSoil(env,conversationId,{model,assistantId,request,authorize,includeUserPortrait=false,includeSelfPortrait=false}){
+  const state=await readConversationState(env.COAST_CHAT_DB,conversationId);
+  const latest=visibleCompletedTurns(state).at(-1);
+  if(!assistantId||latest?.assistant?.id!==assistantId||!latest.wake_activity_id||latest.assistant.model_id!==model)
+    return {ok:true,skipped:true,reason:'wake_message_not_current'};
+  return organizeConversationSoilInternal(env,conversationId,{model,trigger:'reply',expected_sequence_tail:assistantId,expected_history_revision:state.updated_at},{request,authorize,includeUserPortrait,includeSelfPortrait});
+}
+export async function organizeWakePlanSoil(env,conversationId,{model,assistantId,claimId,phase,prepared,resultText,usage,authorize,includeUserPortrait=false,includeSelfPortrait=false}){
+  await authorize();
+  const state=await readConversationState(env.COAST_CHAT_DB,conversationId);
+  const latest=visibleCompletedTurns(state).at(-1);
+  if(!assistantId||latest?.assistant?.id!==assistantId||latest.wake_activity_id!==claimId||latest.assistant.model_id!==model)
+    return {ok:true,skipped:true,reason:'wake_message_not_current'};
+  if(phase==='commit'&&prepared?.expected_history_revision!==state.updated_at)
+    return {ok:true,skipped:true,reason:'wake_soil_history_changed'};
+  const result=await organizeConversationSoilInternal(env,conversationId,{
+    model,trigger:'reply',plan_phase:phase,expected_sequence_tail:assistantId,expected_history_revision:state.updated_at,
+    ...(phase==='commit'?{expected_turn_id:prepared.expected_turn_id,expected_assistant_id:prepared.expected_assistant_id,expected_soil_revision:prepared.expected_soil_revision,result_text:resultText,usage}:{}),
+  },{authorize,includeUserPortrait,includeSelfPortrait});
+  return phase==='prepare'&&!result.skipped?{...result,expected_history_revision:state.updated_at}:result;
+}
+async function organizeConversationSoilInternal(env, conversationId, value, wake=null) {
   const landing = value.trigger === 'landing';
   const reply = value.trigger === 'reply';
   const force = value.force === true || reply;
@@ -447,7 +475,7 @@ async function organizeConversationSoilInternal(env, conversationId, value) {
     readUserPortrait(env.COAST_CHAT_DB),
     readGlobalExcerpt(env.COAST_CHAT_DB),
   ]);
-  const portraits = { user: userPortrait, self: selfPortrait };
+  const portraits = { user: !wake||wake.includeUserPortrait?userPortrait:null, self: !wake||wake.includeSelfPortrait?selfPortrait:null };
   if (oldSoil.manual_locked) {
     return { ok: true, skipped: true, reason: 'manual_locked', soil: oldSoil };
   }
@@ -464,6 +492,8 @@ async function organizeConversationSoilInternal(env, conversationId, value) {
   const latestTurn = turns.at(-1);
   if(value.expected_sequence_tail&&(latestTurn?.assistant?.id!==value.expected_sequence_tail||state.updated_at!==value.expected_history_revision))
     return {ok:true,skipped:true,reason:'reply_sequence_not_current',soil:oldSoil};
+  if(wake&&oldSoil.source_assistant_id===latestTurn?.assistant?.id)
+    return {ok:true,skipped:true,reason:'already_organized',soil:oldSoil};
   const activeModel = String(latestTurn?.assistant?.model_id || '').trim();
   // An older Native app must not silently fall through to a billed Coast
   // provider when a ChatGPT-plan assistant has just completed.
@@ -540,10 +570,10 @@ async function organizeConversationSoilInternal(env, conversationId, value) {
     const modelId = requestedModel || profile.current_chat_model || 'openai/gpt-4.1-nano';
     const basePrompt = soilPrompt(turns, oldSoil, { landing, portraits });
     let lastJsonError = null;
-    const maxAttempts=value.reply_sequence_id?1:2;
+    const maxAttempts=value.reply_sequence_id||wake?1:2;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       try {
-        const result = await performFormalChat(env, {
+        const result = await (wake?wake.request:(input=>performFormalChat(env,input)))({
           model: modelId,
           messages: [{
             role: 'user',
@@ -632,9 +662,10 @@ async function organizeConversationSoilInternal(env, conversationId, value) {
       : createGlobalExcerptCandidate(env.COAST_CHAT_DB, value);
   };
 
+  if(wake)await wake.authorize();
   const [userPortraitCandidate, selfPortraitCandidate] = await Promise.all([
-    createPortraitRevision('user', userPortrait, userPortraitProposal),
-    createPortraitRevision('self', selfPortrait, selfPortraitProposal),
+    createPortraitRevision('user', portraits.user, userPortraitProposal),
+    createPortraitRevision('self', portraits.self, selfPortraitProposal),
   ]);
 
   const portraitSoilSummary = (candidate, proposal) => candidate ? {
@@ -681,6 +712,7 @@ async function organizeConversationSoilInternal(env, conversationId, value) {
   if (previousBranch && (oldSoil.current_text || oldSoil.afterthoughts?.length)) {
     await saveSoilSnapshot(env.COAST_CHAT_DB, conversationId, previousBranch, oldSoil);
   }
+  if(wake)await wake.authorize();
   let writtenSoil = await writeSoil(env.COAST_CHAT_DB, conversationId, soilValue, {
     automatic: true,
     provenance: {

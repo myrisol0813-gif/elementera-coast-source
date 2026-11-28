@@ -1,3 +1,4 @@
+import {prepareAutonomousRecord} from './dream-tide-write-fence.js';
 // 书房：书与批注是永久资料，阅读工具按需把小段原文送回当前聊天。
 export const LIBRARY_LIMITS = Object.freeze({
   max_books: 80, max_chapters: 2048, max_chars: 12000000, chapter_chars: 32000,
@@ -250,7 +251,11 @@ export async function editLibraryNote(db,id,patch,ctx={}) {
   if(row.author!==actor(ctx)) throw new LibraryError('wrong_author','只能修改自己写的批注与读后感。',403);
   const body=String(patch?.body||'').trim();
   if(!body||body.length>LIBRARY_LIMITS.note_chars)throw new LibraryError('note_limit',`正文须为 1—${LIBRARY_LIMITS.note_chars} 字。`);
-  await run(db,'UPDATE coast_library_notes SET body=?,kind=?,updated_at=? WHERE id=?',[body,row.kind==='highlight'?'annotation':row.kind,Date.now(),id]);
+  const values=[body,row.kind==='highlight'?'annotation':row.kind,Date.now(),id];
+  if(ctx.autonomous_claim){
+    const statement=prepareAutonomousRecord(db,"UPDATE coast_library_notes SET body=?,kind=?,updated_at=? WHERE id=? AND author='assistant' AND conversation_id=? AND updated_at=?",[...values,ctx.conversation_id,row.updated_at],ctx,'allowLibraryEdit','library_write',{hasWhere:true});
+    if((await statement.run()).meta.changes!==1)throw new LibraryError('permission_revoked','仅能修改本窗口模型自己的笔记，或原记录已变更。',403);
+  }else await run(db,'UPDATE coast_library_notes SET body=?,kind=?,updated_at=? WHERE id=?',values);
   return first(db,'SELECT * FROM coast_library_notes WHERE id = ?',[id]);
 }
 export async function deleteLibraryNote(db,id,ctx={}) {
@@ -258,7 +263,10 @@ export async function deleteLibraryNote(db,id,ctx={}) {
   const row=await first(db,'SELECT * FROM coast_library_notes WHERE id = ?',[id]);
   if(!row) throw new LibraryError('note_not_found','笔记不存在。',404);
   if(row.author!==actor(ctx)) throw new LibraryError('wrong_author','只能删去自己写的批注与读后感。',403);
-  await run(db,'DELETE FROM coast_library_notes WHERE id=?',[id]);
+  if(ctx.autonomous_claim){
+    const statement=prepareAutonomousRecord(db,"DELETE FROM coast_library_notes WHERE id=? AND author='assistant' AND conversation_id=? AND updated_at=?",[id,ctx.conversation_id,row.updated_at],ctx,'allowLibraryEdit','library_write',{hasWhere:true});
+    if((await statement.run()).meta.changes!==1)throw new LibraryError('permission_revoked','仅能删除本窗口模型自己的笔记，或原记录已变更。',403);
+  }else await run(db,'DELETE FROM coast_library_notes WHERE id=?',[id]);
   return { deleted:true,id };
 }
 export async function deleteLibraryBook(db,id) {

@@ -11,7 +11,7 @@ const MAX_TURNS = 400;
 const DEFAULT_TITLES = new Set(['', '新聊天', '未命名对话', '主聊天']);
 const ROOM_TYPES = new Set(['main', 'radio', 'lighthouse']);
 const MESSAGE_SOURCES = new Set(['owner_web', 'official_mcp', 'rikkahub']);
-const GENERATION_SOURCES = new Set(['chat', 'landing', 'relay', 'radio', 'lighthouse', 'other']);
+const GENERATION_SOURCES = new Set(['chat', 'landing', 'relay', 'radio', 'lighthouse', 'other', 'dream_tide']);
 export const REALITY_CONTEXT_FIELDS = Object.freeze([
   'date', 'time', 'battery', 'weather', 'location', 'recent_app', 'app_usage', 'calendar', 'steps',
 ]);
@@ -238,6 +238,7 @@ function normalizeVariant(value = {}, prefix = 'variant') {
   const sourceModelLabel = clip(value.source_model_label || value.model_label, 180).trim();
   const furnitureRuns = sanitizeFurnitureRuns(value.furniture_runs);
   const attachments = normalizeAttachments(value.attachments, prefix.startsWith('assistant') ? value.id : null);
+  const voiceIds=generationSource==='dream_tide'&&prefix.startsWith('assistant')&&Array.isArray(value.voice_ids)?[...new Set(value.voice_ids.filter(id=>typeof id==='string'&&/^voice_dream_[A-Za-z0-9_.:-]{1,148}$/.test(id)))].slice(0,12):[];
   const deskSlip = normalizeDeskSlip(value.desk_slip);
   const seq=value.reply_sequence;
   const sequence=prefix.startsWith('assistant')&&seq&&typeof seq.id==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(seq.id)&&Number.isInteger(seq.index)&&seq.index>=0&&seq.index<20?{id:seq.id,index:seq.index}:null;
@@ -261,6 +262,7 @@ function normalizeVariant(value = {}, prefix = 'variant') {
     ...(sourceModelLabel ? { source_model_label: sourceModelLabel } : {}),
     ...(furnitureRuns.length ? { furniture_runs: furnitureRuns } : {}),
     ...(attachments.length ? { attachments } : {}),
+    ...(voiceIds.length ? { voice_ids:voiceIds } : {}),
     ...(deskSlip ? { desk_slip: deskSlip, ...(value.archive_retained_desk_slip === true ? { archive_retained_desk_slip: true } : {}) } : {}),
     ...(errorDetail ? { errorDetail } : {}),
   };
@@ -290,11 +292,13 @@ function normalizeTurn(value = {}) {
     );
   }
 
-  const turnType = value.turn_type === 'landing' ? 'landing' : '';
+  const wakeActivityId = typeof value.wake_activity_id === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/.test(value.wake_activity_id) ? value.wake_activity_id : '';
+  const turnType = value.turn_type === 'landing' ? 'landing' : value.turn_type === 'dream_tide' && !userVariants.length && wakeActivityId ? 'dream_tide' : '';
   const modelId = turnType ? clip(value.model_id, 180) : '';
   return {
     id: sanitizeId(value.id || crypto.randomUUID(), 'turn'),
     ...(turnType ? { turn_type: turnType, model_id: modelId } : {}),
+    ...(turnType === 'dream_tide' ? { wake_activity_id: wakeActivityId } : {}),
     user: {
       active: clamp(value?.user?.active, userVariants.length || 1),
       variants: userVariants,
@@ -567,6 +571,131 @@ export async function readConversationState(db, id) {
   }
 }
 
+
+// A sent message is an actual assistant-only turn, never a hidden user stub.
+// The wake lease and reserved tool event are checked in the same CAS write.
+// No inference is started here. A lost response is not a reason to replay.
+export async function appendDreamMessage(db,claim,step,index,body,now=Date.now(),imageIds=[],stickerIds=[],voiceIds=[],contextReceipt=null){
+  if(typeof body!=='string'||body.length>12000||(!body.trim()&&!(Array.isArray(imageIds)&&imageIds.length)&&!(Array.isArray(stickerIds)&&stickerIds.length)&&!(Array.isArray(voiceIds)&&voiceIds.length))||
+      !Number.isSafeInteger(step)||step<0||!Number.isSafeInteger(index)||index<0||
+      !Array.isArray(imageIds)||imageIds.length>12||new Set(imageIds).size!==imageIds.length||imageIds.some(v=>typeof v!=='string'||!/^att_dream_[A-Za-z0-9_.:-]{1,150}$/.test(v))||
+      !Array.isArray(stickerIds)||imageIds.length+stickerIds.length>12||stickerIds.some(v=>typeof v!=='string'||!/^sticker_[A-Za-z0-9_.:-]{1,152}$/.test(v))||
+      !Array.isArray(voiceIds)||voiceIds.length>12||new Set(voiceIds).size!==voiceIds.length||voiceIds.some(v=>typeof v!=='string'||!/^voice_dream_[A-Za-z0-9_.:-]{1,148}$/.test(v))||
+      !/^[A-Za-z0-9_.:-]{1,100}$/.test(claim?.claimId||''))return {ok:false,reason:'invalid_message'};
+  await ensureChatSchema(db);
+  const cid=claim.conversationId,tid='turn_dream_'+claim.claimId+'_'+step+'_'+index,mid='msg_dream_'+claim.claimId+'_'+step+'_'+index;
+  const row=await first(db,'SELECT state_json FROM conversation_states WHERE conversation_id=?',[cid]);
+  if(!row?.state_json)return {ok:false,reason:'history_missing'};
+  const state=normalizeState(JSON.parse(row.state_json));
+  if(state.turns.some(t=>t.id===tid||[...t.user.variants,...Object.values(t.assistant.variantsByUserVariant).flat()].some(v=>v.id===mid)))return {ok:false,reason:'message_already_exists'};
+  // The existing history envelope is bounded. Never silently evict an old
+  // turn just because an autonomous tool attempted to append a new message.
+  if(state.turns.length>=MAX_TURNS)return {ok:false,reason:'history_capacity'};
+  const events=(await db.prepare("SELECT step_index,call_index,tool_name,status,receipt_json FROM dream_tide_tool_events WHERE claim_id=? AND (step_index<? OR (step_index=? AND call_index<?)) ORDER BY step_index,call_index").bind(claim.claimId,step,step,index).all()).results||[];
+  // Media is explicitly selected by the model, not automatically forwarded.
+  // Only originals produced by successful earlier events of this very claim
+  // can move from the independent activity library into a formal message.
+  const attachments=[];
+  for(const imageId of imageIds){
+    const event=events.find(e=>e.tool_name==='image_generate'&&e.status==='completed'&&
+      imageId==='att_dream_'+claim.claimId+'_'+e.step_index+'_'+e.call_index&&
+      e.receipt_json&&JSON.parse(e.receipt_json).record_id===imageId);
+    if(!event)return {ok:false,reason:'image_source_invalid'};
+    const image=await first(db,'SELECT id,name,mime,size,created_at FROM chat_attachments WHERE id=? AND conversation_id=? AND turn_id IS NULL AND kind=\'image\'',[imageId,cid]);
+    if(!image||!['image/png','image/jpeg','image/webp'].includes(image.mime)||!Number.isSafeInteger(image.size)||image.size<1||image.size>8*1024*1024)return {ok:false,reason:'image_unavailable'};
+    attachments.push({id:image.id,type:'image',name:image.name,mime:image.mime,size:image.size,storage_key:'chat-attachment:'+image.id,created_at:iso(image.created_at)});
+  }
+  const generatedAttachments=attachments.slice(),stickers=[];
+  if(stickerIds.length){
+    if(state.context_settings?.sticker_send_enabled!==true)return {ok:false,reason:'sticker_not_authorized'};
+    const grant=await first(db,"SELECT 1 AS permitted FROM dream_tide_arms WHERE conversation_id=? AND revision=? AND enabled=1 AND json_extract(config_json,'$.execution.allowStickerSend')=1 AND json_extract(config_json,'$.execution.allowMessage')=1",[cid,claim.revision]);
+    if(!grant)return {ok:false,reason:'sticker_not_authorized'};
+    const {resolveStickerOriginal}=await import('./sticker-library.js');
+    for(const stickerId of stickerIds){
+      const source=await resolveStickerOriginal(db,stickerId,{allowSend:true});
+      const id='att_'+crypto.randomUUID();
+      const attachment={id,type:'image',name:source.name,mime:source.mime,size:source.bytes.length,storage_key:'chat-attachment:'+id,created_at:iso(now),sticker_delivery:{message_id:mid,sticker_id:stickerId}};
+      attachments.push(attachment);stickers.push({source,attachment});
+    }
+  }
+  if(voiceIds.length){
+    const grant=await first(db,"SELECT 1 AS permitted FROM dream_tide_arms WHERE conversation_id=? AND revision=? AND enabled=1 AND json_extract(config_json,'$.execution.allowVoice')=1",[cid,claim.revision]);
+    if(!grant)return {ok:false,reason:'voice_not_authorized'};
+    const {voiceClipAudio}=await import('./voice-clips.js');
+    for(const voiceId of voiceIds){
+      const event=events.find(e=>e.tool_name==='voice_create'&&e.status==='completed'&&voiceId==='voice_dream_'+claim.claimId+'_'+e.step_index+'_'+e.call_index&&e.receipt_json&&JSON.parse(e.receipt_json).record_id===voiceId);
+      if(!event)return {ok:false,reason:'voice_source_invalid'};
+      const clip=await first(db,"SELECT audio_bytes FROM coast_voice_clips WHERE id=? AND conversation_id=? AND turn_id IS NULL AND message_id IS NULL AND source='dream_tide'",[voiceId,cid]);
+      if(!clip||!Number.isSafeInteger(clip.audio_bytes)||clip.audio_bytes<1||clip.audio_bytes>4*1024*1024)return {ok:false,reason:'voice_unavailable'};
+      if((await voiceClipAudio(db,voiceId)).length!==clip.audio_bytes)return {ok:false,reason:'voice_unavailable'};
+    }
+  }
+  const boundary=events.findLastIndex(e=>e.tool_name==='dream_send_message'&&e.status==='completed');
+  const furniture=sanitizeFurnitureRuns(events.slice(boundary+1).flatMap(e=>{
+    if(!['completed','failed'].includes(e.status)||!e.receipt_json)return [];
+    const item=JSON.parse(e.receipt_json).furniture;
+    return item?.id==='dream:'+claim.claimId+':'+e.step_index+':'+e.call_index?[item]:[];
+  }));
+  const persisted=await first(db,'SELECT result_json FROM dream_tide_runs WHERE claim_id=? AND conversation_id=?',[claim.claimId,cid]);
+  const sourceContext=contextReceipt??(persisted?.result_json?JSON.parse(persisted.result_json).context:null);
+  const context={};
+  if(sourceContext&&typeof sourceContext==='object'){
+    if(['prepared_not_confirmed_delivery','provider_response_received'].includes(sourceContext.stage))context.stage=sourceContext.stage;
+    for(const key of ['estimated_tokens','comfort_ceiling','trimmed_count','omitted_turns'])if(Number.isSafeInteger(sourceContext[key])&&sourceContext[key]>=0)context[key]=sourceContext[key];
+    if(typeof sourceContext.over_budget==='boolean')context.over_budget=sourceContext.over_budget;
+    const kept={};
+    for(const key of ["custom_instructions","user_portrait","global_excerpt","soil","memory","worldbook","dogtalk","cross_window","workbench","reality","response_mode"]){const value=sourceContext.kept?.[key];if(typeof value==='boolean'||Number.isSafeInteger(value)&&value>=0)kept[key]=value;}
+    if(Object.keys(kept).length)context.kept=kept;
+  }
+  const priorEvents=events.slice(boundary+1);
+  const wakeReceipt={activity_id:claim.claimId,request_index:step,context,tool_count:priorEvents.length,
+    tools:priorEvents.slice(0,128).map(event=>{const receipt=event.receipt_json?JSON.parse(event.receipt_json):{};return {step_index:event.step_index,call_index:event.call_index,tool_name:event.tool_name,status:event.status,
+      ...(typeof receipt.record_id==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(receipt.record_id)?{record_id:receipt.record_id}:{})};})};
+  const deskSlip={summary:'自主消息 · 历史桌面',comfort:'仅记录发送时已确认的活动事实；不保存隐藏推理、请求原文或工具结果全文。',wake_receipt:wakeReceipt};
+  const stamp=iso(now);
+  state.turns.push(normalizeTurn({id:tid,turn_type:'dream_tide',wake_activity_id:claim.claimId,model_id:claim.modelId,user:{active:0,variants:[]},
+    assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:mid,content:body,created_at:stamp,model_id:claim.modelId,generation_source:'dream_tide',finish_reason:'stop',furniture_runs:furniture,attachments,voice_ids:voiceIds,desk_slip:deskSlip,archive_retained_desk_slip:true}]}}}));
+  state.updated_at=stamp;
+  const nextState=JSON.stringify(normalizeState(state));
+  const mediaGuard=generatedAttachments.map(()=> " AND EXISTS(SELECT 1 FROM chat_attachments WHERE id=? AND conversation_id=? AND turn_id IS NULL AND kind='image' AND mime=? AND size=?)").join('');
+  const stickerGuard=stickers.length?" AND json_extract((SELECT config_json FROM dream_tide_arms WHERE conversation_id=? AND revision=?),'$.execution.allowStickerSend')=1"+
+    stickers.map(()=> " AND EXISTS(SELECT 1 FROM coast_sticker_library x JOIN chat_attachments a ON a.id=x.attachment_id AND a.conversation_id=x.conversation_id JOIN conversations c ON c.id=a.conversation_id WHERE x.id=? AND x.enabled=1 AND x.updated_at=? AND x.conversation_id=? AND x.attachment_id=? AND a.size=? AND a.mime=? AND c.deleted_at IS NULL AND c.user_id='owner')").join(''):'';
+  const stickerArgs=stickers.length?[cid,claim.revision,...stickers.flatMap(({source})=>[source.id,source.sourceRevision,source.sourceConversationId,source.sourceAttachmentId,source.bytes.length,source.mime])]:[];
+  const voiceGuard=voiceIds.length?" AND NOT EXISTS(SELECT 1 FROM json_each(?) v WHERE NOT EXISTS(SELECT 1 FROM coast_voice_clips clip WHERE clip.id=v.value AND clip.conversation_id=conversation_states.conversation_id AND clip.turn_id IS NULL AND clip.message_id IS NULL AND clip.source='dream_tide' AND clip.audio_bytes BETWEEN 1 AND 4194304))":"";
+  const statement=db.prepare(`UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=?
+    AND EXISTS(SELECT 1 FROM dream_tide_runs r JOIN dream_tide_arms a ON a.conversation_id=r.conversation_id
+    JOIN dream_tide_tool_events e ON e.claim_id=r.claim_id JOIN conversations c ON c.id=r.conversation_id
+    WHERE r.claim_id=? AND r.conversation_id=? AND r.arm_revision=? AND r.model_id=? AND r.status='running'
+    AND a.enabled=1 AND a.revision=r.arm_revision AND json_extract(a.config_json,'$.execution.allowMessage')=1
+    AND e.step_index=? AND e.call_index=? AND e.tool_name='dream_send_message' AND e.status='claimed'
+    AND c.user_id='owner' AND c.deleted_at IS NULL AND c.room_type='main' AND c.source='coast' AND c.conversation_kind='chat')`+mediaGuard+stickerGuard+voiceGuard)
+    .bind(nextState,now,cid,row.state_json,claim.claimId,cid,claim.revision,claim.modelId,step,index,...generatedAttachments.flatMap(a=>[a.id,cid,a.mime,a.size]),...stickerArgs,...(voiceIds.length?[JSON.stringify(voiceIds)]:[]));
+  // D1 batch is atomic. The original is linked only if the exact new message
+  // state exists; the CAS itself checks every selected original is unbound.
+  const linked=generatedAttachments.map(a=>db.prepare(
+    'UPDATE chat_attachments SET turn_id=?,updated_at=? WHERE id=? AND conversation_id=? AND turn_id IS NULL AND EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)'
+  ).bind(tid,now,a.id,cid,cid,nextState));
+  const copied=[];
+  for(const {source,attachment:a} of stickers){
+    copied.push(db.prepare('INSERT INTO chat_attachments (id,conversation_id,turn_id,kind,name,mime,size,data,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)').bind(a.id,cid,tid,'image',a.name,a.mime,a.size,new Uint8Array(),now,now,cid,nextState));
+    for(let p=0,i=0;p<source.bytes.length;p+=1500000,i++)copied.push(db.prepare('INSERT INTO chat_attachment_chunks (attachment_id,chunk_index,data) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM chat_attachments WHERE id=? AND turn_id=?)').bind(a.id,i,source.bytes.slice(p,p+1500000),a.id,tid));
+  }
+  const voiceLinks=voiceIds.map(id=>db.prepare("UPDATE coast_voice_clips SET turn_id=?,message_id=? WHERE id=? AND conversation_id=? AND turn_id IS NULL AND message_id IS NULL AND EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)").bind(tid,mid,id,cid,cid,nextState));
+  const arrival=db.prepare("INSERT OR IGNORE INTO dream_tide_arrivals(conversation_id,turn_id,message_id) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)").bind(cid,tid,mid,cid,nextState);
+  const favorites=[];
+  if(imageIds.length||voiceIds.length){
+    const {ensureTreasureSchema}=await import('./coast-vault-treasures.js');
+    await ensureTreasureSchema(db);
+    for(const [kind,ids] of [['image',imageIds],['audio',voiceIds]]){
+      if(ids.length)favorites.push(db.prepare("UPDATE coast_vault_treasures SET turn_id=?,message_id=?,role='assistant' WHERE conversation_id=? AND kind=? AND source_id IN (SELECT value FROM json_each(?)) AND turn_id IS NULL AND message_id IS NULL AND EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)").bind(tid,mid,cid,kind,JSON.stringify(ids),cid,nextState));
+    }
+  }
+  const result=(await db.batch([statement,...linked,...copied,...voiceLinks,...favorites,arrival]))[0];
+  if(result.meta?.changes!==1)return {ok:false,reason:'message_write_unconfirmed'};
+  await run(db,'UPDATE conversations SET updated_at=MAX(updated_at,?) WHERE id=? AND user_id=? AND deleted_at IS NULL',[now,cid,USER_ID]);
+  return {ok:true,record_id:mid,turn_id:tid};
+}
+
 export async function writeConversationState(db, id, value, {deleteRevision=null}={}) {
   await ensureChatSchema(db);
   const conversationId = sanitizeId(id, 'conversation');
@@ -576,6 +705,14 @@ export async function writeConversationState(db, id, value, {deleteRevision=null
   if(!previous?.state_json)throw new ChatStoreError('conversation_state_missing','聊天记录不存在，未创建替代数据。',409);
   const old=normalizeState(JSON.parse(previous.state_json));
   const allowDelete=deleteRevision!==null&&deleteRevision===old.updated_at;
+  // Stale or older clients may not accidentally erase sent wake messages.
+  for(const t of old.turns.filter(t=>t.turn_type==='dream_tide')){
+    const next=state.turns.find(v=>v.id===t.id);
+    if(!next){if(!allowDelete)throw new ChatStoreError('wake_history_changed','历史中有新到的自主消息，请刷新。',409);continue;}
+    const previous=t.assistant.variantsByUserVariant['0']||[],incoming=next.assistant.variantsByUserVariant['0']||[];
+    if(next.turn_type!=='dream_tide'||next.wake_activity_id!==t.wake_activity_id||previous.some(v=>!incoming.some(n=>n.id===v.id&&n.content===v.content&&n.generation_source===v.generation_source&&JSON.stringify(n.attachments||[])===JSON.stringify(v.attachments||[])&&JSON.stringify(n.voice_ids||[])===JSON.stringify(v.voice_ids||[]))))
+      throw new ChatStoreError('wake_history_changed','自主消息来源或正文发生变化，请刷新。',409);
+  }
   const groupConflict=protectReplyGroupHistory(old,state,{allowDelete});
   if(groupConflict)throw new ChatStoreError(groupConflict,'连续回复历史已经变化；请刷新后按整组操作。',409);
   const conflict=protectImageHistory(old,state,{allowDelete});

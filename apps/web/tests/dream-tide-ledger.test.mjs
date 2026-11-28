@@ -139,3 +139,52 @@ test('changing the scheduled clock creates one new same-day slot, not a replay o
   const archive=await readDreamArchive(db,cid);
   assert.equal(archive.runs.length,2);assert.equal(validateDreamArchive(archive,cid),archive);
 });
+
+
+test('compatible reauthorization preserves pending extra identity; new clock only changes daily slot',async()=>{
+  const {db,cid,rev}=await fixture();
+  const {configureDreamTide}=await import('../functions/dream-tide-ledger.js');
+  const execution={tokenBudget:8000,outputLimit:500,toolBudget:4,readTurns:5,extraPerDay:2,invitation:'fixture'};
+  const daily=await claimDreamTide(db,cid,{now:due,currentModelId:model,busy:false});
+  assert.ok(daily);await settleDreamTide(db,daily,'completed',due+1);
+  const extraAt=due+7200000;
+  assert.equal(await setDreamTideExtra(db,cid,rev,'keep-me',extraAt,due+2),true);
+  const edited=await configureDreamTide(db,cid,{...config,dailyTime:'10:00',execution},model,{expectedRevision:rev,enable:true,now:due+3});
+  assert.equal(edited.extraAt,extraAt);
+  const budget=await configureDreamTide(db,cid,{...config,dailyTime:'10:00',execution:{...execution,tokenBudget:16000}},model,{expectedRevision:edited.revision,enable:true,now:due+4});
+  assert.equal(budget.extraAt,extraAt);assert.equal(budget.config.scheduleEpoch,edited.config.scheduleEpoch);assert.equal(budget.armedAt,edited.armedAt);
+  const fixed=await claimDreamTide(db,cid,{now:due+3600000,currentModelId:model,busy:false});
+  assert.equal(fixed.kind,'daily');await settleDreamTide(db,fixed,'completed',due+3600001);
+  const extra=await claimDreamTide(db,cid,{now:extraAt,currentModelId:model,busy:false});
+  assert.equal(extra.key,'extra:keep-me');await settleDreamTide(db,extra,'completed',extraAt+1);
+  assert.equal(await claimDreamTide(db,cid,{now:extraAt+2,currentModelId:model,busy:false}),null);
+  assert.equal(await setDreamTideExtra(db,cid,budget.revision,'cancel-me',extraAt+3600000,extraAt+2),true);
+  const cancelled=await configureDreamTide(db,cid,{...config,dailyTime:'10:00',execution,quietHours:{start:'00:00',end:'00:00'}},model,{expectedRevision:budget.revision,enable:true,now:extraAt+3});
+  assert.equal(cancelled.extraAt,null);assert.equal(cancelled.extraCancellationReason,'quiet_hours');
+});
+
+test('ordinary save preserves an existing authorization and pending extra; widening requires reauthorization',async()=>{
+  const {db,cid,rev}=await fixture();
+  const {configureDreamTide,readDreamSettings}=await import('../functions/dream-tide-ledger.js');
+  const {routeDreamTide}=await import('../functions/dream-tide-api.js');
+  const execution={tokenBudget:8000,outputLimit:500,toolBudget:4,readTurns:5,extraPerDay:2,invitation:'fixture'};
+  const now=Date.now(),future=now+3600000;
+  const armed=await configureDreamTide(db,cid,{...config,execution},model,{expectedRevision:rev,enable:true,now});
+  assert.ok(await setDreamTideExtra(db,cid,armed.revision,'pending-save',future,now));
+  const send=(configuration,revision=armed.revision)=>routeDreamTide(new Request('https://coast.example/api/chat/dream-tide',{method:'POST',headers:{'Content-Type':'application/json','Origin':'https://coast.example'},body:JSON.stringify({conversation_id:cid,revision,action:'save',modelId:model,config:configuration})}),{COAST_CHAT_DB:db});
+  const unchanged=await (await send({...config,execution})).json();assert.equal(unchanged.settings.revision,armed.revision);assert.equal(unchanged.settings.extraAt,future);
+  await assert.rejects(()=>send({...config,execution:{...execution,tokenBudget:16000}}),e=>e.type==='dream_reauthorization_required');
+  const saved=await (await send({...config,dailyTime:'10:00',execution})).json();assert.equal(saved.settings.enabled,true);assert.equal(saved.settings.extraAt,future);assert.notEqual(saved.settings.revision,armed.revision);
+  assert.equal((await readDreamSettings(db,cid)).enabled,true);
+});
+
+test('arrival marker exposes only the latest persisted wake turn of the specified owner window',async()=>{
+  const {db,cid}=await fixture();
+  const {routeDreamTide}=await import('../functions/dream-tide-api.js');
+  const {writeConversationState}=await import('../functions/chat-store.js');
+  const get=async window=>await (await routeDreamTide(new Request('https://coast.example/api/chat/dream-tide/arrival?conversation_id='+window),{COAST_CHAT_DB:db})).json();
+  assert.deepEqual(await get(cid),{ok:true,turn_id:null});
+  await writeConversationState(db,cid,{turns:[{id:'wake-a',turn_type:'dream_tide',wake_activity_id:'activity-a',assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:'msg-a',content:'private text',generation_source:'dream_tide'}]}}},{id:'ordinary',user:{variants:[{id:'user-a',content:'ordinary text'}]}}]});
+  assert.deepEqual(await get(cid),{ok:true,turn_id:'wake-a'});
+  const other=await createConversation(db,'other','main');assert.deepEqual(await get(other.id),{ok:true,turn_id:null});
+});
