@@ -11,7 +11,7 @@ const MAX_TURNS = 400;
 const DEFAULT_TITLES = new Set(['', '新聊天', '未命名对话', '主聊天']);
 const ROOM_TYPES = new Set(['main', 'radio', 'lighthouse']);
 const MESSAGE_SOURCES = new Set(['owner_web', 'official_mcp', 'rikkahub']);
-const GENERATION_SOURCES = new Set(['chat', 'landing', 'relay', 'radio', 'lighthouse', 'other']);
+const GENERATION_SOURCES = new Set(['chat', 'landing', 'relay', 'radio', 'lighthouse', 'other', 'dream_tide']);
 export const REALITY_CONTEXT_FIELDS = Object.freeze([
   'date', 'time', 'battery', 'weather', 'location', 'recent_app', 'app_usage', 'calendar', 'steps',
 ]);
@@ -290,11 +290,13 @@ function normalizeTurn(value = {}) {
     );
   }
 
-  const turnType = value.turn_type === 'landing' ? 'landing' : '';
+  const wakeActivityId = typeof value.wake_activity_id === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/.test(value.wake_activity_id) ? value.wake_activity_id : '';
+  const turnType = value.turn_type === 'landing' ? 'landing' : value.turn_type === 'dream_tide' && !userVariants.length && wakeActivityId ? 'dream_tide' : '';
   const modelId = turnType ? clip(value.model_id, 180) : '';
   return {
     id: sanitizeId(value.id || crypto.randomUUID(), 'turn'),
     ...(turnType ? { turn_type: turnType, model_id: modelId } : {}),
+    ...(turnType === 'dream_tide' ? { wake_activity_id: wakeActivityId } : {}),
     user: {
       active: clamp(value?.user?.active, userVariants.length || 1),
       variants: userVariants,
