@@ -1,3 +1,4 @@
+import {getChatAttachmentRecord} from './chat-attachments.js';
 import {sanitizeFurnitureRuns} from './tool-furniture-summary.js';
 import {ensureChatSchema,readConversationState} from './chat-store.js';
 import {dreamToolAllowed} from './dream-tide-policy.js';
@@ -146,4 +147,26 @@ export async function finishDreamActivity(db,claim,status,result,now=Date.now())
     WHERE claim_id=? AND status=? AND result_json=?`,claim.conversationId,claim.revision,claim.claimId,claim.claimId,status,encoded));
   const r=await db.batch(statements);
   return {finished:r[0].meta.changes===1,extraScheduled:Boolean(day&&r[2].meta.changes===1)};
+}
+
+export const DREAM_HISTORY_TEXT_BYTES=12000;
+export async function readDreamHistoryFile(db,claim,input){
+  const cfg=await dreamExecutionConfig(db,claim.conversationId,claim.revision);
+  if(!cfg?.execution?.allowHistoryFileRead||!cfg.execution.readHistory||!cfg.execution.includeHistoryAttachments||!await dreamTideClaimAuthorized(db,claim))throw Error('history_file_not_authorized');
+  const {start,message_id,attachment_id}=input;
+  if(!Number.isSafeInteger(start)||start<0||typeof message_id!=='string'||typeof attachment_id!=='string')throw Error('invalid_history_file_source');
+  const page=await readDreamHistory(db,claim.conversationId,{start,count:1,maxTurns:1,includeAttachments:true});
+  const turn=page.turns[0],msg=turn?.messages.find(m=>m.id===message_id),ref=msg?.attachments?.find(a=>a.id===attachment_id);
+  const mime=String(ref?.mime||'').toLowerCase().split(';')[0].trim();
+  if(!ref||ref.type!=='file'||!['text/plain','text/markdown','text/csv','application/json'].includes(mime)||ref.size<1||ref.size>DREAM_HISTORY_TEXT_BYTES)throw Error('unsupported_or_oversized_history_file');
+  const row=await getChatAttachmentRecord(db,claim.conversationId,attachment_id);
+  if(row.kind!=='file'||row.mime!==ref.mime||Number(row.size)!==ref.size||(row.turn_id!==null&&row.turn_id!==turn.turn_id))throw Error('history_file_source_mismatch');
+  const bytes=new Uint8Array(row.data);
+  if(bytes.length!==ref.size)throw Error('history_file_original_mismatch');
+  const content=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+  if(content.includes('\u0000'))throw Error('history_file_not_text');
+  if(!await dreamTideClaimAuthorized(db,claim))throw Error('history_file_not_authorized');
+  const fresh=await readDreamHistory(db,claim.conversationId,{start,count:1,maxTurns:1,includeAttachments:true});
+  if(fresh.turns[0]?.turn_id!==turn.turn_id||!fresh.turns[0]?.messages.some(m=>m.id===message_id&&m.attachments?.some(a=>a.id===attachment_id)))throw Error('history_file_source_changed');
+  return {ok:true,record_id:attachment_id,turn_id:turn.turn_id,message_id,mime,bytes:bytes.length,content,delivery:'prepared_tool_result'};
 }
