@@ -13,6 +13,7 @@ export const DREAM_TOOL_GROUPS=Object.freeze({
   allowVoice:['voice_create'],
   allowImage:['image_generate'],
   allowMemoryCandidate:['dream_memory_candidate'],
+  allowMessage:['dream_send_message'],
 });
 export const DREAM_CONTEXT_FLAGS=Object.freeze(['includeCustom','includeUserPortrait','includeSelfPortrait','includeConversationCount','includeWeather','includeCalendar','includeSteps','includeAppUsage','allowImageReadback']);
 export const DREAM_TOOL_FLAGS=Object.freeze(Object.keys(DREAM_TOOL_GROUPS));
