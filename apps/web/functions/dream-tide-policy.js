@@ -13,6 +13,7 @@ export const DREAM_TOOL_GROUPS=Object.freeze({
   allowCollection:['vault_search_index','vault_read_selected'],
   allowLibraryWrite:['library_write'],
   allowDailyWrite:['create_moment','create_diary'],
+  allowDailyInteract:['moment_comment','moment_like'],
   allowCalendarWrite:['calendar_create'],
   allowVoice:['voice_create'],
   allowImage:['image_generate'],
