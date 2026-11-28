@@ -123,6 +123,12 @@ export function createEventSpine({
   let mounted = false;
   let mountContext = Object.freeze({});
   let unsubscribeRouter = null;
+  let foregroundTimer = null;
+  const foregroundOwners=lifecycleOwners.filter(owner=>typeof owner.onForegroundTick==='function');
+  function foregroundTick(){
+    if(!mounted||root.hidden)return;
+    for(const owner of foregroundOwners)if(mountedOwners.includes(owner))Promise.resolve().then(()=>owner.onForegroundTick(mountContext)).catch(error=>onError(error,{eventType:'foreground-tick',route:owner.id}));
+  }
 
   async function dispatch(event) {
     const context = eventContext(event);
@@ -191,6 +197,10 @@ export function createEventSpine({
         await owner.mount(mountContext);
         mountedOwners.push(owner);
       }
+      if(foregroundOwners.length){
+        root.addEventListener('visibilitychange',foregroundTick);
+        foregroundTimer=setInterval(foregroundTick,15000);
+      }
       return true;
     } catch (error) {
       await unmount();
@@ -200,6 +210,7 @@ export function createEventSpine({
 
   async function unmount() {
     if (!mounted) return false;
+    if(foregroundTimer!==null){clearInterval(foregroundTimer);foregroundTimer=null;root.removeEventListener('visibilitychange',foregroundTick);}
     for (const [type, listener] of listeners) root.removeEventListener(type, listener);
     listeners.clear();
     unsubscribeRouter?.();

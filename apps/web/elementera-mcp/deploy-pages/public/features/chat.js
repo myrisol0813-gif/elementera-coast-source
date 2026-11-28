@@ -476,7 +476,7 @@ export function createChat({ storage, toast, dogtalk }) {
     return true;
   }
 
-  let wakePoll=null,wakeChecking=false;
+  let wakeChecking=false;
   const latestWake=state=>[...(state?.turns||[])].reverse().find(t=>t.turn_type==='dream_tide')?.id||null;
   const canRefreshWake=cid=>runtime.currentId===cid&&runtime.composerReady&&!runtime.generation&&!runtime.finalizing&&!runtime.pendingComposerSend&&!runtime.attachmentUploading&&!runtime.saveChains.has(cid)&&!runtime.searchPreview.has(cid)&&!runtime.deletedIds.has(cid)&&!document.hidden&&ui.root?.getClientRects().length>0;
   async function checkWakeArrival(){
@@ -508,7 +508,6 @@ export function createChat({ storage, toast, dogtalk }) {
     bindUi();
     setComposerReady(false, '正在连接…');
     await bootstrap();
-    if(wakePoll===null){wakePoll=setInterval(checkWakeArrival,15000);document.addEventListener('visibilitychange',checkWakeArrival);}
     chatAttachments.refresh();
     composerState();
   }
@@ -521,7 +520,6 @@ export function createChat({ storage, toast, dogtalk }) {
   }
 
   function destroy() {
-    if(wakePoll!==null){clearInterval(wakePoll);wakePoll=null;document.removeEventListener('visibilitychange',checkWakeArrival);}
     closeMenu();
     windowSettings.close();
   }
@@ -531,6 +529,7 @@ export function createChat({ storage, toast, dogtalk }) {
     priority: 80,
     mountOrder: 70,
     refreshOnNavigation: true,
+    onForegroundTick: checkWakeArrival,
     observeEvent,
     ownsEvent,
     handleEvent,
