@@ -1,3 +1,4 @@
+import {organizeWakeSoil} from './memory/memory-soil-organizer.js';
 import {claimDreamTide,dreamTideClaimAuthorized,heartbeatDreamTide,settleDreamTide,recoverDreamTide} from './dream-tide-ledger.js';
 import {recoverSingleChatRuns} from './chat-single-run.js';
 import {recoverStaleReplyRuns} from './chat-reply-run.js';
@@ -128,6 +129,7 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
     pending=heartbeatDreamTide(db,claim,clock()).then(ok=>{if(!ok)abort();},abort).finally(()=>{pending=null;});
   },15000);
   let status='failed',reason=null,used=0,cost=0,known=true,costKnown=true,calls=0,extraAt=null,activities=[];
+  let lastMessageId=null,nextStep=0,soilResult=null;
   const authorize=async()=>{
     if(controller.signal.aborted||!await dreamTideClaimAuthorized(db,claim))throw new DOMException('Aborted','AbortError');
   };
@@ -157,6 +159,7 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
       if('max_tokens' in payload)payload.max_tokens=output;
       assertWireInputBudget(payload,entry);
       if(!await reserveDreamStep(db,claim,index,clock()))throw new DOMException('Aborted','AbortError');
+      nextStep=index+1;
       // A durable reservation is recorded before the potentially billable request.
       let raw;
       try{await authorize();raw=await invoke(env,payload,'Elementera Coast Dream Tide',controller.signal);}
@@ -201,7 +204,7 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
               const value=await proposeDreamMemory(db,a,{...toolContext,autonomous_event:{step:index,index:callIndex}},clock());
               result={ok:true,data:value,...(value.id?{record_id:value.id}:{})};activities.push({kind:name,ok:true});
             }else if(name==='dream_send_message'&&exact(a,['body'])){
-              result=await appendDreamMessage(db,claim,index,callIndex,a.body,clock());activities.push({kind:name,ok:result.ok});
+              result=await appendDreamMessage(db,claim,index,callIndex,a.body,clock());if(result.ok)lastMessageId=result.record_id;activities.push({kind:name,ok:result.ok});
             }else if(name==='dream_write_note'&&exact(a,['body'])){
               result={ok:await writeDreamNote(db,claim,a.body,clock())};activities.push({kind:'note',ok:result.ok});
             }else if(name==='dream_schedule_extra'&&exact(a,['at'])&&typeof a.at==='string'&&/(Z|[+-]\d{2}:\d{2})$/.test(a.at)&&extraAt===null){
@@ -238,11 +241,42 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
       }
       messages=[...messages,{role:'assistant',content:typeof choice.message.content==='string'?choice.message.content:null,tool_calls:requested},...results];
     }
+    if(status==='completed'&&lastMessageId){
+      try{
+        const result=await organizeWakeSoil(env,cid,{model:currentModelId,assistantId:lastMessageId,authorize,request:async input=>{
+          await authorize();
+          if(!known||nextStep>e.toolBudget)throw Error('soil_request_budget');
+          const prepared=await prepare(env,input,true);
+          if(prepared.modelId!==currentModelId||prepared.payload.model!==currentModelId)throw Error('model route mismatch');
+          const payload={...prepared.payload};
+          delete payload.tools;delete payload.tool_choice;
+          const output=Math.min(e.outputLimit,input.settings.max_tokens,e.tokenBudget-used-estimateWireInputTokens(payload));
+          if(output<1)throw Error('soil_token_budget');
+          payload.max_completion_tokens=output;if('max_tokens'in payload)payload.max_tokens=output;
+          assertWireInputBudget(payload,entry);
+          const step=nextStep;
+          if(!await reserveDreamStep(db,claim,step,clock()))throw new DOMException('Aborted','AbortError');
+          nextStep++;
+          let raw;
+          try{await authorize();raw=await invoke(env,payload,'Elementera Coast Wake Soil',controller.signal);}
+          catch(error){known=false;costKnown=false;await recordDreamStep(db,claim,step,'failed',{purpose:'soil',usage:null,cost:null,error_type:safeError(error)},clock());throw error;}
+          const usage=normalizeUsage(raw?.usage),stepCost=actualCost(raw?.usage?.cost),choice=raw?.choices?.[0];
+          if(usage)used+=usage.total_tokens;else known=false;
+          if(stepCost===null)costKnown=false;else cost+=stepCost;
+          const ok=Boolean(usage&&choice?.finish_reason==='stop'&&!choice?.message?.tool_calls?.length);
+          if(!await recordDreamStep(db,claim,step,ok?'completed':'failed',{purpose:'soil',usage,cost:stepCost,finish_reason:choice?.finish_reason||null},clock()))throw new DOMException('Aborted','AbortError');
+          if(!ok)throw Error('soil_result_unconfirmed');
+          await authorize();
+          return {model:currentModelId,message:choice.message,finish_reason:choice.finish_reason,usage};
+        }});
+        soilResult={status:result.skipped?'skipped':result.degraded?'failed':'completed',reason:result.reason||null};
+      }catch(error){soilResult={status:'failed',reason:safeError(error)};if(controller.signal.aborted)throw error;}
+    }
   }catch(error){reason=safeError(error);status=error?.name==='AbortError'?'cancelled':'failed';}
   finally{
     clearInterval(heartbeat);signal?.removeEventListener('abort',abort);if(pending)await pending;
   }
-  const result={reason,activities,tool_calls:calls,total_tokens:known?used:null,reported_cost:costKnown?cost:null,
+  const result={reason,activities,...(soilResult?{soil:soilResult}:{}),tool_calls:calls,total_tokens:known?used:null,reported_cost:costKnown?cost:null,
     ...(extraAt!==null?{proposed_extra_at:extraAt}:{}),accounting:'chat provider reported; separate media cost not included; input estimate is not a hard billing guarantee'};
   const settled=await finishDreamActivity(db,claim,status,result,clock());
   if(!settled.finished){
