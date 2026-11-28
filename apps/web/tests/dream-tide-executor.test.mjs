@@ -643,3 +643,29 @@ test('wake comment and like require independent consent and preserve owner likes
   const likes=(await db.prepare('SELECT actor FROM daily_moment_likes WHERE moment_id=?').bind(moment.id).all()).results;
   assert.deepEqual(likes.map(x=>x.actor),[moment.author]);
 });
+
+test('wake portrait proposals require document access and never overwrite the official portrait',async()=>{
+  const {env,db,cid,opts}=await fixture({includeSelfPortrait:true,allowSelfPortraitProposal:true,allowUserPortraitProposal:true,includeUserPortrait:false,tokenBudget:24000,toolBudget:4});
+  const {readGlobalExcerpt,readUserPortrait,listGlobalExcerptCandidates,listUserPortraitCandidates,readSoil}=await import('../functions/memory-store.js');
+  const before=await readGlobalExcerpt(db),user=await readUserPortrait(db);
+  await readSoil(db,cid);
+  let requests=0;
+  const out=await executeDreamTide(env,cid,{...opts,invoke:async(_,payload)=>{
+    requests++;
+    if(requests===1){
+      assert.ok(payload.tools.some(t=>t.function.name==='global_excerpt_propose'));
+      assert.ok(!payload.tools.some(t=>t.function.name==='user_portrait_propose'));
+      return response([toolCall('p','global_excerpt_propose',{proposed_body:'fixture complete new portrait',reason:'fixture lasting observation',change_kind:'rewrite'})]);
+    }
+    return response();
+  }});
+  assert.equal(out.status,'completed');
+  assert.equal((await readGlobalExcerpt(db)).body,before.body);
+  assert.equal((await readUserPortrait(db)).body,user.body);
+  const candidates=await listGlobalExcerptCandidates(db);
+  assert.equal(candidates.length,1);
+  assert.equal(candidates[0].source_conversation_id,cid);
+  assert.equal(candidates[0].source_message_id,null);
+  assert.match(candidates[0].id,/^portrait_dream_/);
+  assert.equal((await listUserPortraitCandidates(db)).length,0);
+});
