@@ -5,7 +5,7 @@ const MAX_ERROR_DETAIL = 12000;
 const MAX_TURNS = 400;
 const MAX_VARIANTS = 20;
 const MAX_DESK_SLIP_JSON = 256000;
-const GENERATION_SOURCES = new Set(['chat', 'landing', 'relay', 'radio', 'lighthouse', 'other']);
+const GENERATION_SOURCES = new Set(['chat', 'landing', 'relay', 'radio', 'lighthouse', 'other', 'dream_tide']);
 const MESSAGE_SOURCES = new Set(['owner_web', 'official_mcp', 'rikkahub']);
 const REALITY_CONTEXT_FIELDS = new Set([
   'date', 'time', 'battery', 'weather', 'location', 'recent_app', 'app_usage', 'calendar', 'steps',
@@ -203,10 +203,12 @@ export function normalizeTurn(value = {}) {
       .slice(0, MAX_VARIANTS);
     active[key] = clamp(value?.assistant?.activeByUserVariant?.[key], branches[key].length || 1);
   }
-  const turnType = value.turn_type === 'landing' ? 'landing' : '';
+  const wakeActivityId = typeof value.wake_activity_id === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/.test(value.wake_activity_id) ? value.wake_activity_id : '';
+  const turnType = value.turn_type === 'landing' ? 'landing' : value.turn_type === 'dream_tide' && !userVariants.length && wakeActivityId ? 'dream_tide' : '';
   return {
     id: sanitizeId(value.id || id('turn'), 'turn'),
     ...(turnType ? { turn_type: turnType, model_id: String(value.model_id || '').slice(0, 180) } : {}),
+    ...(turnType === 'dream_tide' ? { wake_activity_id: wakeActivityId } : {}),
     user: {
       active: clamp(value?.user?.active, userVariants.length || 1),
       variants: userVariants,
