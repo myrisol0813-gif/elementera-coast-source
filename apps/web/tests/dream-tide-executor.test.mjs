@@ -432,3 +432,26 @@ test('autonomous pixels are opt-in, vision-gated, one-shot, budgeted and absent 
     assert.equal((await readConversationState(db,cid)).turns.length,1);
   }
 });
+
+test('authorized recent chat and real autonomous messages enter the shared soil source',async()=>{
+  const {env,db,cid,opts}=await fixture({allowMessage:true,includeRecentChat:true,tokenBudget:22000});
+  const {visibleCompletedTurns,soilTurnDigest}=await import('../functions/memory/memory-soil-organizer.js');
+  let n=0;
+  const out=await executeDreamTide(env,cid,{...opts,invoke:async(_,payload)=>{
+    n++;assert.ok(JSON.stringify(payload.messages).includes('window-original'));
+    assert.ok(!JSON.stringify(payload.messages).includes('other-window-secret'));
+    if(n===1)return response([toolCall('m1','dream_send_message',{body:'first autonomous message'})]);
+    if(n===2)return response([toolCall('m2','dream_send_message',{body:'second autonomous message'})]);
+    return response();
+  }});
+  assert.equal(out.status,'completed');
+  const h=await readConversationState(db,cid);
+  assert.equal(h.turns.length,3);
+  const completed=visibleCompletedTurns(h);
+  assert.equal(completed.length,3);
+  const digest=soilTurnDigest(completed.at(-1),6000);
+  assert.equal(digest.user,null);assert.equal(digest.generation_source,'dream_tide');
+  assert.equal(digest.wake_activity_id,out.claimId);
+  assert.equal(digest.assistant.content,'second autonomous message');
+  assert.equal(h.turns.at(-1).user.variants.length,0);
+});
