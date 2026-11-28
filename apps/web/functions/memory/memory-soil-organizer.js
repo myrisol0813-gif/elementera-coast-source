@@ -438,6 +438,20 @@ export async function organizeWakeSoil(env,conversationId,{model,assistantId,req
     return {ok:true,skipped:true,reason:'wake_message_not_current'};
   return organizeConversationSoilInternal(env,conversationId,{model,trigger:'reply',expected_sequence_tail:assistantId,expected_history_revision:state.updated_at},{request,authorize,includeUserPortrait,includeSelfPortrait});
 }
+export async function organizeWakePlanSoil(env,conversationId,{model,assistantId,claimId,phase,prepared,resultText,usage,authorize,includeUserPortrait=false,includeSelfPortrait=false}){
+  await authorize();
+  const state=await readConversationState(env.COAST_CHAT_DB,conversationId);
+  const latest=visibleCompletedTurns(state).at(-1);
+  if(!assistantId||latest?.assistant?.id!==assistantId||latest.wake_activity_id!==claimId||latest.assistant.model_id!==model)
+    return {ok:true,skipped:true,reason:'wake_message_not_current'};
+  if(phase==='commit'&&prepared?.expected_history_revision!==state.updated_at)
+    return {ok:true,skipped:true,reason:'wake_soil_history_changed'};
+  const result=await organizeConversationSoilInternal(env,conversationId,{
+    model,trigger:'reply',plan_phase:phase,expected_sequence_tail:assistantId,expected_history_revision:state.updated_at,
+    ...(phase==='commit'?{expected_turn_id:prepared.expected_turn_id,expected_assistant_id:prepared.expected_assistant_id,expected_soil_revision:prepared.expected_soil_revision,result_text:resultText,usage}:{}),
+  },{authorize,includeUserPortrait,includeSelfPortrait});
+  return phase==='prepare'&&!result.skipped?{...result,expected_history_revision:state.updated_at}:result;
+}
 async function organizeConversationSoilInternal(env, conversationId, value, wake=null) {
   const landing = value.trigger === 'landing';
   const reply = value.trigger === 'reply';
