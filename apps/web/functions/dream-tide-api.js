@@ -68,20 +68,20 @@ export async function routeDreamTide(request,env){
       throw new ChatStoreError('dream_reauthorization_required','已有唤醒授权；修改模型、预算或权限请使用保存并重新授权，原预约未改变。',409);
     const scheduleSame=next.dailyTime===old.dailyTime&&next.timeZone===old.timeZone&&JSON.stringify(next.quietHours)===JSON.stringify(old.quietHours);
     if(scheduleSame)return json({ok:true,settings});
-    if(plan)throw new ChatStoreError('dream_reauthorization_required','套餐定时修改需要在已授权 Android 设备保存并重新授权；原预约未改变。',409);
+    if(plan&&!settings.authorizationRevision)throw new ChatStoreError('dream_reauthorization_required','原套餐授权不存在，请在 Android 重新授权。',409);
   }
   const enable=value.action==='arm'||activeSave;
   const deviceAvailable=env.COAST_DEVICE_DREAM_TIDE_ENABLED==='true'&&request.headers.get('X-Coast-Client')==='native-android';
   if(value.action==='arm'&&(value.confirmExecution!==true||(plan?!deviceAvailable:env.COAST_DREAM_TIDE_ENABLED!=='true'||env.COAST_DREAM_TIDE_SCHEDULER!=='true')))
     throw new ChatStoreError('dream_tide_not_available','尚未开通实际调度，或没有明确执行授权；设置可以先保存。',409);
   let deviceGrant=null;
-  if(enable&&plan){
+  if(value.action==='arm'&&plan){
     const digest=await deviceKeyDigest(value.deviceKey),requestLimit=value.planRequestLimit;
     if(!digest||value.confirmPlanSoftBudget!==true||!Number.isSafeInteger(requestLimit)||requestLimit<1||requestLimit>2147483646)throw invalid();
     deviceGrant={digest,requestLimit};
   }
   let saved;
-  try{saved=await configureDreamTide(db,cid,value.config,value.modelId,{expectedRevision:value.revision,enable,deviceGrant});}
+  try{saved=await configureDreamTide(db,cid,value.config,value.modelId,{expectedRevision:value.revision,enable,deviceGrant,preserveDeviceGrant:activeSave&&plan});}
   catch(e){if(e instanceof TypeError||e instanceof RangeError)throw invalid();throw e;}
   if(!saved)throw conflict();
   return json({ok:true,settings:saved});

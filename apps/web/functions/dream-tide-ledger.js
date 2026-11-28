@@ -81,7 +81,7 @@ export async function armDreamTide(db,cid,config,modelId,now=Date.now()){
   const result=await stmt(db,`INSERT INTO dream_tide_arms(conversation_id,revision,enabled,config_json,armed_at,model_id)
     SELECT ?,?,1,?,?,? WHERE EXISTS(${liveWindow}) AND NOT EXISTS(SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND status='running')
     ON CONFLICT(conversation_id) DO UPDATE SET revision=excluded.revision,enabled=1,config_json=excluded.config_json,
-    armed_at=excluded.armed_at,model_id=excluded.model_id,extra_id=?,extra_at=?,device_digest=NULL,device_request_limit=NULL
+    armed_at=excluded.armed_at,model_id=excluded.model_id,extra_id=?,extra_at=?,device_digest=NULL,device_request_limit=NULL,device_grant_revision=NULL
     WHERE dream_tide_arms.revision IS ? AND dream_tide_arms.extra_id IS ? AND dream_tide_arms.extra_at IS ?`,
     cid,revision,JSON.stringify(cfg),armedAt,modelId,cid,cid,extra.id,extra.at,prior?.revision??null,prior?.extra_id??null,prior?.extra_at??null).run();
   return changed(result)?revision:null;
@@ -92,13 +92,13 @@ export async function readDreamSettings(db,cid){
   if(!id(cid))throw new TypeError('invalid window');
   await schema(db);
   if(!await stmt(db,liveWindow,cid).first())return null;
-  const row=await stmt(db,"SELECT revision,enabled,config_json,model_id,armed_at,extra_at FROM dream_tide_arms WHERE conversation_id=?",cid).first();
+  const row=await stmt(db,"SELECT revision,enabled,config_json,model_id,armed_at,extra_at,device_digest,device_grant_revision FROM dream_tide_arms WHERE conversation_id=?",cid).first();
   if(!row)return {revision:null,enabled:false,config:null,modelId:null,armedAt:null,extraAt:null};
   const running=!!await stmt(db,"SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND status='running'",cid).first();
   return {revision:row.revision,enabled:row.enabled===1,config:JSON.parse(row.config_json),modelId:row.model_id,
-    armedAt:row.enabled===1?row.armed_at:null,extraAt:row.enabled===1?row.extra_at:null,running};
+    armedAt:row.enabled===1?row.armed_at:null,extraAt:row.enabled===1?row.extra_at:null,running,authorizationRevision:row.enabled===1&&row.device_digest?(row.device_grant_revision??row.revision):null};
 }
-export async function configureDreamTide(db,cid,config,modelId,{expectedRevision=null,enable=false,now=Date.now(),deviceGrant=null}={}){
+export async function configureDreamTide(db,cid,config,modelId,{expectedRevision=null,enable=false,now=Date.now(),deviceGrant=null,preserveDeviceGrant=false}={}){
   if(!id(cid)||!time(now)||typeof modelId!=='string'||!modelId.trim()||modelId.length>180||
     (expectedRevision!==null&&!id(expectedRevision)))throw new TypeError('invalid dream configuration identity');
   const revision=crypto.randomUUID();
@@ -107,16 +107,23 @@ export async function configureDreamTide(db,cid,config,modelId,{expectedRevision
   const cfg=scheduleConfig(config,prior?JSON.parse(prior.config_json):null);
   if(deviceGrant!==null&&(!enable||!modelId.startsWith('chatgpt-plan:')||!/^[a-f0-9]{64}$/.test(deviceGrant.digest)||!Number.isSafeInteger(deviceGrant.requestLimit)||deviceGrant.requestLimit<1||deviceGrant.requestLimit>2147483646))throw new TypeError('invalid device grant');
   if(enable&&!cfg.execution)throw new TypeError('explicit execution consent required');
+  let grantRevision=deviceGrant?revision:null;
+  if(preserveDeviceGrant){
+    const old=prior?normalizeDreamConfig(JSON.parse(prior.config_json)):null;
+    if(!prior?.device_digest||prior.enabled!==1||!enable||prior.model_id!==modelId||deviceGrant||!old||JSON.stringify(old.execution)!==JSON.stringify(cfg.execution)||old.allowExtra!==cfg.allowExtra)return null;
+    deviceGrant={digest:prior.device_digest,requestLimit:prior.device_request_limit};
+    grantRevision=prior.device_grant_revision??prior.revision;
+  }
   const extra=await retainedExtra(db,prior,cfg,modelId,enable,now,cid);
   const armedAt=editedArmTime(prior,cfg,modelId,now);
   const noRun="NOT EXISTS(SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND status='running')";
   const result=expectedRevision===null
-    ?await stmt(db,`INSERT OR IGNORE INTO dream_tide_arms(conversation_id,revision,enabled,config_json,armed_at,model_id,device_digest,device_request_limit)
-      SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(${liveWindow}) AND ${noRun}`,
-      cid,revision,enable?1:0,JSON.stringify(cfg),armedAt,modelId,deviceGrant?.digest??null,deviceGrant?.requestLimit??null,cid,cid).run()
-    :await stmt(db,`UPDATE dream_tide_arms SET revision=?,enabled=?,config_json=?,armed_at=?,model_id=?,extra_id=?,extra_at=?,device_digest=?,device_request_limit=?
+    ?await stmt(db,`INSERT OR IGNORE INTO dream_tide_arms(conversation_id,revision,enabled,config_json,armed_at,model_id,device_digest,device_request_limit,device_grant_revision)
+      SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(${liveWindow}) AND ${noRun}`,
+      cid,revision,enable?1:0,JSON.stringify(cfg),armedAt,modelId,deviceGrant?.digest??null,deviceGrant?.requestLimit??null,grantRevision,cid,cid).run()
+    :await stmt(db,`UPDATE dream_tide_arms SET revision=?,enabled=?,config_json=?,armed_at=?,model_id=?,extra_id=?,extra_at=?,device_digest=?,device_request_limit=?,device_grant_revision=?
       WHERE conversation_id=? AND revision=? AND extra_id IS ? AND extra_at IS ? AND EXISTS(${liveWindow}) AND ${noRun}`,
-      revision,enable?1:0,JSON.stringify(cfg),armedAt,modelId,extra.id,extra.at,deviceGrant?.digest??null,deviceGrant?.requestLimit??null,cid,expectedRevision,prior?.extra_id??null,prior?.extra_at??null,cid,cid).run();
+      revision,enable?1:0,JSON.stringify(cfg),armedAt,modelId,extra.id,extra.at,deviceGrant?.digest??null,deviceGrant?.requestLimit??null,grantRevision,cid,expectedRevision,prior?.extra_id??null,prior?.extra_at??null,cid,cid).run();
   if(!changed(result))return null;
   const settings=await readDreamSettings(db,cid);
   return extra.reason?{...settings,extraCancellationReason:extra.reason}:settings;
@@ -126,7 +133,7 @@ export async function disarmDreamTide(db,cid,revision){
   await schema(db);
   // Do not release a running claim here: an uncertain provider request may
   // still be in flight. The executor must observe revocation and settle.
-  return changed(await stmt(db,"UPDATE dream_tide_arms SET revision=?,enabled=0,extra_id=NULL,extra_at=NULL,device_digest=NULL,device_request_limit=NULL WHERE conversation_id=? AND revision=? AND enabled=1",crypto.randomUUID(),cid,revision).run());
+  return changed(await stmt(db,"UPDATE dream_tide_arms SET revision=?,enabled=0,extra_id=NULL,extra_at=NULL,device_digest=NULL,device_request_limit=NULL,device_grant_revision=NULL WHERE conversation_id=? AND revision=? AND enabled=1",crypto.randomUUID(),cid,revision).run());
 }
 async function expireExtra(db,arm,now){
   if(!arm?.extra_id||!time(arm.extra_at)||arm.extra_at>=now)return false;
