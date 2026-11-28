@@ -75,7 +75,8 @@ export function searchMatchesForConversation(row, query) {
   const turns = Array.isArray(state.turns) ? [...state.turns].reverse() : [];
   for (const turn of turns) {
     const userVariants = Array.isArray(turn?.user?.variants) ? turn.user.variants : [];
-    for (let userIndex = 0; userIndex < userVariants.length; userIndex += 1) {
+    const branchCount=turn.turn_type==='dream_tide'&&!userVariants.length?1:userVariants.length;
+    for (let userIndex = 0; userIndex < branchCount; userIndex += 1) {
       addVariant(matches, row, turn, 'user', userVariants[userIndex], userIndex, null, query);
       const assistants = turn?.assistant?.variantsByUserVariant?.[String(userIndex)] || [];
       for (let assistantIndex = 0; assistantIndex < assistants.length; assistantIndex += 1) {
