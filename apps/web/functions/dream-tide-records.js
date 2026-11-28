@@ -102,16 +102,17 @@ export async function previousDream(db,claim){
   return await stmt(db,`SELECT p.claim_id,p.started_at,p.status,p.result_json FROM dream_tide_runs p JOIN dream_tide_runs r ON r.claim_id=?
     WHERE p.conversation_id=r.conversation_id AND p.claim_id!=r.claim_id AND p.started_at<=r.started_at ORDER BY p.started_at DESC,p.claim_id LIMIT 1`,claim.claimId).first();
 }
-export async function readDreamHistory(db,cid,{mode='window',start=0,count=1,since=null,maxTurns=1,until=Date.now()}={}){
+export async function readDreamHistory(db,cid,{mode='window',start=0,count=1,since=null,maxTurns=1,until=Date.now(),includeAttachments=false}={}){
   if(!['window','since_previous'].includes(mode)||!Number.isSafeInteger(start)||start<0||!Number.isSafeInteger(count)||count<1||count>maxTurns)throw new TypeError('invalid history range');
   const history=await readConversationState(db,cid);
+  const describe=v=>includeAttachments&&v.attachments?.length?{attachments:v.attachments.map(({id,type,name,mime,size})=>({id,type,name,mime,size,delivery:'metadata_only'}))}:{};
   const turns=history.turns.flatMap((turn,index)=>{
     const key=String(turn.user.active),u=turn.user.variants[turn.user.active];
     const autonomous=turn.turn_type==='dream_tide'&&!turn.user.variants.length;
     if(!autonomous&&(!u||u.hidden))return [];
     const list=turn.assistant.variantsByUserVariant[key]||[],a=list[turn.assistant.activeByUserVariant[key]];
     const selected=a?.reply_sequence?list.filter(v=>v.reply_sequence?.id===a.reply_sequence.id).sort((x,y)=>x.reply_sequence.index-y.reply_sequence.index):a?[a]:[];
-    const messages=[...(u?[{role:'user',id:u.id,content:u.content,created_at:u.created_at}]:[]),...selected.filter(v=>!v.hidden).map(v=>({role:'assistant',id:v.id,content:v.content,created_at:v.created_at,...(autonomous?{generation_source:'dream_tide',wake_activity_id:turn.wake_activity_id}:{})}))];
+    const messages=[...(u?[{role:'user',id:u.id,content:u.content,created_at:u.created_at,...describe(u)}]:[]),...selected.filter(v=>!v.hidden).map(v=>({role:'assistant',id:v.id,content:v.content,created_at:v.created_at,...describe(v),...(autonomous?{generation_source:'dream_tide',wake_activity_id:turn.wake_activity_id}:{})}))];
     const bounded=messages.filter(m=>{const time=Date.parse(m.created_at);return mode==='window'||(Number.isFinite(time)&&time>since&&time<=until);});
     return bounded.length?[{index,turn_id:turn.id,messages:bounded}]:[];
   });
