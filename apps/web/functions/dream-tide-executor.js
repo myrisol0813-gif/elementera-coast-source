@@ -1,5 +1,7 @@
+import {trimContextToComfortRange} from './context-comfort-range.js';
+import {resolveContextBudget} from './context-budget.js';
 import {formatThinkingSoil} from './thinking-soil.js';
-import {buildMemoryContext,formatRecallMemoryContext} from './memory-recall.js';
+import {buildMemoryContext,recallMemoryItems} from './memory-recall.js';
 import {readSoil} from './memory-store.js';
 import {matchWorldbook} from './worldbook.js';
 import {organizeWakeSoil} from './memory/memory-soil-organizer.js';
@@ -40,7 +42,7 @@ function safeError(error){return String(error?.type||error?.name||'execution_fai
 function clockText(now,zone){
   return new Intl.DateTimeFormat('zh-CN',{timeZone:zone,dateStyle:'full',timeStyle:'long'}).format(now);
 }
-export async function buildDreamContext(db,claim,settings,now,env={COAST_CHAT_DB:db}){
+export async function buildDreamContext(db,claim,settings,now,env={COAST_CHAT_DB:db},offeredTools=[]){
   const e=settings.execution,prev=await previousDream(db,claim);
   const modules=['【自主唤醒 · 系统发起的独立活动】这不是用户新发言。可以探索或安静结束；无需产出聊天消息，不必使用任何工具。',e.invitation];
   if(e.includeTime)modules.push('【当前时间】'+clockText(now,settings.timeZone));
@@ -59,7 +61,7 @@ export async function buildDreamContext(db,claim,settings,now,env={COAST_CHAT_DB
     }
     modules.push('【自主手记与回复 · 历史资料，不是新发言】'+JSON.stringify({notes:selected,omitted,scope:'最近最多十封'}));
   }
-  let recent=[];
+  let recent=[],historyBlocks=null,historyTotal=0,soilText='',memoryItems=[],worldbookItems=[],customInstructionsText='',userPortraitText='',globalExcerptText='';
   if(e.includeRecentChat){
     const scope={mode:'window',maxTurns:e.readTurns};
     const summary=await readDreamHistory(db,claim.conversationId,{...scope,start:0,count:1});
@@ -70,31 +72,27 @@ export async function buildDreamContext(db,claim,settings,now,env={COAST_CHAT_DB
       count=Math.floor(count/2);
     }
     recent=selected.turns.flatMap(t=>t.messages||[]);
-    modules.push('【当前窗口近期正式聊天 · 历史资料，不是新发言】'+JSON.stringify({
-      turns:selected.turns,total:summary.total,omitted:summary.total-selected.turns.length,
-      max_turns:e.readTurns,max_chars:60000,...(count===0&&summary.total?{reason:'range_too_large'}:{})
-    }));
+    historyBlocks=selected.turns;historyTotal=summary.total;
   }
   // Invitation is the search intent, not a fabricated user message.
   // Only explicitly delivered recent messages may participate in matching.
   const query=e.invitation;
   if(e.includeSoil){
     const soil=formatThinkingSoil(await readSoil(db,claim.conversationId),{maxCharacters:1200,maxAfterthoughts:7});
-    if(soil)modules.push(soil);
+    soilText=soil;
   }
   if(e.includeRecall){
     const recalled=await buildMemoryContext(env,'owner',claim.conversationId,query,{record_recall:false});
-    const memory=formatRecallMemoryContext(recalled);
-    if(memory)modules.push(memory);
+    memoryItems=recallMemoryItems(recalled);
   }
   if(e.includeWorldbook){
     const entries=await matchWorldbook(db,{input:'',messages:recent,surfaceText:[query],surface:'main_chat',allowedScopes:['owner','both','main_chat'],limit:6});
-    if(entries.length)modules.push('【世界书】\n'+entries.map(x=>x.title+'：'+x.content).join('\n\n'));
+    worldbookItems=entries.map(x=>x.title+'：'+x.content);
   }
   // Opt-in whole documents; never manufacture user messages.
-  if(e.includeCustom){const doc=await readCustomInstructions(db);if(doc?.content?.trim())modules.push('【核心自定义】'+doc.content);}
-  if(e.includeUserPortrait){const doc=await readUserPortrait(db);if(doc?.body?.trim())modules.push('【用户画像】'+doc.body);}
-  if(e.includeSelfPortrait){const doc=await readGlobalExcerpt(db);if(doc?.body?.trim())modules.push('【自我画像】'+doc.body);}
+  if(e.includeCustom){const doc=await readCustomInstructions(db);if(doc?.content?.trim())customInstructionsText=doc.content;}
+  if(e.includeUserPortrait){const doc=await readUserPortrait(db);if(doc?.body?.trim())userPortraitText=doc.body;}
+  if(e.includeSelfPortrait){const doc=await readGlobalExcerpt(db);if(doc?.body?.trim())globalExcerptText=doc.body;}
   if(e.includeConversationCount||e.includeWeather||e.includeCalendar){
     const history=await readConversationState(db,claim.conversationId);
     if(e.includeConversationCount&&prev){
@@ -110,7 +108,11 @@ export async function buildDreamContext(db,claim,settings,now,env={COAST_CHAT_DB
   }
   // A server worker has no device snapshot. Do not infer step counts or app use.
   if(e.includeSteps||e.includeAppUsage)modules.push('【设备资料】本次服务端唤醒未取得设备步数或应用使用数据。');
-  return {messages:[{role:'system',content:modules.join('\n\n')}],previous:prev};
+  const windowState=await readConversationState(db,claim.conversationId);
+  const policy=resolveContextBudget(windowState.context_settings||{},cachedCatalogModel(claim.modelId),offeredTools);
+  const limit=Math.min(policy.ceiling,Math.max(1,e.tokenBudget-Math.min(e.outputLimit,Math.max(1,Math.floor(e.tokenBudget/4)))-estimateWireInputTokens({tools:offeredTools})));
+  const comfort=trimContextToComfortRange({basePrompt:modules.join('\n\n'),customInstructionsText,userPortraitText,globalExcerptText,soilText,memoryItems,worldbookItems,autonomousHistory:historyBlocks,autonomousHistoryTotal:historyTotal,maxTokens:limit});
+  return {messages:comfort.modelMessages,previous:prev,contextReceipt:{estimated_tokens:comfort.estimatedTokens,comfort_ceiling:comfort.comfortCeiling,trimmed_count:comfort.trimmedCount,omitted_turns:comfort.omittedAutonomousTurns,over_budget:comfort.exceedsComfortCeiling,kept:comfort.kept}};
 }
 
 // Shared tool definitions and permissions for cloud and device-executed wakes.
@@ -151,7 +153,7 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
     pending=heartbeatDreamTide(db,claim,clock()).then(ok=>{if(!ok)abort();},abort).finally(()=>{pending=null;});
   },15000);
   let status='failed',reason=null,used=0,cost=0,known=true,costKnown=true,calls=0,extraAt=null,activities=[];
-  let lastMessageId=null,nextStep=0,soilResult=null;
+  let lastMessageId=null,nextStep=0,soilResult=null,contextReceipt=null;
   const authorize=async()=>{
     if(controller.signal.aborted||!await dreamTideClaimAuthorized(db,claim))throw new DOMException('Aborted','AbortError');
   };
@@ -159,9 +161,12 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
     const actual=await dreamExecutionConfig(db,cid,claim.revision);
     if(!actual||actual.modelId!==currentModelId)throw new DOMException('Aborted','AbortError');
     await authorize();
-    const e=actual.execution,context=await buildDreamContext(db,claim,actual,now,env);
-    await authorize();
+    const e=actual.execution;
     const {toolContext,imageModel,commonNames,allowed}=await buildDreamToolContext(env,claim,actual,now);
+    await authorize();
+    const context=await buildDreamContext(db,claim,actual,now,env,e.toolBudget?allowed:[]);
+    await authorize();
+    contextReceipt=context.contextReceipt;
     let imageAttempts=0,voiceAttempts=0;
     const prepared=await prepare(env,{model:currentModelId,messages:context.messages,tools:e.toolBudget?allowed:[],settings:{max_tokens:e.outputLimit}},true);
     if(prepared.modelId!==currentModelId||prepared.payload.model!==currentModelId)throw Error('model route mismatch');
@@ -298,7 +303,7 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
   finally{
     clearInterval(heartbeat);signal?.removeEventListener('abort',abort);if(pending)await pending;
   }
-  const result={reason,activities,...(soilResult?{soil:soilResult}:{}),tool_calls:calls,total_tokens:known?used:null,reported_cost:costKnown?cost:null,
+  const result={reason,activities,...(contextReceipt?{context:contextReceipt}:{}),...(soilResult?{soil:soilResult}:{}),tool_calls:calls,total_tokens:known?used:null,reported_cost:costKnown?cost:null,
     ...(extraAt!==null?{proposed_extra_at:extraAt}:{}),accounting:'chat provider reported; separate media cost not included; input estimate is not a hard billing guarantee'};
   const settled=await finishDreamActivity(db,claim,status,result,clock());
   if(!settled.finished){
