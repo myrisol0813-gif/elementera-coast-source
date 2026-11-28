@@ -1,3 +1,4 @@
+import {prepareAutonomousRecord} from '../dream-tide-write-fence.js';
 import { MemoryStoreError, all, bool, first, iso, run } from './memory-db.js';
 
 export const GLOBAL_EXCERPT_ID = 'global';
@@ -90,13 +91,27 @@ export async function listGlobalExcerptCandidates(db) {
   return (await all(db, 'SELECT * FROM global_excerpt_candidates ORDER BY created_at DESC')).map(candidateFromRow);
 }
 
-export async function createGlobalExcerptCandidate(db, value = {}) {
+export async function createGlobalExcerptCandidate(db, value = {}, wake = null) {
   await ensureSchema(db);
   const current = await readGlobalExcerpt(db);
   if (!current.write_enabled) throw new MemoryStoreError('global_excerpt_read_only', '自我画像写入开关已关闭。', 409);
   const proposed = String(value.proposed_body || '').trim();
   if (!proposed) throw new MemoryStoreError('global_excerpt_candidate_empty', '自我画像候选正文不能为空。');
   if (proposed.length > 240000) throw new MemoryStoreError('global_excerpt_candidate_too_large', '自我画像候选正文过长。', 413);
+  if(wake){
+    const claim=wake.autonomous_claim,event=wake.autonomous_event;
+    if(!claim||claim.conversationId!==value.source_conversation_id||!event)throw new MemoryStoreError('tool_forbidden','自主画像候选缺少有效活动来源。',403);
+    const reason=String(value.reason||'').trim(),kind=String(value.change_kind||'rewrite');
+    if(!reason||reason.length>4000||!['append','rewrite','refine'].includes(kind)||proposed===current.body)throw new MemoryStoreError('invalid_portrait_candidate','请提交完整、有实际变化的画像候选及理由。');
+    const id='portrait_dream_'+claim.claimId+'_'+event.step+'_'+event.index;
+    const sql=`INSERT INTO global_excerpt_candidates (id,proposed_body,change_kind,reason,source_conversation_id,source_message_id,source_model,created_at)
+      SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM global_excerpt WHERE id='global' AND write_enabled=1 AND revision=?)
+      AND EXISTS(SELECT 1 FROM conversation_soils WHERE conversation_id=? AND auto_refresh_enabled=1)`;
+    const values=[id,proposed,kind,reason,claim.conversationId,null,String(value.source_model||'').slice(0,200),Date.now(),current.revision,claim.conversationId];
+    const statement=prepareAutonomousRecord(db,sql,values,wake,'allowSelfPortraitProposal','global_excerpt_propose',{hasWhere:true});
+    if((await statement.run()).meta.changes!==1)throw new MemoryStoreError('tool_forbidden','自主画像写入权限或正式版本已变化。',409);
+    return candidateFromRow(await first(db,'SELECT * FROM global_excerpt_candidates WHERE id=?',[id]));
+  }
   const id = crypto.randomUUID();
   await run(db, `INSERT INTO global_excerpt_candidates
     (id, proposed_body, change_kind, reason, source_conversation_id, source_message_id, source_model, created_at)
