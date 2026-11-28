@@ -1814,8 +1814,8 @@ class CoastShellViewModel(
                 val backend = CoastBackendGraph.production(appContext, persistence, chatGpt)
                 return CoastShellViewModel(persistence, backend, chatGpt = chatGpt, localMode = isLocal,
                     foregroundLease = { cancel, unavailable -> GenerationForegroundService.acquire(appContext, cancel, unavailable) },
-                    onCommittedNotice={cid,variant->com.elementeracoast.app.core.local.CoastMessageNotifications.post(appContext,cid,variant,isLocal)}) as T,
-                    onWakeNotice={cid,variant->com.elementeracoast.app.core.local.CoastMessageNotifications.postWake(appContext,cid,variant,isLocal)}
+                    onCommittedNotice={cid,variant->com.elementeracoast.app.core.local.CoastMessageNotifications.post(appContext,cid,variant,isLocal)},
+                    onWakeNotice={cid,variant->com.elementeracoast.app.core.local.CoastMessageNotifications.postWake(appContext,cid,variant,isLocal)}) as T
             }
         }
     }

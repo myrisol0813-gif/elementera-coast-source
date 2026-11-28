@@ -123,11 +123,30 @@ export function createEventSpine({
   let mounted = false;
   let mountContext = Object.freeze({});
   let unsubscribeRouter = null;
-  let foregroundTimer = null;
+  let foregroundTimer = null, foregroundRunning=false, foregroundEpoch=0;
   const foregroundOwners=lifecycleOwners.filter(owner=>typeof owner.onForegroundTick==='function');
-  function foregroundTick(){
-    if(!mounted||root.hidden)return;
-    for(const owner of foregroundOwners)if(mountedOwners.includes(owner))Promise.resolve().then(()=>owner.onForegroundTick(mountContext)).catch(error=>onError(error,{eventType:'foreground-tick',route:owner.id}));
+  async function foregroundTick(){
+    if(!mounted||foregroundRunning||root.hidden)return;
+    const epoch=foregroundEpoch;
+    foregroundRunning=true;
+    if(foregroundTimer!==null){clearTimeout(foregroundTimer);foregroundTimer=null;}
+    try{
+      for(const owner of foregroundOwners){
+        if(!mounted||epoch!==foregroundEpoch)break;
+        if(mountedOwners.includes(owner))await Promise.resolve().then(()=>owner.onForegroundTick(mountContext)).catch(error=>onError(error,{eventType:'foreground-tick',route:owner.id}));
+      }
+    }finally{
+      foregroundRunning=false;
+      if(mounted&&epoch===foregroundEpoch)scheduleForeground();
+    }
+  }
+  function scheduleForeground(){
+    if(foregroundTimer!==null)clearTimeout(foregroundTimer);
+    foregroundTimer=setTimeout(()=>{
+      foregroundTimer=null;
+      if(root.hidden){scheduleForeground();return;}
+      void foregroundTick();
+    },15000);
   }
 
   async function dispatch(event) {
@@ -199,7 +218,7 @@ export function createEventSpine({
       }
       if(foregroundOwners.length){
         root.addEventListener('visibilitychange',foregroundTick);
-        foregroundTimer=setInterval(foregroundTick,15000);
+        scheduleForeground();
       }
       return true;
     } catch (error) {
@@ -210,7 +229,9 @@ export function createEventSpine({
 
   async function unmount() {
     if (!mounted) return false;
-    if(foregroundTimer!==null){clearInterval(foregroundTimer);foregroundTimer=null;root.removeEventListener('visibilitychange',foregroundTick);}
+    foregroundEpoch++;
+    if(foregroundTimer!==null){clearTimeout(foregroundTimer);foregroundTimer=null;}
+    if(foregroundOwners.length)root.removeEventListener('visibilitychange',foregroundTick);
     for (const [type, listener] of listeners) root.removeEventListener(type, listener);
     listeners.clear();
     unsubscribeRouter?.();
