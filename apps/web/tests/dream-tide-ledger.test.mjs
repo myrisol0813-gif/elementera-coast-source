@@ -177,3 +177,14 @@ test('ordinary save preserves an existing authorization and pending extra; widen
   const saved=await (await send({...config,dailyTime:'10:00',execution})).json();assert.equal(saved.settings.enabled,true);assert.equal(saved.settings.extraAt,future);assert.notEqual(saved.settings.revision,armed.revision);
   assert.equal((await readDreamSettings(db,cid)).enabled,true);
 });
+
+test('arrival marker exposes only the latest persisted wake turn of the specified owner window',async()=>{
+  const {db,cid}=await fixture();
+  const {routeDreamTide}=await import('../functions/dream-tide-api.js');
+  const {writeConversationState}=await import('../functions/chat-store.js');
+  const get=async window=>await (await routeDreamTide(new Request('https://coast.example/api/chat/dream-tide/arrival?conversation_id='+window),{COAST_CHAT_DB:db})).json();
+  assert.deepEqual(await get(cid),{ok:true,turn_id:null});
+  await writeConversationState(db,cid,{turns:[{id:'wake-a',turn_type:'dream_tide',wake_activity_id:'activity-a',assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:'msg-a',content:'private text',generation_source:'dream_tide'}]}}},{id:'ordinary',user:{variants:[{id:'user-a',content:'ordinary text'}]}}]});
+  assert.deepEqual(await get(cid),{ok:true,turn_id:'wake-a'});
+  const other=await createConversation(db,'other','main');assert.deepEqual(await get(other.id),{ok:true,turn_id:null});
+});

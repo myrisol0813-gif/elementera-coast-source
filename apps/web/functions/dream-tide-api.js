@@ -1,4 +1,4 @@
-import {ChatStoreError} from './chat-store.js';
+import {ChatStoreError,ensureChatSchema} from './chat-store.js';
 import {json,readJson,sameOrigin,methodNotAllowed} from './http.js';
 import {readDreamSettings,configureDreamTide,disarmDreamTide,recoverDreamTide,normalizeDreamConfig} from './dream-tide-ledger.js';
 import {readDreamNotes,readDreamActivity,replyDreamNote} from './dream-tide-records.js';
@@ -18,6 +18,7 @@ export async function routeDreamTide(request,env){
     const cid=u.searchParams.get('conversation_id');
     if(!id(cid))throw invalid();
     if(path===base+'/arrival'){
+      await ensureChatSchema(db);
       const row=await db.prepare("SELECT json_extract(t.value,'$.id') AS turn_id FROM conversation_states s JOIN conversations c ON c.id=s.conversation_id, json_each(s.state_json,'$.turns') t WHERE s.conversation_id=? AND c.user_id='owner' AND c.room_type='main' AND c.source='coast' AND c.conversation_kind='chat' AND c.deleted_at IS NULL AND json_extract(t.value,'$.turn_type')='dream_tide' ORDER BY CAST(t.key AS INTEGER) DESC LIMIT 1").bind(cid).first();
       return json({ok:true,turn_id:row?.turn_id??null});
     }
