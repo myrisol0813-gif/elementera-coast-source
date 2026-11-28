@@ -127,7 +127,7 @@ export async function buildDreamToolContext(env,claim,actual,now){
       model_label:currentModelId,local_date:localClock(now,actual.timeZone).day,autonomous_activity:true,autonomous_claim:claim,autonomous_tool_names:dreamToolNames(actual).filter(name=>name!=='voice_create'||autonomousVoiceConfigured(env)),
       independent_web_enabled:e.allowWeb===true};
     const common=resolveToolSelection(toolContext).modelVisibleTools.map(t=>t.function.name==='create_diary'?{...t,function:{...t.function,description:'可选：创建自己的日记，追加而不替换既有日记。',parameters:{...t.function.parameters,properties:Object.fromEntries(Object.entries(t.function.parameters.properties).filter(([k])=>!['replace_id','conflict_mode'].includes(k)))}}}:t.function.name==='create_moment'?{...t,function:{...t.function,description:'可选：在海岸内部新增自己的动态，不外发。'}}:t.function.name==='library_write'?{
-      ...t,function:{...t.function,description:'可选：创建自己的书房批注、划线或读后感。此次活动不修改或删除既有笔记。',parameters:{...t.function.parameters,properties:{...t.function.parameters.properties,action:{type:'string',enum:['create']}}}}
+      ...t,function:{...t.function,description:'可选：按已授权动作创建、修改或删除本窗口自己的书房笔记，不触碰屋主文字。',parameters:{...t.function.parameters,properties:{...t.function.parameters.properties,action:{type:'string',enum:[...(e.allowLibraryWrite?['create']:[]),...(e.allowLibraryEdit?['edit','delete']:[])]}}}}
     }:t);
     const imageModel=e.allowImage&&e.imageLimit>0?await autonomousImageModel(db,env):null;
     const imageTool=imageModel?tool('image_generate','可选：生成并保存一张独立活动图像，使用已授权生图供应商额度。只发送必要绘图提示。若已单独授权且当前模型支持视觉，下一请求可收到系统转交原图；未收到像素不要假称看见。', {prompt:{type:'string',minLength:1,maxLength:4000}},['prompt']):null;
@@ -253,15 +253,15 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
                 if(next&&pendingImages.reduce((n,x)=>n+x.bytes,0)+next.bytes<=8*1024*1024){pendingImages.push(next);readback='prepared_for_next_request';}
               }catch{/* saved original remains valid; no pixels claimed */}
               result={ok:true,record_id:value.id,data:{...value,readback}};activities.push({kind:name,ok:true});
-            }else if(commonNames.has(name)&&a&&!(name==='library_write'&&a.action!=='create')&&!(name==='create_diary'&&('replace_id' in a||'conflict_mode' in a))){
+            }else if(commonNames.has(name)&&a&&!(name==='library_write'&&!(a.action==='create'?e.allowLibraryWrite:['edit','delete'].includes(a.action)&&e.allowLibraryEdit))&&!(name==='create_diary'&&('replace_id' in a||'conflict_mode' in a))){
               // Recheck revision and current registry permission immediately
               // before dispatch; the registry still validates its own arguments.
               await authorize();
               const callId='dream:'+claim.claimId+':'+index+':'+callIndex;
               const value=await executeModelTool(db,{...call,id:callId},{...toolContext,tool_call_id:callId,autonomous_event:{step:index,index:callIndex},on_tool_run:v=>{furniture=v;}});
-              if(name==='library_write'&&value?.note?.id)result.record_id=value.note.id;
+              if(name==='library_write'&&(value?.note?.id||value?.id))result.record_id=value.note?.id||value.id;
               if(['create_moment','create_diary','moment_comment','moment_like'].includes(name)&&value?.record_id)result.record_id=value.record_id;
-              if(['calendar_create','voice_create'].includes(name)&&value?.id)result.record_id=value.id;
+              if(['calendar_create','calendar_update','calendar_delete','voice_create'].includes(name)&&value?.id)result.record_id=value.id;
               if(['global_excerpt_propose','user_portrait_propose'].includes(name)&&value?.candidate_id)result.record_id=value.candidate_id;
               const encoded=JSON.stringify(value);
               result=encoded.length<=24000?{ok:value?.ok!==false,data:value,...(result.record_id?{record_id:result.record_id}:{})}:result.record_id?{ok:true,record_id:result.record_id,reason:'saved_result_body_omitted'}:{ok:false,reason:'result_too_large'};
