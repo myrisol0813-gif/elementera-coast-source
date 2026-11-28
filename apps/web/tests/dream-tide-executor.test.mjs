@@ -738,3 +738,33 @@ test('history text original is explicitly scoped, and receipt contains no privat
   assert.equal(activity.tools[0].receipt.record_id,id);
   assert.ok(!JSON.stringify(activity).includes(text));
 });
+
+test('historical image read supplies real pixels only to a known vision model',async()=>{
+  for(const vision of [true,false]){
+    const {env,db,cid,opts}=await fixture({includeHistoryAttachments:true,allowHistoryImageRead:true,tokenBudget:24000});
+    const {ensureChatAttachmentSchema}=await import('../functions/chat-attachments.js');
+    await ensureChatAttachmentSchema(db);
+    const bytes=Uint8Array.from([137,80,78,71,13,10,26,10,...Array(16).fill(0)]),id='att-history-image';
+    await db.prepare("INSERT INTO chat_attachments(id,conversation_id,turn_id,kind,name,mime,size,data,created_at,updated_at) VALUES(?,?,?,'image','fixture.png','image/png',?,?,?,?)").bind(id,cid,'turn-one',bytes.length,bytes,armAt,armAt).run();
+    const h=await readConversationState(db,cid);
+    h.turns[0].user.variants[0].attachments=[{id,type:'image',name:'fixture.png',mime:'image/png',size:bytes.length,storage_key:'chat-attachment:'+id}];
+    await writeConversationState(db,cid,h);
+    let calls=0,seen=0;
+    const out=await executeDreamTide(env,cid,{...opts,modelEntry:()=>({architecture:{input_modalities:vision?['text','image']:['text']},context_length:100000}),invoke:async(_,payload)=>{
+      if(++calls===1){
+        assert.equal(payload.tools.some(t=>t.function.name==='dream_read_history_image'),vision);
+        return vision?response([toolCall('i','dream_read_history_image',{start:0,message_id:'u-one',attachment_id:id})]):response();
+      }
+      const parts=payload.messages.flatMap(m=>Array.isArray(m.content)?m.content:[]);
+      const img=parts.find(p=>p.type==='image_url');
+      if(img){seen++;assert.deepEqual(new Uint8Array(Buffer.from(img.image_url.url.split(',')[1],'base64')),bytes);}
+      assert.ok(parts.some(p=>p.type==='text'&&p.text.includes('历史图像原件')));
+      return response();
+    }});
+    assert.equal(out.status,'completed');assert.equal(seen,vision?1:0);
+    const activity=(await readDreamActivity(db,cid))[0];
+    assert.equal(activity.steps.some(s=>s.receipt?.image_readback_accepted?.includes(id)),vision);
+    assert.ok(!JSON.stringify(activity).includes('data:image/'));
+    assert.equal((await readConversationState(db,cid)).turns.length,1);
+  }
+});
