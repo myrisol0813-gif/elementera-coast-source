@@ -455,3 +455,23 @@ test('authorized recent chat and real autonomous messages enter the shared soil 
   assert.equal(digest.assistant.content,'second autonomous message');
   assert.equal(h.turns.at(-1).user.variants.length,0);
 });
+
+test('ordinary furniture receipts attach once at successive autonomous message boundaries',async()=>{
+  const {env,db,cid,opts}=await fixture({allowMessage:true,allowLibrary:true,toolBudget:5,tokenBudget:22000});
+  let n=0;
+  const out=await executeDreamTide(env,cid,{...opts,invoke:async()=>{
+    n++;
+    if(n===1)return response([toolCall('f1','library_books',{}),toolCall('m1','dream_send_message',{body:'first message'})]);
+    if(n===2)return response([toolCall('f2','library_books',{}),toolCall('m2','dream_send_message',{body:'second message'})]);
+    return response();
+  }});
+  assert.equal(out.status,'completed');
+  const history=await readConversationState(db,cid);
+  const messages=history.turns.filter(t=>t.turn_type==='dream_tide').map(t=>t.assistant.variantsByUserVariant['0'][0]);
+  assert.equal(messages.length,2);
+  assert.deepEqual(messages.map(m=>m.furniture_runs.map(f=>f.tool_key)),[['library.books'],['library.books']]);
+  assert.notEqual(messages[0].furniture_runs[0].id,messages[1].furniture_runs[0].id);
+  const activity=(await readDreamActivity(db,cid))[0];
+  const furniture=activity.tools.filter(t=>t.tool_name==='library_books').map(t=>t.receipt.furniture.id);
+  assert.deepEqual(messages.map(m=>m.furniture_runs[0].id),furniture);
+});
