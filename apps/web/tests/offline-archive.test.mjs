@@ -47,3 +47,21 @@ test('verified V2 reading copy keeps library anchors, original media and signatu
   assert.match(text,/归档署名/);assert.match(text,/media\/1\.png/);assert.match(text,/media\/2\.mp3/);
 });
 
+
+test('V2 reading copy renders autonomous voice inside its original message only once',async()=>{
+  const {writeOfflineV2}=await import('../elementera-mcp/deploy-pages/public/features/offline-v2-archive.js');
+  const enc=new TextEncoder(),values=new Map([['audio',new Uint8Array([73,68,51])]]);
+  const rows=[
+    ['chat','c','chat',{conversation:{id:'c',title:'wake'},history_json:JSON.stringify({turns:[{turn_type:'dream_tide',user:{variants:[]},assistant:{variantsByUserVariant:{0:[{id:'wake-message',content:'',generation_source:'dream_tide',model_id:'fixture/model',voice_ids:['v']}]}}}]})},[]],
+    ['voice','v','voice',{id:'v',conversation_id:'c',message_id:'wake-message',mime:'audio/mpeg'},['audio']]
+  ];
+  const records=rows.map(([module,id,kind,data,media_objects],i)=>{const record_object='r'+i;values.set(record_object,enc.encode(JSON.stringify({kind,data})));return {module,id,record_object,media_objects,dependencies:[]};});
+  const manifest={workspace:'backend',exported_at:'2026-01-01T00:00:00Z',modules:['chat','voice'].map(module=>({module,coverage:'partial',count:1})),records,objects:[...values].map(([object_sha256,b])=>({object_sha256,size:b.length}))};
+  const parts=[];
+  const result=await writeOfflineV2({manifest,objectChunks:async function*(d){yield values.get(d.object_sha256);}}, {write:async b=>parts.push(b.slice()),close:async()=>{},abort:async()=>{}},{});
+  const text=new TextDecoder().decode(await new Blob(parts).arrayBuffer());
+  const page=(text.match(/<!doctype html>[\s\S]*?<\/html>/gi)||[]).find(p=>p.includes('自主消息 · fixture/model'));
+  assert.ok(page);assert.match(page,/<article class="assistant">[\s\S]*?<audio[\s\S]*?<\/article>/);
+  assert.equal((page.match(/<audio/g)||[]).length,1);assert.doesNotMatch(page,/<h2>本窗口语音<\/h2>/);
+  assert.deepEqual(result.warnings,[]);assert.equal(result.mediaCount,1);
+});
