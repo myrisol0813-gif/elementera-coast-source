@@ -507,3 +507,23 @@ test('wake preserves message when ordinary soil is disabled, without extra reque
   assert.equal(out.status,'completed');assert.equal(n,2);assert.equal(out.soil.status,'skipped');
   assert.equal((await readConversationState(db,cid)).turns.at(-1).assistant.variantsByUserVariant['0'][0].content,'still saved');
 });
+
+test('wake context uses authorized soil and scoped worldbook without fabricated user input',async()=>{
+  for(const enabled of [false,true]){
+    const {env,db,cid,opts}=await fixture({includeSoil:enabled,includeWorldbook:enabled,includeRecall:enabled,invitation:'海灯测试',tokenBudget:22000});
+    const {writeSoil}=await import('../functions/memory-store.js');
+    const {createWorldbookEntry}=await import('../functions/worldbook.js');
+    await writeSoil(db,cid,{current_text:'soil-fixture',auto_refresh_enabled:true,manual_locked:false});
+    await createWorldbookEntry(db,{title:'海灯测试',content:'owner-world-fixture',keywords:['海灯测试'],scope:'owner'});
+    await createWorldbookEntry(db,{title:'访客海灯测试',content:'visitor-world-secret',keywords:['海灯测试'],scope:'visitor',visitor_safe:true});
+    const out=await executeDreamTide(env,cid,{...opts,invoke:async(_,payload)=>{
+      assert.equal(payload.messages.length,1);assert.equal(payload.messages[0].role,'system');
+      const wire=JSON.stringify(payload.messages);
+      assert.equal(wire.includes('soil-fixture'),enabled);
+      assert.equal(wire.includes('owner-world-fixture'),enabled);
+      assert.ok(!wire.includes('visitor-world-secret'));assert.ok(!wire.includes('other-window-secret'));
+      return response();
+    }});
+    assert.equal(out.status,'completed');
+  }
+});
