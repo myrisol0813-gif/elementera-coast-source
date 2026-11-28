@@ -124,7 +124,7 @@ async function runDeviceTool(env,claim,actual,call,step,index,now,clock){
     if(!await dreamTideClaimAuthorized(db,claim))throw Error('revoked');
     if(name==='dream_read_history'&&exact(a,['mode','start','count'])){
       const previous=await previousDream(db,claim);
-      result=await readDreamHistory(db,cid,{...a,since:previous?.started_at??null,until:claim.startedAt,maxTurns:e.readTurns});
+      result=await readDreamHistory(db,cid,{...a,since:previous?.started_at??null,until:claim.startedAt,maxTurns:e.readTurns,includeAttachments:e.includeHistoryAttachments===true});
     }else if(name==='dream_send_message'&&exact(a,['body'])){
       result=await appendDreamMessage(db,claim,step,index,a.body,now);
     }else if(name==='dream_write_note'&&exact(a,['body'])){
