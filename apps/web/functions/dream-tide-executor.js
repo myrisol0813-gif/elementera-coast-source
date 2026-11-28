@@ -1,4 +1,4 @@
-import {readDreamHistoryFile} from './dream-tide-records.js';
+import {readDreamHistoryFile,prepareDreamHistoryImage} from './dream-tide-records.js';
 import {prepareWakeDogtalk,reserveWakeDogtalkSnapshot,confirmWakeDogtalkDelivery} from './dogtalk-store.js';
 import {trimContextToComfortRange} from './context-comfort-range.js';
 import {resolveContextBudget} from './context-budget.js';
@@ -121,7 +121,7 @@ export async function buildDreamContext(db,claim,settings,now,env={COAST_CHAT_DB
 }
 
 // Shared tool definitions and permissions for cloud and device-executed wakes.
-export async function buildDreamToolContext(env,claim,actual,now){
+export async function buildDreamToolContext(env,claim,actual,now,modelEntry=cachedCatalogModel){
     const db=env.COAST_CHAT_DB,cid=claim.conversationId,currentModelId=claim.modelId,e=actual.execution;
     const windowSettings=(await readConversationState(db,cid)).context_settings||{};
     const soilEnabled=(e.allowSelfPortraitProposal||e.allowUserPortraitProposal)?(await readSoil(db,cid)).auto_refresh_enabled===true:false;
@@ -134,7 +134,9 @@ export async function buildDreamToolContext(env,claim,actual,now){
     const imageModel=e.allowImage&&e.imageLimit>0?await autonomousImageModel(db,env):null;
     const imageTool=imageModel?tool('image_generate','可选：生成并保存一张独立活动图像，使用已授权生图供应商额度。只发送必要绘图提示。若已单独授权且当前模型支持视觉，下一请求可收到系统转交原图；未收到像素不要假称看见。', {prompt:{type:'string',minLength:1,maxLength:4000}},['prompt']):null;
     const commonNames=new Set(common.map(t=>t.function.name));
-    const allowed=[...toolsFor(e,actual.allowExtra&&e.extraPerDay>0),...common,...(imageTool?[imageTool]:[])];
+    const historyVision=!currentModelId.startsWith('chatgpt-plan:')&&e.allowHistoryImageRead&&e.readHistory&&e.includeHistoryAttachments&&modelEntry(currentModelId)?.architecture?.input_modalities?.includes('image')===true;
+    const historyImageTool=historyVision?tool('dream_read_history_image','读取本窗口历史消息的真实图片原件，最多8 MiB，每次后续请求合计最多8 MiB；准备成功不代表供应商已接收。',{start:integer,message_id:string,attachment_id:string},['start','message_id','attachment_id']):null;
+    const allowed=[...toolsFor(e,actual.allowExtra&&e.extraPerDay>0),...common,...(imageTool?[imageTool]:[]),...(historyImageTool?[historyImageTool]:[])];
     return {toolContext,imageModel,commonNames,allowed};
 }
 
@@ -169,7 +171,7 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
     if(!actual||actual.modelId!==currentModelId)throw new DOMException('Aborted','AbortError');
     await authorize();
     const e=actual.execution;
-    const {toolContext,imageModel,commonNames,allowed}=await buildDreamToolContext(env,claim,actual,now);
+    const {toolContext,imageModel,commonNames,allowed}=await buildDreamToolContext(env,claim,actual,now,modelEntry);
     await authorize();
     const context=await buildDreamContext(db,claim,actual,now,env,e.toolBudget?allowed:[]);
     await authorize();
@@ -183,7 +185,7 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
     for(let index=0;index<=e.toolBudget;index++){
       await authorize();
       const remaining=e.tokenBudget-used;
-      const images=pendingImages;pendingImages=[];
+      const images=[];for(const image of pendingImages){if(image.historyRef){const fresh=await prepareDreamHistoryImage(db,claim,image.historyRef);if(fresh.turn_id!==image.turn_id||fresh.message.content[1].image_url.url!==image.message.content[1].image_url.url)throw Error('history_image_source_changed');images.push(fresh);}else images.push(image);}pendingImages=[];
       const payload={...prepared.payload,messages:[...messages,...images.map(x=>x.message)]};
       if(calls>=e.toolBudget||index===e.toolBudget){delete payload.tools;delete payload.tool_choice;}
       const estimate=estimateWireInputTokens(payload);
@@ -220,7 +222,7 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
       }
       if(choice.finish_reason!=='tool_calls'||!payload.tools?.length){reason='unexpected_tool_request';break;}
       const exposed=new Set(payload.tools.map(t=>t.function?.name)),results=[];
-      if(images.length)messages=[...messages,{role:'system',content:'【系统记录】上一请求曾转交自主活动图像 '+images.map(x=>x.id).join('、')+'；本请求不再附送这些像素。'}];
+      if(images.length)messages=[...messages,{role:'system',content:'【系统记录】上一请求曾转交图像 '+images.map(x=>x.id).join('、')+'；本请求不再附送这些像素。'}];
       for(const [callIndex,call] of requested.entries()){
         const name=call.function.name,a=parseArgs(call);
         let result={ok:false,reason:'unavailable_or_invalid'};
@@ -237,6 +239,10 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
               activities.push({kind:'history_read',ok:!result.reason,count:result.turns.length});
             }else if(name==='dream_read_history_file'&&exact(a,['start','message_id','attachment_id'])){
               result=await readDreamHistoryFile(db,claim,a);activities.push({kind:name,ok:true});
+            }else if(name==='dream_read_history_image'&&exact(a,['start','message_id','attachment_id'])){
+              const next=await prepareDreamHistoryImage(db,claim,a);
+              if(index<e.toolBudget&&pendingImages.reduce((n,x)=>n+x.bytes,0)+next.bytes<=8*1024*1024){pendingImages.push(next);result={ok:true,record_id:next.id,readback:'prepared_for_next_request'};}else result={ok:false,reason:'image_readback_budget'};
+              activities.push({kind:name,ok:result.ok});
             }else if(name==='dream_memory_candidate'&&exact(a,['title','content','destination'])){
               const value=await proposeDreamMemory(db,a,{...toolContext,autonomous_event:{step:index,index:callIndex}},clock());
               result={ok:true,data:value,...(value.id?{record_id:value.id}:{})};activities.push({kind:name,ok:true});
