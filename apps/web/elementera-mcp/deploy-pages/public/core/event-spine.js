@@ -137,16 +137,23 @@ export function createEventSpine({
       }
     }finally{
       foregroundRunning=false;
-      if(mounted&&epoch===foregroundEpoch)scheduleForeground();
+      // If a previous mount finishes while the new mount is active,
+      // continue the new mount's schedule without overlapping requests.
+      if(mounted)scheduleForeground();
     }
   }
   function scheduleForeground(){
-    if(foregroundTimer!==null)clearTimeout(foregroundTimer);
+    if(foregroundTimer!==null){clearTimeout(foregroundTimer);foregroundTimer=null;}
+    if(!mounted||root.hidden||foregroundRunning)return;
     foregroundTimer=setTimeout(()=>{
       foregroundTimer=null;
-      if(root.hidden){scheduleForeground();return;}
       void foregroundTick();
     },15000);
+  }
+  function foregroundVisibility(){
+    if(root.hidden){
+      if(foregroundTimer!==null){clearTimeout(foregroundTimer);foregroundTimer=null;}
+    }else void foregroundTick();
   }
 
   async function dispatch(event) {
@@ -217,7 +224,7 @@ export function createEventSpine({
         mountedOwners.push(owner);
       }
       if(foregroundOwners.length){
-        root.addEventListener('visibilitychange',foregroundTick);
+        root.addEventListener('visibilitychange',foregroundVisibility);
         scheduleForeground();
       }
       return true;
@@ -231,7 +238,7 @@ export function createEventSpine({
     if (!mounted) return false;
     foregroundEpoch++;
     if(foregroundTimer!==null){clearTimeout(foregroundTimer);foregroundTimer=null;}
-    if(foregroundOwners.length)root.removeEventListener('visibilitychange',foregroundTick);
+    if(foregroundOwners.length)root.removeEventListener('visibilitychange',foregroundVisibility);
     for (const [type, listener] of listeners) root.removeEventListener(type, listener);
     listeners.clear();
     unsubscribeRouter?.();
