@@ -669,3 +669,40 @@ test('wake portrait proposals require document access and never overwrite the of
   assert.match(candidates[0].id,/^portrait_dream_/);
   assert.equal((await listUserPortraitCandidates(db)).length,0);
 });
+
+test('wake calendar and library mutation grants protect owner records and allow own records',async()=>{
+  const {env,db,cid,other,opts}=await fixture({allowLibraryEdit:true,allowCalendarEdit:true,tokenBudget:26000,toolBudget:8});
+  const {createLibraryBook,writeLibraryNote,listLibraryNotes}=await import('../functions/tidal-library.js');
+  const {createCalendarEntry,listCalendarEntries}=await import('../functions/calendar-store.js');
+  const book=await createLibraryBook(db,{title:'fixture-book',format:'txt',chapters:[{title:'Chapter',body:'original page fixture'}]});
+  const note=await writeLibraryNote(db,{book_id:book.id,kind:'reflection',body:'mine'},{author:'assistant',conversation_id:cid});
+  const ownerNote=await writeLibraryNote(db,{book_id:book.id,kind:'reflection',body:'owner'},{author:'owner',conversation_id:cid});
+  const otherNote=await writeLibraryNote(db,{book_id:book.id,kind:'reflection',body:'other'},{author:'assistant',conversation_id:other.id});
+  const cal=await createCalendarEntry(db,{day:'2026-11-28',title:'mine',kind:'note'},{author:'assistant',conversation_id:cid});
+  const ownerCal=await createCalendarEntry(db,{day:'2026-11-28',title:'owner',kind:'note'},{author:'owner',conversation_id:cid});
+  let calls=0;
+  const out=await executeDreamTide(env,cid,{...opts,invoke:async(_,payload)=>{
+    if(++calls===1){
+      const library=payload.tools.find(t=>t.function.name==='library_write');
+      assert.deepEqual(library.function.parameters.properties.action.enum,['edit','delete']);
+      assert.ok(!payload.tools.some(t=>t.function.name==='calendar_create'));
+      return response([
+        toolCall('own-note','library_write',{action:'edit',id:note.id,body:'edited'}),
+        toolCall('owner-note','library_write',{action:'delete',id:ownerNote.id}),
+        toolCall('other-note','library_write',{action:'delete',id:otherNote.id}),
+        toolCall('own-cal','calendar_update',{id:cal.id,title:'edited calendar'}),
+        toolCall('owner-cal','calendar_delete',{id:ownerCal.id})
+      ]);
+    }
+    if(calls===2)return response([toolCall('delete-own','calendar_delete',{id:cal.id})]);
+    return response();
+  }});
+  assert.equal(out.status,'completed');
+  const notes=await listLibraryNotes(db,{book_id:book.id});
+  assert.equal(notes.find(x=>x.id===note.id).body,'edited');
+  assert.ok(notes.some(x=>x.id===ownerNote.id));assert.ok(notes.some(x=>x.id===otherNote.id));
+  const entries=await listCalendarEntries(db,{month:'2026-11'});
+  assert.ok(entries.some(x=>x.id===ownerCal.id));assert.ok(!entries.some(x=>x.id===cal.id));
+  const events=(await readDreamActivity(db,cid))[0].tools;
+  assert.deepEqual(events.map(x=>x.status),['completed','failed','failed','completed','failed','completed']);
+});
