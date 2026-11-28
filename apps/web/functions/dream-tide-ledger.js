@@ -44,19 +44,46 @@ function scheduleConfig(config,previous){
   const epoch=previous&&(previous.dailyTime!==cfg.dailyTime||previous.timeZone!==cfg.timeZone)?crypto.randomUUID():previous?.scheduleEpoch;
   return epoch?{...cfg,scheduleEpoch:epoch}:cfg;
 }
+async function retainedExtra(db,prior,cfg,modelId,enable,now,cid){
+  if(!prior?.extra_id||!time(prior.extra_at))return {id:null,at:null,reason:null};
+  const no=reason=>({id:null,at:null,reason});
+  if(!enable||prior.enabled!==1)return no('authorization_changed');
+  if(prior.model_id!==modelId)return no('model_changed');
+  if(!cfg.allowExtra||cfg.execution?.extraPerDay===0)return no('extra_disabled');
+  if(prior.extra_at<=now||prior.extra_at<prior.armed_at)return no('appointment_elapsed');
+  const local=localClock(prior.extra_at,cfg.timeZone);
+  if(cfg.quietHours){
+    const m=v=>{const [h,n]=v.split(':').map(Number);return h*60+n;};
+    const a=m(cfg.quietHours.start),z=m(cfg.quietHours.end);
+    if(a===z||(a<z?local.minute>=a&&local.minute<z:local.minute>=a||local.minute<z))return no('quiet_hours');
+  }
+  if(await stmt(db,"SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND slot_key=?",cid,'extra:'+prior.extra_id).first())return no('appointment_used');
+  if(cfg.execution){
+    const count=await stmt(db,"SELECT COUNT(*) AS n FROM dream_tide_runs WHERE conversation_id=? AND kind='extra' AND local_day=?",cid,local.day).first();
+    if(count.n>=cfg.execution.extraPerDay)return no('extra_limit');
+  }
+  return {id:prior.extra_id,at:prior.extra_at,reason:null};
+}
+function editedArmTime(prior,cfg,modelId,now){
+  const old=prior?JSON.parse(prior.config_json):null;
+  return prior?.enabled===1&&prior.model_id===modelId&&old?.dailyTime===cfg.dailyTime&&old?.timeZone===cfg.timeZone?prior.armed_at:now;
+}
 const liveWindow="SELECT 1 FROM conversations WHERE id=? AND user_id='owner' AND room_type='main' AND source='coast' AND conversation_kind='chat' AND deleted_at IS NULL";
 export async function armDreamTide(db,cid,config,modelId,now=Date.now()){
   if(!id(cid)||!time(now)||typeof modelId!=='string'||!modelId.trim()||modelId.length>180)throw new TypeError('invalid arm identity');
   const revision=crypto.randomUUID();
   await schema(db);
-  const prior=await stmt(db,"SELECT config_json FROM dream_tide_arms WHERE conversation_id=?",cid).first();
+  const prior=await stmt(db,"SELECT * FROM dream_tide_arms WHERE conversation_id=?",cid).first();
   const cfg=scheduleConfig(config,prior?JSON.parse(prior.config_json):null);
+  const extra=await retainedExtra(db,prior,cfg,modelId,true,now,cid);
+  const armedAt=editedArmTime(prior,cfg,modelId,now);
   // Reconfiguration must wait until the existing claim settles.
   const result=await stmt(db,`INSERT INTO dream_tide_arms(conversation_id,revision,enabled,config_json,armed_at,model_id)
     SELECT ?,?,1,?,?,? WHERE EXISTS(${liveWindow}) AND NOT EXISTS(SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND status='running')
     ON CONFLICT(conversation_id) DO UPDATE SET revision=excluded.revision,enabled=1,config_json=excluded.config_json,
-    armed_at=excluded.armed_at,model_id=excluded.model_id,extra_id=NULL,extra_at=NULL,device_digest=NULL,device_request_limit=NULL`,
-    cid,revision,JSON.stringify(cfg),now,modelId,cid,cid).run();
+    armed_at=excluded.armed_at,model_id=excluded.model_id,extra_id=?,extra_at=?,device_digest=NULL,device_request_limit=NULL
+    WHERE dream_tide_arms.revision IS ? AND dream_tide_arms.extra_id IS ? AND dream_tide_arms.extra_at IS ?`,
+    cid,revision,JSON.stringify(cfg),armedAt,modelId,cid,cid,extra.id,extra.at,prior?.revision??null,prior?.extra_id??null,prior?.extra_at??null).run();
   return changed(result)?revision:null;
 }
 // Owner-facing configuration uses a compare-and-swap revision. Saving a
@@ -76,19 +103,23 @@ export async function configureDreamTide(db,cid,config,modelId,{expectedRevision
     (expectedRevision!==null&&!id(expectedRevision)))throw new TypeError('invalid dream configuration identity');
   const revision=crypto.randomUUID();
   await schema(db);
-  const prior=await stmt(db,"SELECT config_json FROM dream_tide_arms WHERE conversation_id=? AND revision IS ?",cid,expectedRevision).first();
+  const prior=await stmt(db,"SELECT * FROM dream_tide_arms WHERE conversation_id=? AND revision IS ?",cid,expectedRevision).first();
   const cfg=scheduleConfig(config,prior?JSON.parse(prior.config_json):null);
   if(deviceGrant!==null&&(!enable||!modelId.startsWith('chatgpt-plan:')||!/^[a-f0-9]{64}$/.test(deviceGrant.digest)||!Number.isSafeInteger(deviceGrant.requestLimit)||deviceGrant.requestLimit<1||deviceGrant.requestLimit>2147483646))throw new TypeError('invalid device grant');
   if(enable&&!cfg.execution)throw new TypeError('explicit execution consent required');
+  const extra=await retainedExtra(db,prior,cfg,modelId,enable,now,cid);
+  const armedAt=editedArmTime(prior,cfg,modelId,now);
   const noRun="NOT EXISTS(SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND status='running')";
   const result=expectedRevision===null
     ?await stmt(db,`INSERT OR IGNORE INTO dream_tide_arms(conversation_id,revision,enabled,config_json,armed_at,model_id,device_digest,device_request_limit)
       SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(${liveWindow}) AND ${noRun}`,
-      cid,revision,enable?1:0,JSON.stringify(cfg),now,modelId,deviceGrant?.digest??null,deviceGrant?.requestLimit??null,cid,cid).run()
-    :await stmt(db,`UPDATE dream_tide_arms SET revision=?,enabled=?,config_json=?,armed_at=?,model_id=?,extra_id=NULL,extra_at=NULL,device_digest=?,device_request_limit=?
-      WHERE conversation_id=? AND revision=? AND EXISTS(${liveWindow}) AND ${noRun}`,
-      revision,enable?1:0,JSON.stringify(cfg),now,modelId,deviceGrant?.digest??null,deviceGrant?.requestLimit??null,cid,expectedRevision,cid,cid).run();
-  return changed(result)?await readDreamSettings(db,cid):null;
+      cid,revision,enable?1:0,JSON.stringify(cfg),armedAt,modelId,deviceGrant?.digest??null,deviceGrant?.requestLimit??null,cid,cid).run()
+    :await stmt(db,`UPDATE dream_tide_arms SET revision=?,enabled=?,config_json=?,armed_at=?,model_id=?,extra_id=?,extra_at=?,device_digest=?,device_request_limit=?
+      WHERE conversation_id=? AND revision=? AND extra_id IS ? AND extra_at IS ? AND EXISTS(${liveWindow}) AND ${noRun}`,
+      revision,enable?1:0,JSON.stringify(cfg),armedAt,modelId,extra.id,extra.at,deviceGrant?.digest??null,deviceGrant?.requestLimit??null,cid,expectedRevision,prior?.extra_id??null,prior?.extra_at??null,cid,cid).run();
+  if(!changed(result))return null;
+  const settings=await readDreamSettings(db,cid);
+  return extra.reason?{...settings,extraCancellationReason:extra.reason}:settings;
 }
 export async function disarmDreamTide(db,cid,revision){
   if(!id(cid)||!id(revision))throw new TypeError('invalid arm identity');
