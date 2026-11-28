@@ -139,10 +139,10 @@ async function runDeviceTool(env,claim,actual,call,step,index,now,clock){
     }else if(name==='image_generate'&&imageModel&&exact(a,['prompt'])){
       const v=await generateDreamImage(db,env,a,{...toolContext,autonomous_event:{step,index}},{expectedModel:imageModel});
       result={ok:true,record_id:v.id,data:{...v,readback:'not_delivered'}};
-    }else if(commonNames.has(name)&&!(name==='library_write'&&a.action!=='create')&&!(name==='create_diary'&&('replace_id' in a||'conflict_mode' in a))){
+    }else if(commonNames.has(name)&&!(name==='library_write'&&!((a.action==='create'&&allowed.some(t=>t.function.name==='library_write'&&t.function.parameters.properties.action.enum.includes('create')))||(['edit','delete'].includes(a.action)&&allowed.some(t=>t.function.name==='library_write'&&t.function.parameters.properties.action.enum.includes(a.action)))) )&&!(name==='create_diary'&&('replace_id' in a||'conflict_mode' in a))){
       const callId='dream:'+claim.claimId+':'+step+':'+index;
       const value=await executeModelTool(db,{id:callId,type:'function',function:{name,arguments:call.args}},{...toolContext,tool_call_id:callId,autonomous_event:{step,index},on_tool_run:v=>{furniture=v;}});
-      const recordId=name==='library_write'?value?.note?.id:['create_moment','create_diary','moment_comment','moment_like'].includes(name)?value?.record_id:['calendar_create','voice_create'].includes(name)?value?.id:['global_excerpt_propose','user_portrait_propose'].includes(name)?value?.candidate_id:null;
+      const recordId=name==='library_write'?(value?.note?.id||value?.id):['create_moment','create_diary','moment_comment','moment_like'].includes(name)?value?.record_id:['calendar_create','calendar_update','calendar_delete','voice_create'].includes(name)?value?.id:['global_excerpt_propose','user_portrait_propose'].includes(name)?value?.candidate_id:null;
       result=JSON.stringify(value).length<=24000?{ok:value?.ok!==false,data:value,...(recordId?{record_id:recordId}:{})}:recordId?{ok:true,record_id:recordId,reason:'saved_result_body_omitted'}:failure('result_too_large');
     }
   }catch{result=failure('tool_failed');}
