@@ -96,7 +96,7 @@ export async function prepareArchiveChatGroup(db,sessionId,manifest,conversation
     }
   }
   check([...attachmentRefs.keys()].every(k=>foundAttachments.has(k))&&[...snapshotRefs].every(([k,t])=>snapshots.some(s=>s.id===k&&s.source_type==='turn'&&s.source_id===t)),'chat original or historical snapshot missing');
-  if(parents.length||snapshots.length)statements.push(...await prepareArchiveDogtalk(db,{records:parents,snapshots},{conversationIds,sourceIds:new Set([...turns].map(t=>'turn:'+t))}));
+  if(parents.length||snapshots.length)statements.push(...await prepareArchiveDogtalk(db,{records:parents,snapshots},{conversationIds,sourceIds:new Set([...Array.from(turns,t=>'turn:'+t),...(entry.data.dream_tide?.runs||[]).filter(r=>r.conversation_id===c.id).map(r=>'dream_tide:'+r.claim_id)])}));
   check(statements.length<=90,'chat restore exceeds atomic statement budget');
   return {statements,report:{conversation_id:c.id,turns:turns.size,variants:variants.size,attachments:foundAttachments.size,snapshots:snapshots.length,voices,soils,statement_count:statements.length,can_commit:true,scope:'chat_group_only'}};
 }
