@@ -243,15 +243,15 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
     }
     if(status==='completed'&&lastMessageId){
       try{
-        const result=await organizeWakeSoil(env,cid,{model:currentModelId,assistantId:lastMessageId,authorize,request:async input=>{
+        const result=await organizeWakeSoil(env,cid,{model:currentModelId,assistantId:lastMessageId,authorize,includeUserPortrait:e.includeUserPortrait,includeSelfPortrait:e.includeSelfPortrait,request:async input=>{
           await authorize();
-          if(!known||nextStep>e.toolBudget)throw Error('soil_request_budget');
+          if(!known||nextStep>e.toolBudget)throw Object.assign(Error('soil_request_budget'),{type:'soil_request_budget'});
           const prepared=await prepare(env,input,true);
           if(prepared.modelId!==currentModelId||prepared.payload.model!==currentModelId)throw Error('model route mismatch');
           const payload={...prepared.payload};
           delete payload.tools;delete payload.tool_choice;
           const output=Math.min(e.outputLimit,input.settings.max_tokens,e.tokenBudget-used-estimateWireInputTokens(payload));
-          if(output<1)throw Error('soil_token_budget');
+          if(output<1)throw Object.assign(Error('soil_token_budget'),{type:'soil_token_budget'});
           payload.max_completion_tokens=output;if('max_tokens'in payload)payload.max_tokens=output;
           assertWireInputBudget(payload,entry);
           const step=nextStep;
@@ -263,14 +263,14 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
           const usage=normalizeUsage(raw?.usage),stepCost=actualCost(raw?.usage?.cost),choice=raw?.choices?.[0];
           if(usage)used+=usage.total_tokens;else known=false;
           if(stepCost===null)costKnown=false;else cost+=stepCost;
-          const ok=Boolean(usage&&choice?.finish_reason==='stop'&&!choice?.message?.tool_calls?.length);
+          const ok=Boolean(usage&&used<=e.tokenBudget&&choice?.finish_reason==='stop'&&!choice?.message?.tool_calls?.length);
           if(!await recordDreamStep(db,claim,step,ok?'completed':'failed',{purpose:'soil',usage,cost:stepCost,finish_reason:choice?.finish_reason||null},clock()))throw new DOMException('Aborted','AbortError');
           if(!ok)throw Error('soil_result_unconfirmed');
           await authorize();
           return {model:currentModelId,message:choice.message,finish_reason:choice.finish_reason,usage};
         }});
         soilResult={status:result.skipped?'skipped':result.degraded?'failed':'completed',reason:result.reason||null};
-      }catch(error){soilResult={status:'failed',reason:safeError(error)};if(controller.signal.aborted)throw error;}
+      }catch(error){soilResult={status:['soil_request_budget','soil_token_budget'].includes(error?.type)?'skipped':'failed',reason:safeError(error)};if(controller.signal.aborted||error?.name==='AbortError')throw error;}
     }
   }catch(error){reason=safeError(error);status=error?.name==='AbortError'?'cancelled':'failed';}
   finally{
