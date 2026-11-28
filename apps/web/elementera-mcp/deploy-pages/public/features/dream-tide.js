@@ -46,6 +46,19 @@ const query=(path,cid,offset=0)=>BASE+path+'?'+new URLSearchParams({conversation
 const post=(path,data)=>requestJson(BASE+path,{method:'POST',body:JSON.stringify(data)});
 export function createDreamTideViews({router,chat,toast}){
   let configState=null,busy=false,notesOffset=0,activityOffset=0,notesWindow=null,activityWindow=null;
+  let activityTimer=null;
+  const stopActivityRefresh=()=>{if(activityTimer!==null){clearTimeout(activityTimer);activityTimer=null;}};
+  function scheduleActivityRefresh(root,route){
+    stopActivityRefresh();
+    if(!route||route.name!=='dream-tide-activity')return;
+    activityTimer=setTimeout(async()=>{
+      activityTimer=null;
+      if(router.current()!==route)return;
+      // Do not replace an expanded receipt while the owner is reading/copying it.
+      if(document.hidden||root.querySelector('.dream-diagnostic[open]')){scheduleActivityRefresh(root,route);return;}
+      try{await router.refresh();}catch{if(router.current()===route)scheduleActivityRefresh(root,route);}
+    },5000);
+  }
   const current=()=>chat.getCurrentConversationId();
   const pinned=()=>router.current()?.params?.conversationId||null;
   const open=cid=>router.open('dream-tide',{conversationId:cid});
@@ -106,8 +119,10 @@ export function createDreamTideViews({router,chat,toast}){
       (r.result?.extra_scheduled?'<p class="feature-note">已保存额外预约。</p>':'')+
       r.steps.map(s=>'<p class="feature-note">'+h(Array.isArray(s.receipt?.image_readback_accepted)?'图像回读请求已获得响应 · '+s.receipt.image_readback_accepted.length+' 张':Array.isArray(s.receipt?.image_readback_unconfirmed)?'图像回读请求结果未确认 · '+s.receipt.image_readback_unconfirmed.length+' 张':'')+'</p>').filter(x=>x!=='<p class="feature-note"></p>').join('')+
       (r.steps.some(s=>s.status==='claimed')?'<p class="feature-note">存在未确认请求，不会自动重放。</p>':''))).join('');
-    return page('活动记录',(mediaId?'<p class="feature-note">作品来源 · '+h(mediaId)+'</p>':'')+(body||'<p class="feature-note">'+(mediaId?'未找到对应的活动记录。':'还没有活动记录。')+'</p>')+
+    const view=page('活动记录',(mediaId?'<p class="feature-note">作品来源 · '+h(mediaId)+'</p>':'')+(body||'<p class="feature-note">'+(mediaId?'未找到对应的活动记录。':'还没有活动记录。')+'</p>')+
       button('刷新活动记录','refresh-activity')+(mediaId?button('查看全部活动','activity'):(activityOffset?button('上一页','activity-prev'):'')+(d.nextOffset!==null?button('下一页','activity-next'):'')));
+    view.afterRender=root=>{stopActivityRefresh();if(d.items.some(r=>r.status==='running'))scheduleActivityRefresh(root,router.current());};
+    return view;
   });
   const value=id=>q('#'+id)?.value??'';
   const checked=id=>q('#'+id)?.checked===true;
@@ -156,8 +171,9 @@ export function createDreamTideViews({router,chat,toast}){
   function handleEvent(_event,context){return handle(context.name,context.target);}
   function mount(){}
   function refresh({navigation}={}){
+    if(navigation&&navigation.current?.name!=='dream-tide-activity')stopActivityRefresh();
     if(navigation&&!ownsRoute(navigation.current)){configState=null;notesOffset=0;activityOffset=0;notesWindow=null;activityWindow=null;}
   }
-  function destroy(){configState=null;notesOffset=0;activityOffset=0;notesWindow=null;activityWindow=null;}
+  function destroy(){stopActivityRefresh();configState=null;notesOffset=0;activityOffset=0;notesWindow=null;activityWindow=null;}
   return Object.freeze({id:'dream-tide',priority:60,mountOrder:60,ownsRoute,ownsEvent,handleEvent,mount,refresh,destroy,open,handleAction:handle});
 }
