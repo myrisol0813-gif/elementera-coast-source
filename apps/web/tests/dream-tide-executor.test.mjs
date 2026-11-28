@@ -527,3 +527,18 @@ test('wake context uses authorized soil and scoped worldbook without fabricated 
     assert.equal(out.status,'completed');
   }
 });
+
+test('shared comfort policy drops entire wake history turns and retains whole core instructions',async()=>{
+  const {trimContextToComfortRange}=await import('../functions/context-comfort-range.js');
+  const first={turn_id:'old',messages:[{role:'user',content:'旧'.repeat(2200)},{role:'assistant',content:'old-tail'}]};
+  const last={turn_id:'new',messages:[{role:'assistant',content:'new-wake'}]};
+  const result=trimContextToComfortRange({basePrompt:'自主活动，不是人类新发言',customInstructionsText:'whole-core',userPortraitText:'whole-portrait',autonomousHistory:[first,last],autonomousHistoryTotal:5,maxTokens:1800});
+  assert.equal(result.modelMessages.length,1);
+  assert.equal(result.modelMessages[0].role,'system');
+  assert.ok(result.modelMessages[0].content.includes('whole-core'));
+  assert.ok(result.modelMessages[0].content.includes('whole-portrait'));
+  assert.ok(!result.modelMessages[0].content.includes('old-tail'));
+  assert.ok(result.modelMessages[0].content.includes('new-wake'));
+  assert.deepEqual(result.keptAutonomousHistory,[last]);
+  assert.equal(result.omittedAutonomousTurns,4);
+});
