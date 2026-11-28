@@ -114,6 +114,7 @@ async function runDeviceTool(env,claim,actual,call,step,index,now,clock){
   const {toolContext,imageModel,commonNames,allowed}=await buildDreamToolContext(env,claim,actual,claim.startedAt);
   if(!allowed.some(t=>t.function.name===name)||!await reserveDreamTool(db,claim,step,index,name,now))return failure('unavailable_or_budget');
   let result=failure('unavailable_or_invalid');
+  let furniture=null;
   try{
     if(!await dreamTideClaimAuthorized(db,claim))throw Error('revoked');
     if(name==='dream_read_history'&&exact(a,['mode','start','count'])){
@@ -135,12 +136,12 @@ async function runDeviceTool(env,claim,actual,call,step,index,now,clock){
       result={ok:true,record_id:v.id,data:{...v,readback:'not_delivered'}};
     }else if(commonNames.has(name)&&!(name==='library_write'&&a.action!=='create')&&!(name==='create_diary'&&('replace_id' in a||'conflict_mode' in a))){
       const callId='dream:'+claim.claimId+':'+step+':'+index;
-      const value=await executeModelTool(db,{id:callId,type:'function',function:{name,arguments:call.args}},{...toolContext,tool_call_id:callId,autonomous_event:{step,index}});
+      const value=await executeModelTool(db,{id:callId,type:'function',function:{name,arguments:call.args}},{...toolContext,tool_call_id:callId,autonomous_event:{step,index},on_tool_run:v=>{furniture=v;}});
       const recordId=name==='library_write'?value?.note?.id:['create_moment','create_diary'].includes(name)?value?.record_id:['calendar_create','voice_create'].includes(name)?value?.id:null;
       result=JSON.stringify(value).length<=24000?{ok:value?.ok!==false,data:value,...(recordId?{record_id:recordId}:{})}:recordId?{ok:true,record_id:recordId,reason:'saved_result_body_omitted'}:failure('result_too_large');
     }
   }catch{result=failure('tool_failed');}
-  const receipt={ok:result.ok===true||(Array.isArray(result.turns)&&!result.reason),...(Array.isArray(result.turns)?{count:result.turns.length}:{}),...(result.record_id?{record_id:result.record_id}:{}),...(result.proposed_extra_at?{proposed_extra_at:result.proposed_extra_at}:{})};
+  const receipt={...(furniture?{furniture}:{}),ok:result.ok===true||(Array.isArray(result.turns)&&!result.reason),...(Array.isArray(result.turns)?{count:result.turns.length}:{}),...(result.record_id?{record_id:result.record_id}:{}),...(result.proposed_extra_at?{proposed_extra_at:result.proposed_extra_at}:{})};
   if(!await recordDreamTool(db,claim,step,index,receipt,clock()))return failure('tool_settlement_unconfirmed');
   return result;
 }
