@@ -866,3 +866,21 @@ test('background arrivals expose only new committed message references and skip 
   await db.prepare('UPDATE conversations SET deleted_at=? WHERE id=?').bind(Date.now(),cid).run();
   const deleted=await get(initial.cursor);assert.deepEqual(deleted.items,[]);assert.equal(deleted.cursor,page.cursor);
 });
+
+test('cloud notice journal records only persisted notes and real activity lifecycle',async()=>{
+  const {env,db,cid,opts}=await fixture();
+  const {routeDreamTide}=await import('../functions/dream-tide-api.js');
+  const get=async query=>(await routeDreamTide(new Request('https://coast.example/api/chat/dream-tide/arrivals'+query),env)).json();
+  const initial=await get('');let n=0;
+  const out=await executeDreamTide(env,cid,{...opts,invoke:async()=>++n===1?response([toolCall('n','dream_write_note',{body:'private note fixture'})]):response([],null)});
+  assert.equal(out.status,'failed');
+  const page=await get('?after='+initial.cursor);
+  assert.deepEqual(page.items.map(x=>x.kind),['start','note','failure']);
+  assert.ok(page.items.every(x=>x.conversation_id===cid&&x.turn_id===out.claimId));
+  assert.equal(JSON.stringify(page).includes('private note fixture'),false);
+  const note=page.items[1];assert.equal((await get('?note_id='+encodeURIComponent(note.message_id))).body,'private note fixture');
+  assert.equal((await get('?note_id='+encodeURIComponent(page.items[0].message_id))).body,null);
+  assert.deepEqual((await get('?after='+page.cursor)).items,[]);
+  await db.prepare('UPDATE conversations SET deleted_at=? WHERE id=?').bind(Date.now(),cid).run();
+  assert.equal((await get('?note_id='+encodeURIComponent(note.message_id))).body,null);
+});
