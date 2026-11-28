@@ -114,7 +114,8 @@ function parseCalls(value){
   }
   return calls;
 }
-import {appendDreamMessage} from './chat-store.js';
+import {appendDreamMessage,readConversationState} from './chat-store.js';
+import {listStickers} from './sticker-library.js';
 async function runDeviceTool(env,claim,actual,call,step,index,now,clock,images){
   const db=env.COAST_CHAT_DB,cid=claim.conversationId,e=actual.execution,name=call.name,a=call.parsed;
   const {toolContext,imageModel,commonNames,allowed}=await buildDreamToolContext(env,claim,actual,claim.startedAt);
@@ -132,8 +133,10 @@ async function runDeviceTool(env,claim,actual,call,step,index,now,clock,images){
       const next=await prepareDreamHistoryImage(db,claim,a);
       if(images.some(x=>x.id===next.id)||images.reduce((n,x)=>n+x.bytes,0)+next.bytes>8*1024*1024)result=failure('image_readback_budget');
       else{historyImage=next;result={ok:true,record_id:next.id,readback:'prepared_for_next_request'};}
-    }else if(name==='dream_send_message'&&(exact(a,['body'])||exact(a,['body','image_ids']))){
-      result=await appendDreamMessage(db,claim,step,index,a.body,now,Object.hasOwn(a,'image_ids')?a.image_ids:[]);
+    }else if(name==='dream_sticker_search'&&a&&Object.keys(a).every(k=>['q','cursor'].includes(k))){
+      if((await readConversationState(db,cid)).context_settings?.sticker_send_enabled===true)result={ok:true,...await listStickers(db,a,{allowSend:true})};
+    }else if(name==='dream_send_message'&&a&&Object.hasOwn(a,'body')&&Object.keys(a).every(k=>['body','image_ids','sticker_ids'].includes(k))){
+      result=await appendDreamMessage(db,claim,step,index,a.body,now,Object.hasOwn(a,'image_ids')?a.image_ids:[],Object.hasOwn(a,'sticker_ids')?a.sticker_ids:[]);
     }else if(name==='dream_write_note'&&exact(a,['body'])){
       result={ok:await writeDreamNote(db,claim,a.body,now)};
     }else if(name==='dream_schedule_extra'&&exact(a,['at'])&&typeof a.at==='string'&&/(Z|[+-]\d{2}:\d{2})$/.test(a.at)){

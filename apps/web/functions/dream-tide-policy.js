@@ -25,6 +25,7 @@ export const DREAM_TOOL_GROUPS=Object.freeze({
   allowImage:['image_generate'],
   allowMemoryCandidate:['dream_memory_candidate'],
   allowMessage:['dream_send_message'],
+  allowStickerSend:['dream_sticker_search'],
 });
 export const DREAM_CONTEXT_FLAGS=Object.freeze(['includeRecentChat','includeHistoryAttachments','includeSoil','includeRecall','includeWorldbook','includeDogtalk','includeCustom','includeUserPortrait','includeSelfPortrait','includeConversationCount','includeWeather','includeCalendar','includeSteps','includeAppUsage','allowImageReadback']);
 export const DREAM_TOOL_FLAGS=Object.freeze(Object.keys(DREAM_TOOL_GROUPS));

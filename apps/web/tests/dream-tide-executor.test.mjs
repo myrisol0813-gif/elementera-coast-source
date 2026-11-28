@@ -800,3 +800,25 @@ test('historical image read supplies real pixels only to a known vision model',a
     assert.equal((await readConversationState(db,cid)).turns.length,1);
   }
 });
+
+test('wake sticker permission, catalogue, pure sticker delivery and repeated use preserve originals',async()=>{
+  const {uploadOwnerSticker,setStickerEnabled}=await import('../functions/sticker-library.js');
+  const {getChatAttachmentRecord}=await import('../functions/chat-attachments.js');
+  const {db,cid,env,opts}=await fixture({allowMessage:true,allowStickerSend:true,toolBudget:6,tokenBudget:40000});
+  const h=await readConversationState(db,cid);await writeConversationState(db,cid,{...h,context_settings:{...h.context_settings,sticker_send_enabled:true}});
+  const bytes=new Uint8Array(24);bytes.set([137,80,78,71,13,10,26,10]);
+  const sticker=await uploadOwnerSticker(db,{name:'fixture.png',mime:'image/png',description:'fixture happy',bytes},{actor:'owner'});
+  let n=0;
+  const result=await executeDreamTide(env,cid,{...opts,invoke:async(_,payload)=>{
+    n++;assert.ok(payload.tools.some(t=>t.function.name==='dream_sticker_search'));
+    if(n===1)return response([toolCall('search','dream_sticker_search',{q:'fixture'})]);
+    if(n===2){assert.ok(JSON.stringify(payload.messages).includes(sticker.id));return response([toolCall('s','dream_send_message',{body:'',sticker_ids:[sticker.id,sticker.id]})]);}
+    if(n===3){await setStickerEnabled(db,sticker.id,false,{actor:'owner'});return response([toolCall('off','dream_send_message',{body:'',sticker_ids:[sticker.id]})]);}
+    return response();
+  }});
+  assert.equal(result.status,'completed');
+  const turns=(await readConversationState(db,cid)).turns.filter(t=>t.turn_type==='dream_tide');assert.equal(turns.length,1);
+  const msg=turns[0].assistant.variantsByUserVariant['0'][0];assert.equal(msg.content,'');assert.equal(msg.attachments.length,2);
+  assert.notEqual(msg.attachments[0].id,msg.attachments[1].id);
+  for(const a of msg.attachments){assert.equal(a.sticker_delivery.sticker_id,sticker.id);assert.deepEqual(new Uint8Array((await getChatAttachmentRecord(db,cid,a.id)).data),bytes);}
+});
