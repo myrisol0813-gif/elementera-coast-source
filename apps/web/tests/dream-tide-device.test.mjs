@@ -241,3 +241,23 @@ test('device historical pixels require explicit vision and revalidate at next re
     assert.ok(!JSON.stringify(activity).includes('data:image/'));
   }
 });
+
+test('schedule-only save keeps exact device authorization but fences old configuration revisions',async()=>{
+  const {db,cid,env,base}=await armedFixture();
+  const {readDreamSettings}=await import('../functions/dream-tide-ledger.js');
+  const {deviceGrant}=await import('../functions/dream-tide-device.js');
+  const {routeDreamTide}=await import('../functions/dream-tide-api.js');
+  const original=await readDreamSettings(db,cid);
+  const save=async (configuration,revision=original.revision)=>routeDreamTide(new Request('https://coast.example/api/chat/dream-tide',{method:'POST',headers:{'Content-Type':'application/json','Origin':'https://coast.example'},body:JSON.stringify({conversation_id:cid,revision,action:'save',modelId,config:configuration})}),env);
+  const updated=(await (await save({...original.config,dailyTime:'10:00'})).json()).settings;
+  assert.notEqual(updated.revision,original.revision);assert.equal(updated.authorizationRevision,base.revision);
+  assert.equal(await deviceGrant(db,cid,base.revision,key),null);
+  assert.equal((await deviceGrant(db,cid,updated.revision,key)).device_request_limit,4);
+  assert.equal(await deviceGrant(db,cid,updated.revision,'b'.repeat(64)),null);
+  await assert.rejects(()=>save({...updated.config,execution:{...updated.config.execution,tokenBudget:16000}},updated.revision),e=>e.type==='dream_reauthorization_required');
+  assert.equal((await readDreamSettings(db,cid)).revision,updated.revision);
+  const {readDreamArchive}=await import('../functions/dream-tide-archive.js');
+  assert.equal(JSON.stringify(await readDreamArchive(db,cid)).includes('authorizationRevision'),false);
+  assert.equal(await disarmDreamTide(db,cid,updated.revision),true);
+  assert.equal(await deviceGrant(db,cid,updated.revision,key),null);
+});
