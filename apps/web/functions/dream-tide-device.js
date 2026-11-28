@@ -1,4 +1,4 @@
-import {readDreamHistoryFile} from './dream-tide-records.js';
+import {readDreamHistoryFile,prepareDreamHistoryImage} from './dream-tide-records.js';
 import {reserveWakeDogtalkSnapshot,confirmWakeDogtalkDelivery} from './dogtalk-store.js';
 import {organizeWakePlanSoil} from './memory/memory-soil-organizer.js';
 import {estimateWireInputTokens} from './context-budget.js';
@@ -22,7 +22,7 @@ export function deviceDreamPlanSlug(modelId){
   return /^[A-Za-z0-9_.:-]{1,160}$/.test(slug)?slug:null;
 }
 
-export async function claimDeviceDream(env,cid,{revision,modelId,now=Date.now(),clock=Date.now}={}){
+export async function claimDeviceDream(env,cid,{revision,modelId,deviceHistoryVision=false,now=Date.now(),clock=Date.now}={}){
   if(env.COAST_DEVICE_DREAM_TIDE_ENABLED!=='true'||!env.COAST_CHAT_DB)
     return {status:'disabled'};
   if(!deviceDreamPlanSlug(modelId)||typeof revision!=='string'||!revision)
@@ -45,11 +45,11 @@ export async function claimDeviceDream(env,cid,{revision,modelId,now=Date.now(),
     if(!actual||actual.modelId!==modelId)throw new Error('revoked');
     phase='tools_prepare';
     if(!await recordDreamPhase(db,claim,phase,clock()))throw new Error('revoked');
-    const {allowed}=await buildDreamToolContext(env,claim,actual,now);
+    const {allowed}=await buildDreamToolContext(env,{...claim,deviceHistoryVision:deviceHistoryVision===true},actual,now);
     const context=await buildDreamContext(db,claim,actual,now,env,actual.execution.toolBudget?allowed:[]);
     phase='claim_response_ready';
     if(!await recordDreamPhase(db,claim,phase,clock()))throw new Error('revoked');
-    const saved=await stmt(db,`UPDATE dream_tide_runs SET result_json=json_set(COALESCE(result_json,'{}'),'$.context',json(?),'$.dogtalk_reference',json(?)) WHERE claim_id=? AND conversation_id=? AND arm_revision=? AND status='running' AND EXISTS(SELECT 1 FROM dream_tide_arms WHERE conversation_id=? AND revision=? AND enabled=1)`,JSON.stringify(context.contextReceipt),JSON.stringify(context.dogtalkReference),claim.claimId,cid,claim.revision,cid,claim.revision).run();
+    const saved=await stmt(db,`UPDATE dream_tide_runs SET result_json=json_set(COALESCE(result_json,'{}'),'$.context',json(?),'$.dogtalk_reference',json(?),'$.device_history_vision',json(?)) WHERE claim_id=? AND conversation_id=? AND arm_revision=? AND status='running' AND EXISTS(SELECT 1 FROM dream_tide_arms WHERE conversation_id=? AND revision=? AND enabled=1)`,JSON.stringify(context.contextReceipt),JSON.stringify(context.dogtalkReference),JSON.stringify(deviceHistoryVision===true),claim.claimId,cid,claim.revision,cid,claim.revision).run();
     if(saved.meta.changes!==1)throw Error('revoked');
     return {status:'claimed',claim,settings:actual,context,tools:actual.execution.toolBudget?allowed:[]};
   }catch{
@@ -115,12 +115,12 @@ function parseCalls(value){
   return calls;
 }
 import {appendDreamMessage} from './chat-store.js';
-async function runDeviceTool(env,claim,actual,call,step,index,now,clock){
+async function runDeviceTool(env,claim,actual,call,step,index,now,clock,images){
   const db=env.COAST_CHAT_DB,cid=claim.conversationId,e=actual.execution,name=call.name,a=call.parsed;
   const {toolContext,imageModel,commonNames,allowed}=await buildDreamToolContext(env,claim,actual,claim.startedAt);
   if(!allowed.some(t=>t.function.name===name)||!await reserveDreamTool(db,claim,step,index,name,now))return failure('unavailable_or_budget');
   let result=failure('unavailable_or_invalid');
-  let furniture=null;
+  let furniture=null,historyImage=null;
   try{
     if(!await dreamTideClaimAuthorized(db,claim))throw Error('revoked');
     if(name==='dream_read_history'&&exact(a,['mode','start','count'])){
@@ -128,6 +128,10 @@ async function runDeviceTool(env,claim,actual,call,step,index,now,clock){
       result=await readDreamHistory(db,cid,{...a,since:previous?.started_at??null,until:claim.startedAt,maxTurns:e.readTurns,includeAttachments:e.includeHistoryAttachments===true});
     }else if(name==='dream_read_history_file'&&exact(a,['start','message_id','attachment_id'])){
       result=await readDreamHistoryFile(db,claim,a);
+    }else if(name==='dream_read_history_image'&&exact(a,['start','message_id','attachment_id'])){
+      const next=await prepareDreamHistoryImage(db,claim,a);
+      if(images.some(x=>x.id===next.id)||images.reduce((n,x)=>n+x.bytes,0)+next.bytes>8*1024*1024)result=failure('image_readback_budget');
+      else{historyImage=next;result={ok:true,record_id:next.id,readback:'prepared_for_next_request'};}
     }else if(name==='dream_send_message'&&exact(a,['body'])){
       result=await appendDreamMessage(db,claim,step,index,a.body,now);
     }else if(name==='dream_write_note'&&exact(a,['body'])){
@@ -150,7 +154,9 @@ async function runDeviceTool(env,claim,actual,call,step,index,now,clock){
     }
   }catch{result=failure('tool_failed');}
   const receipt={...(furniture?{furniture}:{}),ok:result.ok===true||(Array.isArray(result.turns)&&!result.reason),...(Array.isArray(result.turns)?{count:result.turns.length}:{}),...(result.record_id?{record_id:result.record_id}:{}),...(result.proposed_extra_at?{proposed_extra_at:result.proposed_extra_at}:{})};
+  if(historyImage&&result.ok)receipt.history_image={...historyImage.historyRef,turn_id:historyImage.turn_id,bytes:historyImage.bytes,sha256:historyImage.sha256};
   if(!await recordDreamTool(db,claim,step,index,receipt,clock()))return failure('tool_settlement_unconfirmed');
+  if(historyImage&&result.ok)images.push(historyImage);
   return result;
 }
 /** Owner-authenticated route calls this only with the nonportable device key.
@@ -161,7 +167,7 @@ export async function deviceDreamAction(env,cid,value,now=Date.now(),clock=Date.
   const db=env.COAST_CHAT_DB,grant=await deviceGrant(db,cid,value.revision,value.deviceKey);
   if(!grant||!deviceDreamPlanSlug(grant.model_id)||value.modelId!==grant.model_id)return failure('not_authorized');
   if(value.action==='claim'){
-    const result=await claimDeviceDream(env,cid,{revision:value.revision,modelId:grant.model_id,now,clock});
+    const result=await claimDeviceDream(env,cid,{revision:value.revision,modelId:grant.model_id,deviceHistoryVision:value.history_vision===true,now,clock});
     if(result.status!=='claimed')return {ok:false,reason:result.status};
     // Do not transfer the prior raw ledger row; context already includes
     // the selected and labeled previous-activity summary.
@@ -216,19 +222,29 @@ export async function deviceDreamAction(env,cid,value,now=Date.now(),clock=Date.
     if(!integer(index)||index!==rows.length||index>=grant.device_request_limit||index>actual.execution.toolBudget||used===null||used>=actual.execution.tokenBudget||rows.at(-1)?.receipt_json&&JSON.parse(rows.at(-1).receipt_json).finish_reason!=='tool_calls')return failure('request_budget_or_sequence');
     const events=await toolRows(db,claim);
     if(events.some(r=>r.status==='claimed')||rows.some(r=>r.device_dispatch_done!==1))return failure('tool_unconfirmed');
-    const reserved=await reserveDreamStep(db,claim,index,now);
+    const refs=events.filter(r=>r.step_index===index-1&&r.status==='completed'&&r.tool_name==='dream_read_history_image').map(r=>JSON.parse(r.receipt_json||'{}').history_image);
+    const ids=[];
+    if(refs.length){
+      if(claim.diagnostics.device_history_vision!==true||refs.some(r=>!r))return failure('history_image_source_unconfirmed');
+      let bytes=0;
+      try{for(const ref of refs){const fresh=await prepareDreamHistoryImage(db,claim,ref);if(fresh.turn_id!==ref.turn_id||fresh.sha256!==ref.sha256||fresh.bytes!==ref.bytes||ids.includes(fresh.id))return failure('history_image_source_changed');ids.push(fresh.id);bytes+=fresh.bytes;}}catch{return failure('history_image_source_changed');}
+      if(bytes>8*1024*1024)return failure('image_readback_budget');
+    }
+    if(JSON.stringify(value.image_ids??[])!==JSON.stringify(ids))return failure('history_image_delivery_mismatch');
+    const reserved=await reserveDreamStep(db,claim,index,now,ids.length?{image_readback_prepared:ids}:null);
     if(reserved){
       if(index===0&&claim.diagnostics.dogtalk_reference){try{await reserveWakeDogtalkSnapshot(db,claim,claim.diagnostics.dogtalk_reference,now);}catch{await recordDreamStep(db,claim,index,'failed',{usage:null,cost:null,error_type:'wake_dogtalk_changed'},now);return failure('wake_dogtalk_changed');}}
       await recordDreamPhase(db,claim,'request_reserved',now);
     }
-    return {ok:reserved};
+    return {ok:reserved,image_ids:ids};
   }
   if(value.action==='step'){
     if(!integer(index)||rows.at(-1)?.step_index!==index||rows.at(-1)?.status!=='claimed'||rows.at(-1)?.receipt_json&&JSON.parse(rows.at(-1).receipt_json).purpose==='soil')return failure('step_not_reserved');
     const calls=parseCalls(value.calls),usage=reportedUsage(value.usage);
     const finish=value.finish;
     if(!calls||!['stop','tool_calls','failed'].includes(finish)||finish==='stop'&&calls.length||finish==='tool_calls'&&!calls.length||finish==='failed'&&calls.length)return failure('invalid_step');
-    const receipt={usage,cost:null,model:grant.model_id,finish_reason:finish,requested_tools:calls.map(c=>c.name)};
+    const prepared=JSON.parse(rows.at(-1)?.receipt_json||'{}').image_readback_prepared;
+    const receipt={usage,cost:null,model:grant.model_id,finish_reason:finish,requested_tools:calls.map(c=>c.name),...(Array.isArray(prepared)&&prepared.length?{[finish==='failed'?'image_readback_unconfirmed':'image_readback_accepted']:prepared}:{})};
     if(finish==='failed'&&Number.isInteger(value.http_status)&&value.http_status>=100&&value.http_status<=599)receipt.http_status=value.http_status;
     if(finish==='failed')receipt.error_type=typeof value.reason==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(value.reason)?value.reason:'plan_request_unconfirmed';
     if(!await recordDreamStep(db,claim,index,finish==='failed'?'failed':'completed',receipt,now))return failure('step_unconfirmed');
@@ -238,19 +254,19 @@ export async function deviceDreamAction(env,cid,value,now=Date.now(),clock=Date.
       await stmt(db,"UPDATE dream_tide_runs SET result_json=json_remove(json_set(result_json,'$.context',json(?)),'$.dogtalk_reference') WHERE claim_id=? AND status='running'",JSON.stringify(context),claim.claimId).run();
     }
     await recordDreamPhase(db,claim,'tool_dispatch',now);
-    const results=[];
+    const results=[],images=[];
     const after=usage&&totals([...rows.slice(0,-1),{status:'completed',receipt_json:JSON.stringify(receipt)}]);
     // A last request must have no tools; unknown usage is terminal.
     for(let i=0;i<calls.length;i++){
       const c=calls[i];let result=failure('budget_or_usage_unknown');
       if(after!==null&&after<actual.execution.tokenBudget&&index<actual.execution.toolBudget&&index+1<grant.device_request_limit&&await dreamTideClaimAuthorized(db,claim))
-        result=await runDeviceTool(env,claim,actual,c,index,i,clock(),clock);
+        result=await runDeviceTool(env,claim,actual,c,index,i,clock(),clock,images);
       results.push({role:'tool',tool_call_id:c.id,name:c.name,content:JSON.stringify(result)});
     }
     const dispatch=await stmt(db,"UPDATE dream_tide_steps SET device_dispatch_done=1 WHERE claim_id=? AND step_index=? AND device_dispatch_done=0",claim.claimId,index).run();
     if(dispatch.meta.changes!==1)return failure('tool_settlement_unconfirmed');
     await recordDreamPhase(db,claim,'step_recorded',clock());
-    return {ok:true,results,canContinue:finish==='tool_calls'&&after!==null&&after<actual.execution.tokenBudget&&index<actual.execution.toolBudget&&index+1<grant.device_request_limit};
+    return {ok:true,results,images:images.map(x=>({id:x.id,bytes:x.bytes,message:x.message})),canContinue:finish==='tool_calls'&&after!==null&&after<actual.execution.tokenBudget&&index<actual.execution.toolBudget&&index+1<grant.device_request_limit};
   }
   if(value.action==='finish'){
     const soilRow=rows.find(x=>x.receipt_json&&JSON.parse(x.receipt_json).purpose==='soil'),soilReceipt=soilRow?JSON.parse(soilRow.receipt_json):null;
