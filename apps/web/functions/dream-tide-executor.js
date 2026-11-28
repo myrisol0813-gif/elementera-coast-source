@@ -134,7 +134,7 @@ export async function buildDreamToolContext(env,claim,actual,now,modelEntry=cach
     const imageModel=e.allowImage&&e.imageLimit>0?await autonomousImageModel(db,env):null;
     const imageTool=imageModel?tool('image_generate','可选：生成并保存一张独立活动图像，使用已授权生图供应商额度。只发送必要绘图提示。若已单独授权且当前模型支持视觉，下一请求可收到系统转交原图；未收到像素不要假称看见。', {prompt:{type:'string',minLength:1,maxLength:4000}},['prompt']):null;
     const commonNames=new Set(common.map(t=>t.function.name));
-    const historyVision=!currentModelId.startsWith('chatgpt-plan:')&&e.allowHistoryImageRead&&e.readHistory&&e.includeHistoryAttachments&&modelEntry(currentModelId)?.architecture?.input_modalities?.includes('image')===true;
+    const historyVision=e.allowHistoryImageRead&&e.readHistory&&e.includeHistoryAttachments&&(currentModelId.startsWith('chatgpt-plan:')?claim.deviceHistoryVision===true||claim.diagnostics?.device_history_vision===true:modelEntry(currentModelId)?.architecture?.input_modalities?.includes('image')===true);
     const historyImageTool=historyVision?tool('dream_read_history_image','读取本窗口历史消息的真实图片原件，最多8 MiB，每次后续请求合计最多8 MiB；准备成功不代表供应商已接收。',{start:integer,message_id:string,attachment_id:string},['start','message_id','attachment_id']):null;
     const allowed=[...toolsFor(e,actual.allowExtra&&e.extraPerDay>0),...common,...(imageTool?[imageTool]:[]),...(historyImageTool?[historyImageTool]:[])];
     return {toolContext,imageModel,commonNames,allowed};
