@@ -65,10 +65,10 @@ export async function buildDreamContext(db,claim,settings,now,env={COAST_CHAT_DB
   let recent=[],historyBlocks=null,historyTotal=0,soilText='',memoryItems=[],worldbookItems=[],customInstructionsText='',userPortraitText='',globalExcerptText='';
   if(e.includeRecentChat){
     const scope={mode:'window',maxTurns:e.readTurns};
-    const summary=await readDreamHistory(db,claim.conversationId,{...scope,start:0,count:1});
+    const summary=await readDreamHistory(db,claim.conversationId,{...scope,includeAttachments:e.includeHistoryAttachments===true,start:0,count:1});
     let count=Math.min(e.readTurns,summary.total),selected={turns:[]};
     while(count>0){
-      selected=await readDreamHistory(db,claim.conversationId,{...scope,start:summary.total-count,count});
+      selected=await readDreamHistory(db,claim.conversationId,{...scope,includeAttachments:e.includeHistoryAttachments===true,start:summary.total-count,count});
       if(selected.reason!=='range_too_large')break;
       count=Math.floor(count/2);
     }
@@ -231,7 +231,7 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
           if(name==='image_generate')imageAttempts++;
           try{
             if(name==='dream_read_history'&&exact(a,['mode','start','count'])){
-              result=await readDreamHistory(db,cid,{...a,since:context.previous?.started_at??null,until:now,maxTurns:e.readTurns});
+              result=await readDreamHistory(db,cid,{...a,since:context.previous?.started_at??null,until:now,maxTurns:e.readTurns,includeAttachments:e.includeHistoryAttachments===true});
               activities.push({kind:'history_read',ok:!result.reason,count:result.turns.length});
             }else if(name==='dream_memory_candidate'&&exact(a,['title','content','destination'])){
               const value=await proposeDreamMemory(db,a,{...toolContext,autonomous_event:{step:index,index:callIndex}},clock());
