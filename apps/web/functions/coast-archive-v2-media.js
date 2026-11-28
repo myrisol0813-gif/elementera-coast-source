@@ -105,7 +105,7 @@ export async function prepareArchiveDogtalk(db,{records,snapshots},{conversation
   for(const s of snapshots){
     validate(s,['dogtalk_id','source_type','source_id']);
     const parent=parents.get(s.dogtalk_id),source=s.source_type+':'+s.source_id;
-    check(!ids.has(s.id)&&parent&&parent.scope_key===s.scope_key&&['turn','radio_message','lighthouse_letter'].includes(s.source_type)&&validId(s.source_id)&&sourceIds.has(source)&&!sources.has(source),'snapshot dependency missing or duplicated');
+    check(!ids.has(s.id)&&parent&&parent.scope_key===s.scope_key&&['turn','radio_message','lighthouse_letter','dream_tide'].includes(s.source_type)&&validId(s.source_id)&&sourceIds.has(source)&&!sources.has(source),'snapshot dependency missing or duplicated');
     check(!await db.prepare('SELECT id FROM coast_mystic_dogtalk_snapshots WHERE id=? OR (source_type=? AND source_id=?)').bind(s.id,s.source_type,s.source_id).first(),'snapshot already exists; never overwrite');
     ids.add(s.id);sources.add(source);
     statements.push(insert('coast_mystic_dogtalk_snapshots',[...sharedColumns,'dogtalk_id','source_type','source_id'],[...sharedValues(s),s.dogtalk_id,s.source_type,s.source_id]));
