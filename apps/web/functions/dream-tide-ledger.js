@@ -1,6 +1,6 @@
 import {ensureChatSchema} from './chat-store.js';
 import {DREAM_CONTEXT_FLAGS,DREAM_TOOL_FLAGS} from './dream-tide-policy.js';
-import {dreamTideCandidate,localClock} from './dream-tide-schedule.js';
+import {dreamTideCandidate,localClock,dreamScheduleView} from './dream-tide-schedule.js';
 
 // Internal D1 ledger. Only authenticated owner configuration may change authorization.
 // Only an authenticated owner action may call armDreamTide/disarmDreamTide.
@@ -222,4 +222,17 @@ export async function recoverDreamTide(db,now=Date.now(),staleMs=30*60*1000,cid=
       AND r.status='interrupted' AND r.slot_key='extra:'||dream_tide_arms.extra_id)`,cid,cid)
   ]);
   return r[0].meta.changes;
+}
+
+export async function readDreamScheduleView(db,cid,settings,now=Date.now()){
+  const config=settings.config;
+  if(!settings.enabled||!config?.execution)return dreamScheduleView(config,{armed:false},now);
+  const day=localClock(now,config.timeZone).day;
+  const arm=await stmt(db,"SELECT extra_id,extra_at FROM dream_tide_arms WHERE conversation_id=? AND revision=? AND enabled=1",cid,settings.revision).first();
+  if(!arm)return dreamScheduleView(config,{armed:false},now);
+  const dailyKey='daily:'+day+(config.scheduleEpoch?':'+config.scheduleEpoch:'');
+  const used=await stmt(db,"SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND slot_key=?",cid,dailyKey).first();
+  const extraUsed=arm.extra_id?await stmt(db,"SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND slot_key=?",cid,'extra:'+arm.extra_id).first():null;
+  const count=await stmt(db,"SELECT COUNT(*) AS n FROM dream_tide_runs WHERE conversation_id=? AND local_day=? AND kind='extra'",cid,day).first();
+  return dreamScheduleView(config,{armed:true,armedAt:settings.armedAt,busy:settings.running,lastDailyDay:used?day:null,lastExtraId:extraUsed?arm.extra_id:null,extraCount:count.n,extra:arm.extra_id?{id:arm.extra_id,at:arm.extra_at}:null},now);
 }

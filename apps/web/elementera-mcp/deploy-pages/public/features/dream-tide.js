@@ -43,6 +43,7 @@ function activityDiagnostic(r){
 }
 
 const query=(path,cid,offset=0)=>BASE+path+'?'+new URLSearchParams({conversation_id:cid,limit:'20',offset:String(offset)});
+const scheduleText=(data)=>{const s=data.settings||{},c=s.config||{},v=data.schedule;if(!s.enabled)return '尚未授权';const daily={used:'本日时段已使用',tomorrow:'本日已错过，从次日开始',waiting:'等待固定时段',quiet:'安静时段内',due:'已到时段，等待调度'};const extra={waiting:'额外预约',quiet:'额外预约已到，安静时段内',due:'额外预约已到，等待调度'};return ['每日 '+(c.dailyTime||'—')+' · '+(c.timeZone||'')+(v?' · '+(daily[v.dailyStatus]||'—'):''),v?.extraAt!=null?extra[v.extraStatus]+'：'+stamp(v.extraAt):'暂无有效额外预约',s.running?'活动进行中':v?.eligibleKind?'当前有可认领时段（非精确执行保证）':''].filter(Boolean).join('\n');};
 const post=(path,data)=>requestJson(BASE+path,{method:'POST',body:JSON.stringify(data)});
 export function createDreamTideViews({router,chat,toast}){
   let configState=null,busy=false,notesOffset=0,activityOffset=0,notesWindow=null,activityWindow=null;
@@ -74,7 +75,7 @@ export function createDreamTideViews({router,chat,toast}){
     const deviceModel=model.startsWith('chatgpt-plan:');
     const notice=deviceModel?(data.planExecutionAvailable?'套餐唤醒由已授权 Android 设备执行，网页可查看或撤销；修改已授权套餐设置请在 Android 完成。':'手机端套餐调度尚未开放，可保存草稿。'):configState.available?'服务端已配置调度；授权后才会请求模型。':'当前服务端未开通实际调度；可保存设置，不会自动请求模型。';
     return page('自主唤醒',section('当前状态','<p class="feature-note">'+h(status+' · '+notice)+'</p>'+
-      (s.extraAt?'<p class="feature-note">下一次额外预约：'+h(stamp(s.extraAt))+'</p>':'')+
+      '<p id="dreamScheduleStatus" class="feature-note" style="white-space:pre-line">'+h(scheduleText(data))+'</p>'+
       (s.enabled?button('关闭唤醒授权','disarm'):''))
       +section('唤醒与模型','<div class="form-stack">'+row('绑定模型 ID',input('dreamModel',model,'text','maxlength="180"'))+
       '<div class="coast-field-pair">'+row('时区（IANA）',input('dreamZone',zone))+row('每日固定时间',input('dreamTime',c.dailyTime||'09:00','time'))+'</div>'+
@@ -169,11 +170,12 @@ export function createDreamTideViews({router,chat,toast}){
   function ownsRoute(route){return ['dream-tide','dream-tide-notes','dream-tide-activity'].includes(route?.name);}
   function ownsEvent(_event,context){return context.namespace==='dream-tide'&&context.eventType==='click'?{preventDefault:true}:false;}
   function handleEvent(_event,context){return handle(context.name,context.target);}
+  async function onForegroundTick(){const route=router.current();if(route?.name!=='dream-tide'||busy||!configState)return;const cid=route.params?.conversationId,revision=configState.s.revision;if(!cid||cid!==configState.cid)return;try{const data=await requestJson(query('',cid));if(router.current()!==route||busy||configState?.cid!==cid||configState.s.revision!==revision)return;const node=q('#dreamScheduleStatus');if(node)node.textContent=data.settings.revision===revision?scheduleText(data):'设置已在其他端更改，请重新打开后编辑。';}catch{}}
   function mount(){}
   function refresh({navigation}={}){
     if(navigation&&navigation.current?.name!=='dream-tide-activity')stopActivityRefresh();
     if(navigation&&!ownsRoute(navigation.current)){configState=null;notesOffset=0;activityOffset=0;notesWindow=null;activityWindow=null;}
   }
   function destroy(){stopActivityRefresh();configState=null;notesOffset=0;activityOffset=0;notesWindow=null;activityWindow=null;}
-  return Object.freeze({id:'dream-tide',priority:60,mountOrder:60,ownsRoute,ownsEvent,handleEvent,mount,refresh,destroy,open,handleAction:handle});
+  return Object.freeze({id:'dream-tide',priority:60,mountOrder:60,ownsRoute,ownsEvent,handleEvent,onForegroundTick,mount,refresh,destroy,open,handleAction:handle});
 }
