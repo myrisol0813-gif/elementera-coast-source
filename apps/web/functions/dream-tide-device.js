@@ -41,12 +41,14 @@ export async function claimDeviceDream(env,cid,{revision,modelId,now=Date.now(),
     if(!await dreamTideClaimAuthorized(db,claim))throw new Error('revoked');
     const actual=await dreamExecutionConfig(db,cid,claim.revision);
     if(!actual||actual.modelId!==modelId)throw new Error('revoked');
-    const context=await buildDreamContext(db,claim,actual,now,env);
     phase='tools_prepare';
     if(!await recordDreamPhase(db,claim,phase,clock()))throw new Error('revoked');
     const {allowed}=await buildDreamToolContext(env,claim,actual,now);
+    const context=await buildDreamContext(db,claim,actual,now,env,actual.execution.toolBudget?allowed:[]);
     phase='claim_response_ready';
     if(!await recordDreamPhase(db,claim,phase,clock()))throw new Error('revoked');
+    const saved=await stmt(db,`UPDATE dream_tide_runs SET result_json=json_set(COALESCE(result_json,'{}'),'$.context',json(?)) WHERE claim_id=? AND conversation_id=? AND arm_revision=? AND status='running' AND EXISTS(SELECT 1 FROM dream_tide_arms WHERE conversation_id=? AND revision=? AND enabled=1)`,JSON.stringify(context.contextReceipt),claim.claimId,cid,claim.revision,cid,claim.revision).run();
+    if(saved.meta.changes!==1)throw Error('revoked');
     return {status:'claimed',claim,settings:actual,context,tools:actual.execution.toolBudget?allowed:[]};
   }catch{
     // No inference was sent. Consume the claimed slot, never replay it.
@@ -245,7 +247,7 @@ export async function deviceDreamAction(env,cid,value,now=Date.now(),clock=Date.
     const completed=value.completed===true&&last?.status==='completed'&&lastReceipt?.finish_reason==='stop'&&last.device_dispatch_done===1&&totals(rows.filter(x=>x!==soilRow))!==null&&!events.some(x=>x.status==='claimed');
     const reason=completed?'ended':typeof value.reason==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(value.reason)?value.reason:'plan_incomplete';
     const proposed=events.map(x=>x.receipt_json?JSON.parse(x.receipt_json).proposed_extra_at:null).find(x=>integer(x,1));
-    const result={reason,...(soilReceipt?{soil:{status:soilReceipt.soil_status||'failed',reason:soilReceipt.soil_reason||null}}:{}),phase_at:claim.diagnostics.phase_at??null,heartbeat_at:claim.diagnostics.heartbeat_at??null,last_activity_at:claim.updatedAt,limits:{token_budget:actual.execution.tokenBudget,tool_budget:actual.execution.toolBudget,request_limit:grant.device_request_limit},phase:typeof value.phase==='string'&&['device_received','request_prepare','request_reserved','provider_wait','step_delivery','finish'].includes(value.phase)?value.phase:'finish',total_tokens:used,reported_cost:null,confirmed_tokens:rows.reduce((n,r)=>n+(r.status==='completed'?(JSON.parse(r.receipt_json||'{}').usage?.total_tokens??0):0),0),requests_reserved:rows.length,tool_calls:events.length,activities:events.map(x=>({kind:x.tool_name,ok:x.status==='completed'})),accounting:'device plan reported usage; separate media costs not included; soft budget',...(proposed?{proposed_extra_at:proposed}:{})};
+    const result={reason,...(claim.diagnostics.context?{context:claim.diagnostics.context}:{}),...(soilReceipt?{soil:{status:soilReceipt.soil_status||'failed',reason:soilReceipt.soil_reason||null}}:{}),phase_at:claim.diagnostics.phase_at??null,heartbeat_at:claim.diagnostics.heartbeat_at??null,last_activity_at:claim.updatedAt,limits:{token_budget:actual.execution.tokenBudget,tool_budget:actual.execution.toolBudget,request_limit:grant.device_request_limit},phase:typeof value.phase==='string'&&['device_received','request_prepare','request_reserved','provider_wait','step_delivery','finish'].includes(value.phase)?value.phase:'finish',total_tokens:used,reported_cost:null,confirmed_tokens:rows.reduce((n,r)=>n+(r.status==='completed'?(JSON.parse(r.receipt_json||'{}').usage?.total_tokens??0):0),0),requests_reserved:rows.length,tool_calls:events.length,activities:events.map(x=>({kind:x.tool_name,ok:x.status==='completed'})),accounting:'device plan reported usage; separate media costs not included; soft budget',...(proposed?{proposed_extra_at:proposed}:{})};
     const settled=await finishDreamActivity(db,claim,completed?'completed':'failed',result,now);
     return {ok:settled.finished,status:completed?'completed':'failed',extraScheduled:settled.extraScheduled};
   }
