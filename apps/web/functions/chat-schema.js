@@ -99,6 +99,7 @@ async function createLatestSchema(db) {
     seq INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL,
     turn_id TEXT NOT NULL, message_id TEXT NOT NULL UNIQUE
   )`);
+  await ensureColumn(db,'dream_tide_arrivals','kind',"TEXT NOT NULL DEFAULT 'message'");
   await run(db, `CREATE TABLE IF NOT EXISTS dream_tide_runs (
     conversation_id TEXT NOT NULL, slot_key TEXT NOT NULL, local_day TEXT NOT NULL,
     kind TEXT NOT NULL CHECK(kind IN ('daily','extra')), arm_revision TEXT NOT NULL,

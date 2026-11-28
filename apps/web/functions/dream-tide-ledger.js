@@ -178,12 +178,13 @@ export async function claimDreamTide(db,cid,{now=Date.now(),currentModelId,busy=
   const initial=config.execution?JSON.stringify({phase:'claimed',phase_at:now,limits:{token_budget:config.execution.tokenBudget,tool_budget:config.execution.toolBudget,request_limit:arm.device_request_limit??null}}):null;
   // Unique slot and partial unique active index enforce atomic claim.
   // Other admission statements check this ledger in the same D1 write.
-  const r=await stmt(db,`INSERT OR IGNORE INTO dream_tide_runs(conversation_id,slot_key,local_day,kind,arm_revision,claim_id,model_id,status,started_at,updated_at,result_json)
+  const admission=stmt(db,`INSERT OR IGNORE INTO dream_tide_runs(conversation_id,slot_key,local_day,kind,arm_revision,claim_id,model_id,status,started_at,updated_at,result_json)
     SELECT ?,?,?,?,?,?,?,'running',?,?,? WHERE EXISTS(${liveWindow})
     AND EXISTS(SELECT 1 FROM dream_tide_arms WHERE conversation_id=? AND revision=? AND enabled=1 AND model_id=? AND extra_id IS ? AND extra_at IS ?)
     AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running')
     AND NOT EXISTS(SELECT 1 FROM chat_single_runs WHERE conversation_id=?)`,
-    cid,candidate.key,candidate.day,candidate.kind,arm.revision,claimId,arm.model_id,now,now,initial,cid,cid,arm.revision,arm.model_id,arm.extra_id,arm.extra_at,cid,cid).run();
+    cid,candidate.key,candidate.day,candidate.kind,arm.revision,claimId,arm.model_id,now,now,initial,cid,cid,arm.revision,arm.model_id,arm.extra_id,arm.extra_at,cid,cid);
+  const [r]=await db.batch([admission,stmt(db,`INSERT OR IGNORE INTO dream_tide_arrivals(conversation_id,turn_id,message_id,kind) SELECT conversation_id,claim_id,'start:'||claim_id,'start' FROM dream_tide_runs WHERE claim_id=? AND status='running' AND model_id NOT LIKE 'chatgpt-plan:%'`,claimId)]);
   if(!changed(r))return null;
   return {conversationId:cid,claimId,revision:arm.revision,modelId:arm.model_id,...candidate};
 }
@@ -211,11 +212,12 @@ export async function settleDreamTide(db,claim,status,now=Date.now()){
   if(!terminal.has(status)||!time(now))throw new TypeError('invalid settlement');
   await schema(db);
   const result=await db.batch([
+    stmt(db,`INSERT OR IGNORE INTO dream_tide_arrivals(conversation_id,turn_id,message_id,kind) SELECT conversation_id,claim_id,'failure:'||claim_id,'failure' FROM dream_tide_runs WHERE claim_id=? AND conversation_id=? AND arm_revision=? AND status='running' AND model_id NOT LIKE 'chatgpt-plan:%' AND ?!='completed'`,claim.claimId,claim.conversationId,claim.revision,status),
     stmt(db,"UPDATE dream_tide_runs SET status=?,updated_at=MAX(updated_at,?) WHERE claim_id=? AND conversation_id=? AND arm_revision=? AND status='running'",status,now,claim.claimId,claim.conversationId,claim.revision),
     stmt(db,`UPDATE dream_tide_arms SET extra_id=NULL,extra_at=NULL WHERE conversation_id=? AND revision=? AND EXISTS(
       SELECT 1 FROM dream_tide_runs WHERE claim_id=? AND kind='extra' AND status=? AND slot_key='extra:'||dream_tide_arms.extra_id)`,claim.conversationId,claim.revision,claim.claimId,status)
   ]);
-  return changed(result[0]);
+  return changed(result[1]);
 }
 // No retry after ambiguous work. A late response cannot reclaim the same slot.
 // Extra appointments already claimed before interruption are likewise consumed.
@@ -223,12 +225,13 @@ export async function recoverDreamTide(db,now=Date.now(),staleMs=30*60*1000,cid=
   if(!time(now)||!Number.isSafeInteger(staleMs)||staleMs<=0||(cid!==null&&!id(cid)))throw new TypeError('invalid recovery boundary');
   await schema(db);
   const r=await db.batch([
+    stmt(db,`INSERT OR IGNORE INTO dream_tide_arrivals(conversation_id,turn_id,message_id,kind) SELECT conversation_id,claim_id,'failure:'||claim_id,'failure' FROM dream_tide_runs WHERE status='running' AND updated_at<? AND (? IS NULL OR conversation_id=?) AND model_id NOT LIKE 'chatgpt-plan:%'`,now-staleMs,cid,cid),
     stmt(db,`UPDATE dream_tide_runs SET status='interrupted',result_json=json_set(COALESCE(result_json,'{}'),'$.reason','heartbeat_expired','$.last_activity_at',updated_at,'$.recovered_at',?),updated_at=? WHERE status='running' AND updated_at<? AND (? IS NULL OR conversation_id=?)`,now,now,now-staleMs,cid,cid),
     stmt(db,`UPDATE dream_tide_arms SET extra_id=NULL,extra_at=NULL WHERE (? IS NULL OR conversation_id=?) AND EXISTS(
       SELECT 1 FROM dream_tide_runs r WHERE r.conversation_id=dream_tide_arms.conversation_id AND r.arm_revision=dream_tide_arms.revision
       AND r.status='interrupted' AND r.slot_key='extra:'||dream_tide_arms.extra_id)`,cid,cid)
   ]);
-  return r[0].meta.changes;
+  return r[1].meta.changes;
 }
 
 export async function readDreamScheduleView(db,cid,settings,now=Date.now()){

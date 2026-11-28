@@ -17,6 +17,12 @@ export async function routeDreamTide(request,env){
   if(method==='GET'&&readable){
     if(path===base+'/arrivals'){
       await ensureChatSchema(db);
+      const noteId=u.searchParams.get('note_id');
+      if(noteId!==null){
+        if(!id(noteId))throw invalid();
+        const note=await db.prepare("SELECT n.body FROM dream_tide_notes n JOIN dream_tide_arrivals a ON a.turn_id=n.claim_id AND a.conversation_id=n.conversation_id AND a.kind='note' JOIN conversations c ON c.id=n.conversation_id WHERE a.message_id=? AND c.user_id='owner' AND c.room_type='main' AND c.source='coast' AND c.conversation_kind='chat' AND c.deleted_at IS NULL").bind(noteId).first();
+        return json({ok:true,body:note?.body??null});
+      }
       const raw=u.searchParams.get('after');
       const head=Number((await db.prepare("SELECT COALESCE(MAX(seq),0) AS n FROM dream_tide_arrivals").first()).n);
       // A fresh subscription starts at the present watermark, not old mail.
@@ -24,7 +30,7 @@ export async function routeDreamTide(request,env){
       if(!/^\d{1,16}$/.test(raw)||!Number.isSafeInteger(Number(raw)))throw invalid();
       const after=Number(raw);
       if(after>head)return json({ok:true,cursor:head,items:[],hasMore:false,reset:true});
-      const result=await db.prepare("SELECT a.seq,a.conversation_id,a.turn_id,a.message_id,c.id AS live FROM (SELECT seq,conversation_id,turn_id,message_id FROM dream_tide_arrivals WHERE seq>? ORDER BY seq LIMIT 51) a LEFT JOIN conversations c ON c.id=a.conversation_id AND c.user_id='owner' AND c.room_type='main' AND c.source='coast' AND c.conversation_kind='chat' AND c.deleted_at IS NULL ORDER BY a.seq").bind(after).all();
+      const result=await db.prepare("SELECT a.seq,a.conversation_id,a.turn_id,a.message_id,a.kind,c.id AS live FROM (SELECT seq,conversation_id,turn_id,message_id,kind FROM dream_tide_arrivals WHERE seq>? ORDER BY seq LIMIT 51) a LEFT JOIN conversations c ON c.id=a.conversation_id AND c.user_id='owner' AND c.room_type='main' AND c.source='coast' AND c.conversation_kind='chat' AND c.deleted_at IS NULL ORDER BY a.seq").bind(after).all();
       const page=result.results.slice(0,50);
       const items=page.filter(x=>x.live!=null).map(({live,...item})=>item);
       return json({ok:true,cursor:page.at(-1)?.seq??after,items,hasMore:result.results.length>50});

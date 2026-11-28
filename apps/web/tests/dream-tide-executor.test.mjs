@@ -858,9 +858,9 @@ test('background arrivals expose only new committed message references and skip 
   let n=0;
   const out=await executeDreamTide(env,cid,{...opts,invoke:async()=>++n===1?response([toolCall('m1','dream_send_message',{body:'private first'})]):n===2?response([toolCall('m2','dream_send_message',{body:'private second'})]):response()});
   assert.equal(out.status,'completed');
-  const page=await get(initial.cursor);assert.equal(page.items.length,2);assert.ok(page.cursor>initial.cursor);
+  const page=await get(initial.cursor);assert.equal(page.items.length,3);assert.equal(page.items[0].kind,'start');assert.ok(page.cursor>initial.cursor);
   const h=await readConversationState(db,cid),turns=h.turns.filter(t=>t.turn_type==='dream_tide');
-  assert.deepEqual(page.items.map(x=>[x.conversation_id,x.turn_id,x.message_id]),turns.map(t=>[cid,t.id,t.assistant.variantsByUserVariant['0'][0].id]));
+  assert.deepEqual(page.items.filter(x=>x.kind==='message').map(x=>[x.conversation_id,x.turn_id,x.message_id]),turns.map(t=>[cid,t.id,t.assistant.variantsByUserVariant['0'][0].id]));
   assert.equal(JSON.stringify(page).includes('private first'),false);
   assert.deepEqual((await get(page.cursor)).items,[]);assert.deepEqual((await get()).items,[]);
   await db.prepare('UPDATE conversations SET deleted_at=? WHERE id=?').bind(Date.now(),cid).run();
