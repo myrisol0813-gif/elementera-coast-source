@@ -35,5 +35,5 @@ export function dreamToolAllowed(config,name){
   return Object.entries(DREAM_TOOL_GROUPS).some(([flag,names])=>e[flag]===true&&names.includes(name));
 }
 export function dreamToolNames(config){
-  return Object.values(DREAM_TOOL_GROUPS).flat().filter(name=>dreamToolAllowed(config,name));
+  return [...new Set(Object.values(DREAM_TOOL_GROUPS).flat())].filter(name=>dreamToolAllowed(config,name));
 }
