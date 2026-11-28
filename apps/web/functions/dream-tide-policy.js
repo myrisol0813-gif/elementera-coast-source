@@ -5,6 +5,8 @@ export const DREAM_TOOL_GROUPS=Object.freeze({
   allowWeb:['independent_web_search','independent_web_read'],
   allowLibrary:['library_books','library_read','library_notes'],
   allowMemory:['memory_search'],
+  allowSelfPortraitProposal:['global_excerpt_propose'],
+  allowUserPortraitProposal:['user_portrait_propose'],
   allowDailyRead:['list_daily_moments','list_daily_diaries'],
   allowWorldbookRead:['worldbook_list'],
   allowCrossWindow:['cross_window_search','cross_window_read_recent','cross_window_keyword_search','cross_window_read_messages'],
