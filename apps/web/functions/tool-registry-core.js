@@ -1,3 +1,4 @@
+import {listWorldbookEntries} from './worldbook.js';
 import {apiModelPartnerIdentity} from './coast-identity.js';
 import { readDreamChatHistory } from './dream-tide-readback.js';
 import { independentWebAllowed, independentSearch, independentRead } from './independent-web.js';
@@ -354,21 +355,26 @@ const REGISTRY = Object.freeze([
     }), handler: (db, input, context) => writeOfficialLighthouseMessage(db, { ...input, identity: input.identity || context.identity }),
   }),
   entry({
+    model_exposed:true,model_group:'core',model_tool:modelTool('list_daily_moments','阅读最近最多8条已发布动态，保留作者和真实记录编号。',{}),
+    turn_gate:c=>c.surface==='official_mcp'||c.autonomous_activity===true,
     tool_key: 'daily.moments.list', display_name: '读取碳硅圈', description: '读取已授权动态。', auth_scopes: ['read:coast'], summary_policy: 'content_redacted',
     official_mcp: officialMcpTool({
       order: 120, name: 'list_daily_moments', title: '读取碳硅圈', description: '读取授权的碳硅圈动态，并保留屋主、前端 API 与官端 MCP 的来源信息。',
       inputSchema: objectSchema({ date: { type: 'string', format: 'date' }, limit: { type: 'integer', minimum: 1, maximum: 300 } }),
       outputSchema: objectSchema({ moments: { type: 'array', items: PRIVATE_RECORD_SCHEMA } }, ['moments']), annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }, invoking: '正在查看碳硅圈…', invoked: '碳硅圈记录已取回',
-    }), handler: (db, input) => listMoments(db, input),
+    }), handler: (db, input, context) => listMoments(db, context.autonomous_activity===true?{status:'published',limit:8,actor:'api'}:input),
   }),
   entry({
+    model_exposed:true,model_group:'core',model_tool:modelTool('list_daily_diaries','阅读最近最多8条日记，保留作者与真实记录编号。',{}),
+    turn_gate:c=>c.surface==='official_mcp'||c.autonomous_activity===true,
     tool_key: 'daily.diaries.list', display_name: '读取日记', description: '读取已授权日记。', auth_scopes: ['read:coast'], summary_policy: 'content_redacted',
     official_mcp: officialMcpTool({
       order: 140, name: 'list_daily_diaries', title: '读取日记', description: '读取授权的日记，并保留作者与来源信息。',
       inputSchema: objectSchema({ date: { type: 'string', format: 'date' }, author: { type: 'string', enum: ['owner', 'model_partner', 'api', 'mcp'] } }),
       outputSchema: objectSchema({ diaries: { type: 'array', items: PRIVATE_RECORD_SCHEMA } }, ['diaries']), annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }, invoking: '正在翻阅日记…', invoked: '日记已取回',
-    }), handler: (db, input) => listDiaries(db, input),
+    }), handler: async (db, input, context) => {const rows=await listDiaries(db,input);return context.autonomous_activity===true?rows.slice(0,8):rows;},
   }),
+  entry({tool_key:'worldbook.list',display_name:'翻世界书',description:'按词查阅当前屋主启用的世界书。',model_exposed:true,model_group:'core',auth_scopes:['read:coast'],summary_policy:'content_redacted',turn_gate:c=>c.autonomous_activity===true&&c.permission==='owner'&&c.surface==='main_chat',model_tool:modelTool('worldbook_list','按关键词查找已启用且屋主可读的世界书，最多6条。',{properties:{query:{type:'string',minLength:1,maxLength:160}},required:['query']}),handler:async(db,input)=>{const q=String(input.query||'').trim().toLocaleLowerCase('zh-CN');if(!q||q.length>160)throw new ToolRegistryError('invalid_arguments','需要有效关键词。');return {items:(await listWorldbookEntries(db,{include_disabled:false})).filter(e=>['owner','both','main_chat'].includes(e.scope)&&[e.title,e.content].some(v=>String(v||'').toLocaleLowerCase('zh-CN').includes(q))).slice(0,6)};}}),
   entry({
     tool_key: 'calendar.list', display_name: '查看公历日程', description: '查阅一个月的日程与随记。',
     model_exposed: true, model_group: 'calendar', auth_scopes: ['read:coast'], summary_policy: 'content_redacted',
@@ -608,7 +614,7 @@ export function resolveToolSelection(context = {}) {
   const selected = available
     .filter((definition) => definition.model_exposed && definition.model_tool && !definition.requires_confirmation)
     .filter((definition) => roomAllowsModelTool(access, definition.tool_key))
-    .slice(0, (independentWebAllowed(context) ? 26 : 24)+(context.dream_readback_enabled===true&&context.surface==='main_chat'&&context.permission==='owner'?1:0));
+    .slice(0, context.autonomous_activity===true?available.length:(independentWebAllowed(context) ? 26 : 24)+(context.dream_readback_enabled===true&&context.surface==='main_chat'&&context.permission==='owner'?1:0));
   return {
     backendTools: available.map(toolReceipt),
     modelVisibleToolRecords: selected.map(toolReceipt),
