@@ -72,7 +72,7 @@ export function createDreamTideViews({router,chat,toast}){
     const zone=c.timeZone||Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
     const status=s.enabled?(s.running?'活动中':'已授权'):'未授权';
     const deviceModel=model.startsWith('chatgpt-plan:');
-    const notice=deviceModel?(data.planExecutionAvailable?'套餐唤醒由已授权 Android 设备执行，网页可查看、保存设置或撤销；不能在网页授权手机账号。':'手机端套餐调度尚未开放，可保存草稿。'):configState.available?'服务端已配置调度；授权后才会请求模型。':'当前服务端未开通实际调度；可保存设置，不会自动请求模型。';
+    const notice=deviceModel?(data.planExecutionAvailable?'套餐唤醒由已授权 Android 设备执行，网页可查看或撤销；修改已授权套餐设置请在 Android 完成。':'手机端套餐调度尚未开放，可保存草稿。'):configState.available?'服务端已配置调度；授权后才会请求模型。':'当前服务端未开通实际调度；可保存设置，不会自动请求模型。';
     return page('自主唤醒',section('当前状态','<p class="feature-note">'+h(status+' · '+notice)+'</p>'+
       (s.extraAt?'<p class="feature-note">下一次额外预约：'+h(stamp(s.extraAt))+'</p>':'')+
       (s.enabled?button('关闭唤醒授权','disarm'):''))
@@ -90,9 +90,9 @@ export function createDreamTideViews({router,chat,toast}){
       '</div>'+row('唤醒邀请词','<textarea id="dreamInvitation" maxlength="16000" rows="7">'+h(e.invitation||'')+'</textarea>')+
       '<p class="feature-note">预算为自填整数，范围 1–2147483646；次数允许 0 表示禁止该项。输出仍受累计剩余预算、供应商与上下文约束。单次历史读取正文最多 60000 字符，请按需分页。邀请词最多 16000 字符。模型可以什么也不做。实际收费以供应商为准。</p></div>')
       +section('注入与工具','<div class="form-stack coast-toggle-stack">'+modules.map(([key,label])=>checkbox('dream-'+key,label,e[key]===true)).join('')+'</div>')
-      +section('保存与授权','<p class="feature-note">保存为草稿会保持或恢复暂停状态，不会发起请求。授权绑定本窗口及指定模型。</p>'+
-      button('保存设置（不启用）','save')+checkbox('dreamConsent','我确认允许按上述设置进行模型调用并产生相应费用',false)+
-      (configState.available&&!deviceModel?button('保存并授权唤醒','arm'):'<p class="feature-note">'+(deviceModel?'套餐授权请在 Android 在线模式完成。':'实际调度尚未开通。')+'</p>')));
+      +section('保存与授权','<p class="feature-note">未授权时保存草稿；已授权时保存不会撤销授权。修改模型、预算或权限须重新授权，套餐定时修改也须在 Android 重新授权。</p>'+
+      button(s.enabled?'保存设置（保留授权）':'保存草稿（不启用）','save')+checkbox('dreamConsent','我确认允许按上述设置进行模型调用并产生相应费用',false)+
+      (configState.available&&!deviceModel?button(s.enabled?'保存并重新授权':'保存并授权唤醒','arm'):'<p class="feature-note">'+(deviceModel?'套餐授权请在 Android 在线模式完成。':'实际调度尚未开通。')+'</p>')));
   });
   router.register('dream-tide-notes',async({conversationId:cid}={})=>{if(!cid)return noWindow();
     if(notesWindow!==cid){notesWindow=cid;notesOffset=0;}
@@ -163,7 +163,7 @@ export function createDreamTideViews({router,chat,toast}){
           execution:{invitation:value('dreamInvitation'),tokenBudget:number('dreamTokens'),outputLimit:number('dreamOutput'),toolBudget:number('dreamTools'),readTurns:number('dreamReadTurns'),extraPerDay:number('dreamExtraLimit'),voiceLimit:number('dreamVoiceLimit'),imageLimit:number('dreamImageLimit'),
             ...Object.fromEntries(modules.map(([key])=>[key,checked('dream-'+key)]))}};
       }
-      await post('',data);toast(name==='arm'?'已授权自主唤醒':name==='disarm'?'已撤回授权':'设置已保存 · 未启用');return router.refresh();
+      await post('',data);toast(name==='arm'?'已授权自主唤醒':name==='disarm'?'已撤回授权':(configState.s.enabled?'设置已保存 · 保留授权':'草稿已保存 · 未启用'));return router.refresh();
     }catch(e){toast(e.message||'操作未完成',4500);}finally{busy=false;}
   }
   function ownsRoute(route){return ['dream-tide','dream-tide-notes','dream-tide-activity'].includes(route?.name);}

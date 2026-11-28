@@ -1,6 +1,6 @@
 import {ChatStoreError} from './chat-store.js';
 import {json,readJson,sameOrigin,methodNotAllowed} from './http.js';
-import {readDreamSettings,configureDreamTide,disarmDreamTide,recoverDreamTide} from './dream-tide-ledger.js';
+import {readDreamSettings,configureDreamTide,disarmDreamTide,recoverDreamTide,normalizeDreamConfig} from './dream-tide-ledger.js';
 import {readDreamNotes,readDreamActivity,replyDreamNote} from './dream-tide-records.js';
 import {deviceDreamPlanSlug,deviceKeyDigest,deviceDreamAction} from './dream-tide-device.js';
 
@@ -53,9 +53,21 @@ export async function routeDreamTide(request,env){
   }
   const plan=!!deviceDreamPlanSlug(value.modelId);
   if(!['save','arm'].includes(value.action)||typeof value.modelId!=='string'||(!plan&&!/^[-\w.]+\/[\w.:-]+$/.test(value.modelId)))throw invalid();
-  const enable=value.action==='arm';
+  const activeSave=value.action==='save'&&settings.enabled;
+  if(activeSave){
+    let next,old;
+    try{next=normalizeDreamConfig(value.config);old=normalizeDreamConfig(settings.config);}catch{throw invalid();}
+    // Saving cannot widen execution permissions or change the bound model.
+    // Reauthorization is explicit, not a side effect of editing.
+    if(value.modelId!==settings.modelId||JSON.stringify(next.execution)!==JSON.stringify(old.execution)||next.allowExtra!==old.allowExtra)
+      throw new ChatStoreError('dream_reauthorization_required','已有唤醒授权；修改模型、预算或权限请使用保存并重新授权，原预约未改变。',409);
+    const scheduleSame=next.dailyTime===old.dailyTime&&next.timeZone===old.timeZone&&JSON.stringify(next.quietHours)===JSON.stringify(old.quietHours);
+    if(scheduleSame)return json({ok:true,settings});
+    if(plan)throw new ChatStoreError('dream_reauthorization_required','套餐定时修改需要在已授权 Android 设备保存并重新授权；原预约未改变。',409);
+  }
+  const enable=value.action==='arm'||activeSave;
   const deviceAvailable=env.COAST_DEVICE_DREAM_TIDE_ENABLED==='true'&&request.headers.get('X-Coast-Client')==='native-android';
-  if(enable&&(value.confirmExecution!==true||(plan?!deviceAvailable:env.COAST_DREAM_TIDE_ENABLED!=='true'||env.COAST_DREAM_TIDE_SCHEDULER!=='true')))
+  if(value.action==='arm'&&(value.confirmExecution!==true||(plan?!deviceAvailable:env.COAST_DREAM_TIDE_ENABLED!=='true'||env.COAST_DREAM_TIDE_SCHEDULER!=='true')))
     throw new ChatStoreError('dream_tide_not_available','尚未开通实际调度，或没有明确执行授权；设置可以先保存。',409);
   let deviceGrant=null;
   if(enable&&plan){

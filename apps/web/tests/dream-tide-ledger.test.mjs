@@ -162,3 +162,18 @@ test('compatible reauthorization preserves pending extra identity; new clock onl
   const cancelled=await configureDreamTide(db,cid,{...config,dailyTime:'10:00',execution,quietHours:{start:'00:00',end:'00:00'}},model,{expectedRevision:budget.revision,enable:true,now:extraAt+3});
   assert.equal(cancelled.extraAt,null);assert.equal(cancelled.extraCancellationReason,'quiet_hours');
 });
+
+test('ordinary save preserves an existing authorization and pending extra; widening requires reauthorization',async()=>{
+  const {db,cid,rev}=await fixture();
+  const {configureDreamTide,readDreamSettings}=await import('../functions/dream-tide-ledger.js');
+  const {routeDreamTide}=await import('../functions/dream-tide-api.js');
+  const execution={tokenBudget:8000,outputLimit:500,toolBudget:4,readTurns:5,extraPerDay:2,invitation:'fixture'};
+  const now=Date.now(),future=now+3600000;
+  const armed=await configureDreamTide(db,cid,{...config,execution},model,{expectedRevision:rev,enable:true,now});
+  assert.ok(await setDreamTideExtra(db,cid,armed.revision,'pending-save',future,now));
+  const send=(configuration,revision=armed.revision)=>routeDreamTide(new Request('https://coast.example/api/chat/dream-tide',{method:'POST',headers:{'Content-Type':'application/json','Origin':'https://coast.example'},body:JSON.stringify({conversation_id:cid,revision,action:'save',modelId:model,config:configuration})}),{COAST_CHAT_DB:db});
+  const unchanged=await (await send({...config,execution})).json();assert.equal(unchanged.settings.revision,armed.revision);assert.equal(unchanged.settings.extraAt,future);
+  await assert.rejects(()=>send({...config,execution:{...execution,tokenBudget:16000}}),e=>e.type==='dream_reauthorization_required');
+  const saved=await (await send({...config,dailyTime:'10:00',execution})).json();assert.equal(saved.settings.enabled,true);assert.equal(saved.settings.extraAt,future);assert.notEqual(saved.settings.revision,armed.revision);
+  assert.equal((await readDreamSettings(db,cid)).enabled,true);
+});
