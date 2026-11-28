@@ -612,8 +612,7 @@ export function resolveToolSelection(context = {}) {
   const selected = available
     .filter((definition) => definition.model_exposed && definition.model_tool && !definition.requires_confirmation)
     .filter((definition) => roomAllowsModelTool(access, definition.tool_key))
-    .filter((definition) => context.autonomous_activity===true||!['daily.moments.list','daily.diaries.list'].includes(definition.tool_key))
-    .slice(0, context.autonomous_activity===true?available.length:(independentWebAllowed(context) ? 26 : 24)+(context.dream_readback_enabled===true&&context.surface==='main_chat'&&context.permission==='owner'?1:0));
+    .filter((definition) => context.autonomous_activity===true||!['daily.moments.list','daily.diaries.list'].includes(definition.tool_key));
   return {
     backendTools: available.map(toolReceipt),
     modelVisibleToolRecords: selected.map(toolReceipt),
