@@ -13,6 +13,9 @@ test('dream pages stay read-only until an explicit action and escape stored text
     createDreamTideViews({router:{register:(id,fn)=>views.set(id,fn)},chat:{getCurrentConversationId:()=>'window',getProfile:()=>({current_chat_model:'fixture/model'})},toast:()=>{}});
     const settings=await views.get('dream-tide')({conversationId:'window'});
     assert.ok(settings.body.includes('保存草稿（不启用）'));
+    for(const label of ['上下文与阅读','通用工具','修改与创作','媒体与原件','当前版本未接入通用远程 MCP 客户端'])assert.ok(settings.body.includes(label));
+    const inputs=[...settings.body.matchAll(/id="(dream-[A-Za-z]+)"/g)].map(m=>m[1]);
+    assert.equal(inputs.length,44);assert.equal(new Set(inputs).size,inputs.length);
     assert.ok(!settings.body.includes('保存并授权唤醒'));
     const notes=await views.get('dream-tide-notes')({conversationId:'window'});
     assert.ok(notes.body.includes('&lt;img'));assert.ok(!notes.body.includes('<img src=x'));
