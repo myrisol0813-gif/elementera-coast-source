@@ -617,3 +617,29 @@ test('wake readers are independently granted, scoped and not silently dropped by
   assert.deepEqual(activity.tools.map(t=>t.tool_name),names);
   assert.ok(activity.tools.every(t=>t.status==='completed'));
 });
+
+test('wake comment and like require independent consent and preserve owner likes',async()=>{
+  const {env,db,cid,opts}=await fixture({allowDailyInteract:true,tokenBudget:24000,toolBudget:5});
+  const {createMoment,getMoment,setMomentLike}=await import('../functions/daily-store.js');
+  const moment=await createMoment(db,{text:'owner original',date:'2026-11-27'});
+  await setMomentLike(db,moment.id,true,moment.author);
+  let requests=0;
+  const out=await executeDreamTide(env,cid,{...opts,invoke:async(_,payload)=>{
+    requests++;
+    if(requests===1){
+      const names=payload.tools.map(t=>t.function.name);
+      assert.ok(names.includes('moment_comment')&&names.includes('moment_like'));
+      assert.ok(!names.includes('create_moment'));
+      return response([toolCall('c','moment_comment',{moment_id:moment.id,text:'wake comment'}),toolCall('l','moment_like',{moment_id:moment.id,liked:true})]);
+    }
+    if(requests===2)return response([toolCall('unlike','moment_like',{moment_id:moment.id,liked:false})]);
+    return response();
+  }});
+  assert.equal(out.status,'completed');
+  const current=await getMoment(db,moment.id,moment.author);
+  assert.equal(current.text,'owner original');
+  const comments=(await db.prepare('SELECT * FROM daily_moment_comments WHERE moment_id=?').bind(moment.id).all()).results;
+  assert.equal(comments.length,1);assert.equal(comments[0].author,'api');assert.match(comments[0].id,/^moment_comment_dream_/);
+  const likes=(await db.prepare('SELECT actor FROM daily_moment_likes WHERE moment_id=?').bind(moment.id).all()).results;
+  assert.deepEqual(likes.map(x=>x.actor),[moment.author]);
+});
