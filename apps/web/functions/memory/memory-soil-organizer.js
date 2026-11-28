@@ -141,6 +141,7 @@ export function activeBranch(turn = {}) {
   return {
     turn_id: String(turn.id || ''),
     user: userVariants[userIndex] || null,
+    ...(turn.turn_type==='dream_tide'&&!userVariants.length&&turn.wake_activity_id?{wake_activity_id:turn.wake_activity_id}:{}),
     assistant: group.at(-1)||assistant,
     ...(group.length?{assistant_messages:group}:{}),
   };
@@ -149,7 +150,7 @@ export function activeBranch(turn = {}) {
 export function completedTurns(state) {
   return (Array.isArray(state?.turns) ? state.turns : [])
     .map(activeBranch)
-    .filter((branch) => branch.user?.content
+    .filter((branch) => (branch.user?.content || branch.wake_activity_id && branch.assistant?.generation_source==='dream_tide')
       && branch.assistant?.content
       && branch.assistant.content !== '正在连接当前模型……');
 }
@@ -215,10 +216,11 @@ export function soilTurnDigest(branch, maxChars) {
   if (!branch) return null;
   return {
     turn_id: branch.turn_id,
-    user: {
-      message_id: String(branch.user?.id || ''),
-      content: clipSoilContent(branch.user?.content, maxChars),
-    },
+    ...(branch.wake_activity_id?{generation_source:'dream_tide',wake_activity_id:branch.wake_activity_id}:{}),
+    user: branch.user ? {
+      message_id: String(branch.user.id || branch.user.message_id || ''),
+      content: clipSoilContent(branch.user.content, maxChars),
+    } : null,
     assistant: {
       message_id: String(branch.assistant?.id || ''),
       content: clipSoilContent(branch.assistant?.content, branch.assistant_messages?.length?Math.floor(maxChars/2):maxChars),
@@ -279,6 +281,7 @@ export function boundedSoilContext(context) {
     previous_turn_excerpt: context.previous_turn_excerpt ? soilTurnDigest({
       turn_id: context.previous_turn_excerpt.turn_id,
       user: context.previous_turn_excerpt.user,
+      wake_activity_id: context.previous_turn_excerpt.wake_activity_id,
       assistant: {...context.previous_turn_excerpt.assistant,id:context.previous_turn_excerpt.assistant?.message_id},
       assistant_messages:context.previous_turn_excerpt.assistant_messages,
     }, 400) : null,
