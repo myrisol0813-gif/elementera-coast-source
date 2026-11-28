@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {dreamTideCandidate as candidate} from '../functions/dream-tide-schedule.js';
+import {dreamTideCandidate as candidate,dreamScheduleView} from '../functions/dream-tide-schedule.js';
 const t=Date.parse;
 const config={enabled:true,timeZone:'Asia/Shanghai',dailyTime:'09:00'};
 const armed={armed:true,armedAt:t('2026-11-26T00:00:00Z')};
@@ -36,4 +36,16 @@ test('DST repeated hour retains same slot; invalid clocks fail closed at caller'
   assert.equal(candidate(cfg,old,t('2026-11-01T05:30:00Z')).key,'daily:2026-11-01');
   assert.equal(candidate(cfg,{...old,lastDailyDay:'2026-11-01'},t('2026-11-01T06:30:00Z')),null);
   assert.throws(()=>candidate({...cfg,dailyTime:'25:00'},old,t('2026-11-01T05:30:00Z')),TypeError);
+});
+
+test('schedule display distinguishes due, quiet, consumed and expired appointments without claiming',()=>{
+  const cfg={...config,allowExtra:true,execution:{extraPerDay:1}};
+  const now=t('2026-11-27T03:00:00Z'),extra={id:'fixture',at:now-60000};
+  assert.deepEqual(dreamScheduleView(cfg,{...armed,extra,extraCount:0},now),{dailyStatus:'due',extraStatus:'due',extraAt:extra.at,eligibleKind:'daily'});
+  const used={...armed,extra,extraCount:0,lastDailyDay:'2026-11-27'};
+  assert.equal(dreamScheduleView(cfg,used,now).eligibleKind,'extra');
+  assert.equal(dreamScheduleView({...cfg,quietHours:{start:'00:00',end:'00:00'}},used,now).extraStatus,'quiet');
+  assert.equal(dreamScheduleView(cfg,{...used,busy:true},now).eligibleKind,null);
+  assert.equal(dreamScheduleView(cfg,{...used,extraCount:1},now).extraAt,null);
+  assert.equal(dreamScheduleView(cfg,used,now+86400000).extraAt,null);
 });
