@@ -96,11 +96,20 @@ function parseArguments(value) {
 function dailyHandler(kind) {
   return async (db, input, context) => {
     if(context.autonomous_activity===true){
-      if(!context.autonomous_claim||!['moment','diary'].includes(kind))throw new ToolRegistryError('tool_forbidden','自主活动只可新建已授权的日常记录。',403);
+      if(!context.autonomous_claim||!['moment','diary','comment','like'].includes(kind))throw new ToolRegistryError('tool_forbidden','自主活动只可新建已授权的日常记录。',403);
       const args=parseArguments(input?.function?.arguments??input);
       const trusted={author:'api',source:'chat_tool',conversation_id:context.conversation_id,source_turn_id:null,
         tool_call_id:context.tool_call_id,identity:apiModelPartnerIdentity({model_label:context.model_label}),
         autonomous_claim:context.autonomous_claim,autonomous_event:context.autonomous_event};
+      if(kind==='comment'||kind==='like'){
+        if(typeof args.moment_id!=='string'||!args.moment_id.trim())throw new ToolRegistryError('invalid_arguments','请选择实际动态编号。');
+        if(kind==='comment'){
+          const moment=await addMomentComment(db,args.moment_id,{text:args.text,author:'api',model_id:context.model_label},trusted);
+          return {kind:'moment_comment',target_moment_id:args.moment_id,record_id:moment.wake_comment_id,moment};
+        }
+        if(typeof args.liked!=='boolean')throw new ToolRegistryError('invalid_arguments','点赞状态必须是布尔值。');
+        return {kind:'moment_like',target_moment_id:args.moment_id,record_id:args.moment_id,moment:await setMomentLike(db,args.moment_id,args.liked,'api',trusted)};
+      }
       const value={...args,date:args.date||context.local_date};
       return kind==='moment'?dailyWriteReceipt('moment',await createMoment(db,value,trusted)):
         dailyWriteReceipt('diary',await createDiary(db,{...value,conflict_mode:'append'},trusted));
