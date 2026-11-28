@@ -2,6 +2,7 @@
 // chat turn or the official MCP role. These are explicit, opt-in tool groups.
 // Tools requiring a live user turn, media target or destructive action stay out.
 export const DREAM_TOOL_GROUPS=Object.freeze({
+  allowHistoryFileRead:['dream_read_history_file'],
   allowWeb:['independent_web_search','independent_web_read'],
   allowLibrary:['library_books','library_read','library_notes'],
   allowMemory:['memory_search'],
@@ -28,6 +29,7 @@ export const DREAM_CONTEXT_FLAGS=Object.freeze(['includeRecentChat','includeHist
 export const DREAM_TOOL_FLAGS=Object.freeze(Object.keys(DREAM_TOOL_GROUPS));
 export function dreamToolAllowed(config,name){
   const e=config?.execution||{};
+  if(name==='dream_read_history_file')return e.allowHistoryFileRead===true&&e.readHistory===true&&e.includeHistoryAttachments===true;
   if(name==='dream_read_history')return e.readHistory===true;
   if(name==='dream_write_note')return e.writeNote===true;
   if(name==='dream_schedule_extra')return config.allowExtra===true&&e.extraPerDay>0;
