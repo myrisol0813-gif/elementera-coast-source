@@ -448,7 +448,7 @@ test('wake message explicitly delivers one saved image original, without replay 
       if(n===1)return response([toolCall('i','image_generate',{prompt:'fixture'})]);
       if(n===2){
         imageId=JSON.parse(payload.messages.findLast(m=>m.role==='tool').content).record_id;
-        return response([toolCall('foreign','dream_send_message',{body:'not sent',image_ids:['att_dream_foreign_0_0']}),toolCall('send','dream_send_message',{body:'actual picture',image_ids:[imageId]})]);
+        return response([toolCall('foreign','dream_send_message',{body:'not sent',image_ids:['att_dream_foreign_0_0']}),toolCall('send','dream_send_message',{body:'',image_ids:[imageId]})]);
       }
       if(n===3)return response([toolCall('repeat','dream_send_message',{body:'not sent twice',image_ids:[imageId]})]);
       return response();
@@ -457,7 +457,10 @@ test('wake message explicitly delivers one saved image original, without replay 
   const state=await readConversationState(db,cid),turns=state.turns.filter(t=>t.turn_type==='dream_tide');
   assert.equal(turns.length,1);
   const msg=turns[0].assistant.variantsByUserVariant['0'][0];
-  assert.equal(msg.content,'actual picture');assert.equal(msg.attachments.length,1);assert.equal(msg.attachments[0].id,imageId);
+  assert.equal(msg.content,'');assert.equal(msg.attachments.length,1);assert.equal(msg.attachments[0].id,imageId);
+  const {visibleCompletedTurns,soilTurnDigest}=await import('../functions/memory/memory-soil-organizer.js');
+  const digest=soilTurnDigest(visibleCompletedTurns(state).at(-1),6000);
+  assert.equal(digest.assistant.message_id,msg.id);assert.equal(digest.assistant.attachments[0].id,imageId);assert.equal(digest.assistant.attachments[0].delivery,'metadata_only');
   const original=await getChatAttachmentRecord(db,cid,imageId);
   assert.equal(original.turn_id,turns[0].id);assert.deepEqual(new Uint8Array(original.data),bytes);
 });

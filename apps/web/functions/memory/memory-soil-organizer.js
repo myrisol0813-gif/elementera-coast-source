@@ -151,7 +151,7 @@ export function completedTurns(state) {
   return (Array.isArray(state?.turns) ? state.turns : [])
     .map(activeBranch)
     .filter((branch) => (branch.user?.content || branch.wake_activity_id && branch.assistant?.generation_source==='dream_tide')
-      && branch.assistant?.content
+      && (branch.assistant?.content || branch.wake_activity_id && branch.assistant?.attachments?.length)
       && branch.assistant.content !== '正在连接当前模型……');
 }
 
@@ -224,6 +224,7 @@ export function soilTurnDigest(branch, maxChars) {
     assistant: {
       message_id: String(branch.assistant?.id || ''),
       content: clipSoilContent(branch.assistant?.content, branch.assistant_messages?.length?Math.floor(maxChars/2):maxChars),
+      ...(branch.wake_activity_id&&branch.assistant?.attachments?.length?{attachments:branch.assistant.attachments.map(({id,type,name,mime,size})=>({id,type,name,mime,size,delivery:'metadata_only'}))}:{}),
     },
     ...(branch.assistant_messages?.length?{
       assistant_messages:branch.assistant_messages.map((message,index)=>{

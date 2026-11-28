@@ -574,7 +574,7 @@ export async function readConversationState(db, id) {
 // The wake lease and reserved tool event are checked in the same CAS write.
 // No inference is started here. A lost response is not a reason to replay.
 export async function appendDreamMessage(db,claim,step,index,body,now=Date.now(),imageIds=[]){
-  if(typeof body!=='string'||!body.trim()||body.length>12000||
+  if(typeof body!=='string'||body.length>12000||(!body.trim()&&!(Array.isArray(imageIds)&&imageIds.length))||
       !Number.isSafeInteger(step)||step<0||!Number.isSafeInteger(index)||index<0||
       !Array.isArray(imageIds)||imageIds.length>12||new Set(imageIds).size!==imageIds.length||imageIds.some(v=>typeof v!=='string'||!/^att_dream_[A-Za-z0-9_.:-]{1,150}$/.test(v))||
       !/^[A-Za-z0-9_.:-]{1,100}$/.test(claim?.claimId||''))return {ok:false,reason:'invalid_message'};
