@@ -180,3 +180,29 @@ test('activity GET recovers only stale claims and reports the durable reason',as
   assert.equal(res.status,200);const data=await res.json();assert.equal(data.items[0].status,'interrupted');
   assert.equal(data.items[0].result.reason,'heartbeat_expired');assert.equal(data.items[0].steps.length,0);
 });
+
+test('device soil uses a single additional reserved plan request and real message identity',async()=>{
+  const {db,cid,env,opts}=await fixture();
+  const {writeSoil,readSoil}=await import('../functions/memory-store.js');
+  await writeSoil(db,cid,{auto_refresh_enabled:true,manual_locked:false});
+  const s=await configureDreamTide(db,cid,{...config,execution:{...config.execution,allowMessage:true,tokenBudget:22000}},modelId,{expectedRevision:opts.revision,enable:true,now:due-86400000,deviceGrant:{digest:await deviceKeyDigest(key),requestLimit:4}});
+  const base={revision:s.revision,modelId,deviceKey:key};
+  const send=v=>deviceDreamAction(env,cid,{...base,...v},due,()=>due);
+  const started=await send({action:'claim'});assert.equal(started.ok,true);
+  const action=v=>send({claim_id:started.claim.claimId,...v});
+  assert.equal((await action({action:'reserve',step:0})).ok,true);
+  const sent=await action({action:'step',step:0,finish:'tool_calls',usage,calls:[call('m','dream_send_message',{body:'a real wake message'})]});
+  const mid=JSON.parse(sent.results[0].content).record_id;assert.ok(mid);
+  assert.equal((await action({action:'reserve',step:1})).ok,true);
+  assert.equal((await action({action:'step',step:1,finish:'stop',usage,calls:[]})).ok,true);
+  const prepared=await action({action:'soil_prepare'});assert.equal(prepared.ok,true);assert.equal(prepared.step,2);assert.ok(prepared.prompt.includes('a real wake message'));
+  assert.equal((await action({action:'soil_prepare'})).ok,false);
+  assert.equal((await action({action:'step',step:2,finish:'stop',usage,calls:[]})).ok,false);
+  const body={action:'soil_commit',step:2,finish:'stop',usage,result_text:JSON.stringify({current_text:'prepared soil',afterthoughts:[],memory_candidates:[],seed_candidates:[],user_portrait:{should_update:false},self_portrait:{should_update:false}})};
+  const committed=await action(body);assert.equal(committed.ok,true);assert.equal(committed.soil.status,'completed');
+  assert.equal((await action(body)).ok,false);
+  const soil=await readSoil(db,cid);assert.equal(soil.source_assistant_id,mid);assert.equal(soil.current_text,'prepared soil');
+  assert.equal((await action({action:'finish',completed:true})).status,'completed');
+  const run=await db.prepare('SELECT result_json FROM dream_tide_runs WHERE claim_id=?').bind(started.claim.claimId).first();
+  const receipt=JSON.parse(run.result_json);assert.equal(receipt.requests_reserved,3);assert.equal(receipt.total_tokens,963);assert.equal(receipt.soil.status,'completed');
+});
