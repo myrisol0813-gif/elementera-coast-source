@@ -119,7 +119,8 @@ export async function buildDreamContext(db,claim,settings,now,env={COAST_CHAT_DB
 // Shared tool definitions and permissions for cloud and device-executed wakes.
 export async function buildDreamToolContext(env,claim,actual,now){
     const db=env.COAST_CHAT_DB,cid=claim.conversationId,currentModelId=claim.modelId,e=actual.execution;
-    const toolContext={permission:'owner',surface:'main_chat',env,conversation_id:cid,source_turn_id:null,
+    const windowSettings=(await readConversationState(db,cid)).context_settings||{};
+    const toolContext={cross_window_mode:e.allowCrossWindow&&windowSettings.cross_window_auto===true?'model_decides':'off',dream_readback_enabled:e.allowDreamReadback&&windowSettings.dream_readback_enabled===true,permission:'owner',surface:'main_chat',env,conversation_id:cid,source_turn_id:null,
       model_label:currentModelId,local_date:localClock(now,actual.timeZone).day,autonomous_activity:true,autonomous_claim:claim,autonomous_tool_names:dreamToolNames(actual).filter(name=>name!=='voice_create'||autonomousVoiceConfigured(env)),
       independent_web_enabled:e.allowWeb===true};
     const common=resolveToolSelection(toolContext).modelVisibleTools.map(t=>t.function.name==='create_diary'?{...t,function:{...t.function,description:'可选：创建自己的日记，追加而不替换既有日记。',parameters:{...t.function.parameters,properties:Object.fromEntries(Object.entries(t.function.parameters.properties).filter(([k])=>!['replace_id','conflict_mode'].includes(k)))}}}:t.function.name==='create_moment'?{...t,function:{...t.function,description:'可选：在海岸内部新增自己的动态，不外发。'}}:t.function.name==='library_write'?{
