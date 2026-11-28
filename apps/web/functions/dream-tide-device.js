@@ -1,3 +1,4 @@
+import {readDreamHistoryFile} from './dream-tide-records.js';
 import {reserveWakeDogtalkSnapshot,confirmWakeDogtalkDelivery} from './dogtalk-store.js';
 import {organizeWakePlanSoil} from './memory/memory-soil-organizer.js';
 import {estimateWireInputTokens} from './context-budget.js';
@@ -125,6 +126,8 @@ async function runDeviceTool(env,claim,actual,call,step,index,now,clock){
     if(name==='dream_read_history'&&exact(a,['mode','start','count'])){
       const previous=await previousDream(db,claim);
       result=await readDreamHistory(db,cid,{...a,since:previous?.started_at??null,until:claim.startedAt,maxTurns:e.readTurns,includeAttachments:e.includeHistoryAttachments===true});
+    }else if(name==='dream_read_history_file'&&exact(a,['start','message_id','attachment_id'])){
+      result=await readDreamHistoryFile(db,claim,a);
     }else if(name==='dream_send_message'&&exact(a,['body'])){
       result=await appendDreamMessage(db,claim,step,index,a.body,now);
     }else if(name==='dream_write_note'&&exact(a,['body'])){
