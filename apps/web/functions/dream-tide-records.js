@@ -1,3 +1,4 @@
+import {sanitizeFurnitureRuns} from './tool-furniture-summary.js';
 import {ensureChatSchema,readConversationState} from './chat-store.js';
 import {dreamToolAllowed} from './dream-tide-policy.js';
 import {localClock} from './dream-tide-schedule.js';
@@ -48,7 +49,8 @@ export async function reserveDreamTool(db,claim,step,index,name,now=Date.now()){
 }
 export async function recordDreamTool(db,claim,step,index,receipt,now=Date.now()){
   await ensureChatSchema(db);
-  const safe={ok:receipt?.ok===true,...(Number.isSafeInteger(receipt?.count)&&receipt.count>=0?{count:receipt.count}:{}),...(Number.isSafeInteger(receipt?.proposed_extra_at)&&receipt.proposed_extra_at>0?{proposed_extra_at:receipt.proposed_extra_at}:{}),...(typeof receipt?.record_id==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(receipt.record_id)?{record_id:receipt.record_id}:{})};
+  const furniture=sanitizeFurnitureRuns([receipt?.furniture]).find(v=>v.id==='dream:'+claim.claimId+':'+step+':'+index);
+  const safe={...(furniture?{furniture}:{}),ok:receipt?.ok===true,...(Number.isSafeInteger(receipt?.count)&&receipt.count>=0?{count:receipt.count}:{}),...(Number.isSafeInteger(receipt?.proposed_extra_at)&&receipt.proposed_extra_at>0?{proposed_extra_at:receipt.proposed_extra_at}:{}),...(typeof receipt?.record_id==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(receipt.record_id)?{record_id:receipt.record_id}:{})};
   const r=await stmt(db,`UPDATE dream_tide_tool_events SET status=?,receipt_json=?,finished_at=? WHERE claim_id=? AND step_index=? AND call_index=? AND status='claimed'
     AND EXISTS(SELECT 1 FROM dream_tide_runs r WHERE r.claim_id=? AND r.conversation_id=? AND r.arm_revision=? AND r.status='running')`,
     safe.ok?'completed':'failed',JSON.stringify(safe),now,claim.claimId,step,index,...args(claim)).run();
