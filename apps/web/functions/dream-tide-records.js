@@ -105,10 +105,11 @@ export async function readDreamHistory(db,cid,{mode='window',start=0,count=1,sin
   const history=await readConversationState(db,cid);
   const turns=history.turns.flatMap((turn,index)=>{
     const key=String(turn.user.active),u=turn.user.variants[turn.user.active];
-    if(!u||u.hidden)return [];
+    const autonomous=turn.turn_type==='dream_tide'&&!turn.user.variants.length;
+    if(!autonomous&&(!u||u.hidden))return [];
     const list=turn.assistant.variantsByUserVariant[key]||[],a=list[turn.assistant.activeByUserVariant[key]];
     const selected=a?.reply_sequence?list.filter(v=>v.reply_sequence?.id===a.reply_sequence.id).sort((x,y)=>x.reply_sequence.index-y.reply_sequence.index):a?[a]:[];
-    const messages=[{role:'user',id:u.id,content:u.content,created_at:u.created_at},...selected.filter(v=>!v.hidden).map(v=>({role:'assistant',id:v.id,content:v.content,created_at:v.created_at}))];
+    const messages=[...(u?[{role:'user',id:u.id,content:u.content,created_at:u.created_at}]:[]),...selected.filter(v=>!v.hidden).map(v=>({role:'assistant',id:v.id,content:v.content,created_at:v.created_at,...(autonomous?{generation_source:'dream_tide',wake_activity_id:turn.wake_activity_id}:{})}))];
     const bounded=messages.filter(m=>{const time=Date.parse(m.created_at);return mode==='window'||(Number.isFinite(time)&&time>since&&time<=until);});
     return bounded.length?[{index,turn_id:turn.id,messages:bounded}]:[];
   });
