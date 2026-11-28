@@ -635,15 +635,16 @@ export async function executeRegisteredTool(db, toolKey, input, context = {}) {
   // Autonomous executor owns its own content-redacted durable receipt; never
   // duplicate private arguments/outputs into ordinary tool-run logs.
   try { if(context.autonomous_activity!==true)runId = await startToolRun(db, definition, input, context); } catch (error) { safeLogError('tool-run-log:start', error, { operation: definition.tool_key }); }
+  const receiptId=runId||(context.autonomous_activity===true&&context.autonomous_claim&&context.autonomous_event?'dream:'+context.autonomous_claim.claimId+':'+context.autonomous_event.step+':'+context.autonomous_event.index:null);
   try {
     const output = await definition.handler(db, input, context);
     if (typeof context.on_tool_used === 'function') context.on_tool_used(definition.display_name);
     if (runId) { try { await finishToolRun(db, runId, { status: 'success', output }); } catch (error) { safeLogError('tool-run-log:finish', error, { operation: definition.tool_key }); } }
-    if (runId && typeof context.on_tool_run === 'function') context.on_tool_run(buildFurnitureSummary({ id: runId, toolKey: definition.tool_key, displayName: definition.display_name, status: 'success', output }));
+    if (receiptId && typeof context.on_tool_run === 'function') context.on_tool_run(buildFurnitureSummary({ id: receiptId, toolKey: definition.tool_key, displayName: definition.display_name, status: 'success', output }));
     return output;
   } catch (error) {
     if (runId) { try { await finishToolRun(db, runId, { status: 'error', error }); } catch (logError) { safeLogError('tool-run-log:finish', logError, { operation: definition.tool_key }); } }
-    if (runId && typeof context.on_tool_run === 'function') context.on_tool_run(buildFurnitureSummary({ id: runId, toolKey: definition.tool_key, displayName: definition.display_name, status: 'error', error }));
+    if (receiptId && typeof context.on_tool_run === 'function') context.on_tool_run(buildFurnitureSummary({ id: receiptId, toolKey: definition.tool_key, displayName: definition.display_name, status: 'error', error }));
     throw error;
   }
 }
