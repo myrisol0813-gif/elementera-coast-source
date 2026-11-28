@@ -194,12 +194,18 @@ export async function saveTreasure(db,input={}){
   const {sourceKey,kind,conversationId,turnId,messageId,sourceId,role,excerpt,indices,notes}=await resolveTreasureSource(db,input);
   const now = Date.now();
   const id = 'treasure_' + crypto.randomUUID();
-  await db.prepare(
+  // The original may be attached to a formal autonomous message between the
+  // read above and this write. Require the exact source binding at insertion.
+  const autonomousImage=kind==='image'&&sourceId.startsWith('att_dream_');
+  const autonomousVoice=kind==='audio'&&sourceId.startsWith('voice_dream_');
+  const guard=autonomousImage?" WHERE EXISTS(SELECT 1 FROM chat_attachments WHERE id=? AND conversation_id=? AND turn_id IS ?)":autonomousVoice?" WHERE EXISTS(SELECT 1 FROM coast_voice_clips WHERE id=? AND conversation_id=? AND turn_id IS ? AND message_id IS ?)":" WHERE 1";
+  const resultWrite=await db.prepare(
     'INSERT INTO coast_vault_treasures (id,source_key,kind,conversation_id,turn_id,message_id,source_id,role,excerpt,selections_json,notes,created_at,updated_at) ' +
-    'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_key) DO UPDATE SET ' +
+    'SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?'+guard+' ON CONFLICT(source_key) DO UPDATE SET ' +
     'turn_id = excluded.turn_id, message_id = excluded.message_id, role = excluded.role, excerpt = excluded.excerpt, selections_json = excluded.selections_json, notes = excluded.notes, updated_at = excluded.updated_at'
   ).bind(id, sourceKey, kind, conversationId, turnId, messageId, sourceId, role,
-    excerpt, JSON.stringify(indices), notes, now, now).run();
+    excerpt, JSON.stringify(indices), notes, now, now,...(autonomousImage?[sourceId,conversationId,turnId]:autonomousVoice?[sourceId,conversationId,turnId,messageId]:[])).run();
+  if(!resultWrite.meta?.changes)throw new TreasureError('source_changed','原件刚刚关联到正式消息，请刷新后重新收藏。',409);
   const result = await db.prepare('SELECT * FROM coast_vault_treasures WHERE source_key = ?').bind(sourceKey).first();
   return shape(result);
 }

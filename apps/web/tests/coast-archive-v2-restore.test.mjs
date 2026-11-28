@@ -245,7 +245,14 @@ test('autonomous formal image and voice preserve exact originals and source thro
  await db.prepare('INSERT INTO coast_voice_chunks(clip_id,chunk_index,body_b64) VALUES(?,0,?)').bind(voiceId,Buffer.from(audio).toString('base64')).run();
  assert.ok(await recordDreamTool(db,claim,0,1,{ok:true,record_id:voiceId},at));
  assert.ok(await reserveDreamTool(db,claim,0,2,'dream_send_message',at));
+ const favoriteImage=await saveTreasure(db,{kind:'image',conversation_id:c.id,source_id:imageId,notes:'原始图片备注'});
+ const favoriteVoice=await saveTreasure(db,{kind:'audio',conversation_id:c.id,source_id:voiceId,notes:'原始语音备注'});
+ assert.equal(favoriteImage.message_id,null);assert.equal(favoriteVoice.message_id,null);
  const sent=await appendDreamMessage(db,claim,0,2,'',at,[imageId],[],[voiceId]);assert.ok(sent.ok);
+ const favorites=(await db.prepare('SELECT * FROM coast_vault_treasures ORDER BY kind').all()).results;
+ assert.equal(favorites.length,2);assert.ok(favorites.every(f=>f.turn_id===sent.turn_id&&f.message_id===sent.record_id&&f.role==='assistant'));
+ assert.equal(favorites.find(f=>f.id===favoriteImage.id).notes,'原始图片备注');
+ assert.equal(favorites.find(f=>f.id===favoriteVoice.id).notes,'原始语音备注');
  assert.ok(await recordDreamTool(db,claim,0,2,{ok:true,record_id:sent.record_id},at));
  assert.ok((await finishDreamActivity(db,claim,'completed',{total_tokens:120},at)).finished);
  const chat=await readArchiveChat(db,c.id),root=await encodeRecordObject({kind:'chat',data:chat});

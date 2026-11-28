@@ -666,7 +666,15 @@ export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()
   }
   const voiceLinks=voiceIds.map(id=>db.prepare("UPDATE coast_voice_clips SET turn_id=?,message_id=? WHERE id=? AND conversation_id=? AND turn_id IS NULL AND message_id IS NULL AND EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)").bind(tid,mid,id,cid,cid,nextState));
   const arrival=db.prepare("INSERT OR IGNORE INTO dream_tide_arrivals(conversation_id,turn_id,message_id) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)").bind(cid,tid,mid,cid,nextState);
-  const result=(await db.batch([statement,...linked,...copied,...voiceLinks,arrival]))[0];
+  const favorites=[];
+  if(imageIds.length||voiceIds.length){
+    const {ensureTreasureSchema}=await import('./coast-vault-treasures.js');
+    await ensureTreasureSchema(db);
+    for(const [kind,ids] of [['image',imageIds],['audio',voiceIds]]){
+      if(ids.length)favorites.push(db.prepare("UPDATE coast_vault_treasures SET turn_id=?,message_id=?,role='assistant' WHERE conversation_id=? AND kind=? AND source_id IN (SELECT value FROM json_each(?)) AND turn_id IS NULL AND message_id IS NULL AND EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)").bind(tid,mid,cid,kind,JSON.stringify(ids),cid,nextState));
+    }
+  }
+  const result=(await db.batch([statement,...linked,...copied,...voiceLinks,...favorites,arrival]))[0];
   if(result.meta?.changes!==1)return {ok:false,reason:'message_write_unconfirmed'};
   await run(db,'UPDATE conversations SET updated_at=MAX(updated_at,?) WHERE id=? AND user_id=? AND deleted_at IS NULL',[now,cid,USER_ID]);
   return {ok:true,record_id:mid,turn_id:tid};
