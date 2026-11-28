@@ -568,3 +568,25 @@ test('autonomous cross-window tools require both the wake grant and current wind
   await writeConversationState(db,cid,{...state,context_settings:{...state.context_settings,cross_window_auto:false}});
   await assert.rejects(()=>executeCrossWindowModelTool(db,'search',{},scope),/cross_window_permission_revoked/);
 });
+
+test('wake dogtalk consumes only an explicitly granted unchanged draft after a provider response',async()=>{
+  for(const mode of ['off','private','success','failed','changed']){
+    const {env,db,cid,opts}=await fixture({includeDogtalk:mode!=='off',tokenBudget:22000});
+    const {saveMysticDogtalk,getMysticDogtalk}=await import('../functions/dogtalk-store.js');
+    const scope={room_scope:'conversation',conversation_id:cid};
+    await saveMysticDogtalk(db,{...scope,body:'dogtalk-original',read_mode:mode==='private'?'keep_private':'read_now'});
+    const out=await executeDreamTide(env,cid,{...opts,invoke:async(_,payload)=>{
+      assert.equal(JSON.stringify(payload.messages).includes('dogtalk-original'),!['off','private'].includes(mode));
+      if(mode==='failed')throw Error('provider failed');
+      if(mode==='changed')await saveMysticDogtalk(db,{...scope,body:'dogtalk-new-edit',read_mode:'read_now'});
+      return response();
+    }});
+    const draft=await getMysticDogtalk(db,scope);
+    assert.equal(draft.read_mode,['private','success'].includes(mode)?'keep_private':'read_now');
+    if(mode==='changed')assert.equal(draft.body,'dogtalk-new-edit');
+    const rows=(await db.prepare("SELECT * FROM coast_mystic_dogtalk_snapshots WHERE source_type='dream_tide' AND conversation_id=?").bind(cid).all()).results;
+    assert.equal(rows.length,['off','private'].includes(mode)?0:1);
+    if(rows.length){assert.equal(rows[0].source_id,out.claimId);assert.equal(rows[0].body,'dogtalk-original');}
+    assert.equal((await readConversationState(db,cid)).turns.length,1);
+  }
+});
