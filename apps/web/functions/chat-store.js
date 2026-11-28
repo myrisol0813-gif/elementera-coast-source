@@ -586,9 +586,16 @@ export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()
   // The existing history envelope is bounded. Never silently evict an old
   // turn just because an autonomous tool attempted to append a new message.
   if(state.turns.length>=MAX_TURNS)return {ok:false,reason:'history_capacity'};
+  const events=(await db.prepare("SELECT step_index,call_index,tool_name,status,receipt_json FROM dream_tide_tool_events WHERE claim_id=? AND (step_index<? OR (step_index=? AND call_index<?)) ORDER BY step_index,call_index").bind(claim.claimId,step,step,index).all()).results||[];
+  const boundary=events.findLastIndex(e=>e.tool_name==='dream_send_message'&&e.status==='completed');
+  const furniture=sanitizeFurnitureRuns(events.slice(boundary+1).flatMap(e=>{
+    if(!['completed','failed'].includes(e.status)||!e.receipt_json)return [];
+    const item=JSON.parse(e.receipt_json).furniture;
+    return item?.id==='dream:'+claim.claimId+':'+e.step_index+':'+e.call_index?[item]:[];
+  }));
   const stamp=iso(now);
   state.turns.push(normalizeTurn({id:tid,turn_type:'dream_tide',wake_activity_id:claim.claimId,model_id:claim.modelId,user:{active:0,variants:[]},
-    assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:mid,content:body,created_at:stamp,model_id:claim.modelId,generation_source:'dream_tide',finish_reason:'stop'}]}}}));
+    assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:mid,content:body,created_at:stamp,model_id:claim.modelId,generation_source:'dream_tide',finish_reason:'stop',furniture_runs:furniture}]}}}));
   state.updated_at=stamp;
   const result=await run(db,`UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=?
     AND EXISTS(SELECT 1 FROM dream_tide_runs r JOIN dream_tide_arms a ON a.conversation_id=r.conversation_id
