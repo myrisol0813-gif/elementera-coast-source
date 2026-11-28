@@ -590,3 +590,30 @@ test('wake dogtalk consumes only an explicitly granted unchanged draft after a p
     assert.equal((await readConversationState(db,cid)).turns.length,1);
   }
 });
+
+test('wake readers are independently granted, scoped and not silently dropped by registry cap',async()=>{
+  const {env,db,cid,opts}=await fixture({allowDailyRead:true,allowWorldbookRead:true,tokenBudget:22000});
+  const {createWorldbookEntry}=await import('../functions/worldbook.js');
+  const {buildDreamToolContext}=await import('../functions/dream-tide-executor.js');
+  const names=['list_daily_moments','list_daily_diaries','worldbook_list'];
+  const closed=await buildDreamToolContext(env,{conversationId:cid,modelId:model,claimId:'test'}, {timeZone:'UTC',execution},due);
+  for(const name of names)assert.ok(!closed.allowed.some(t=>t.function.name===name));
+  await createWorldbookEntry(db,{title:'wake reader test',content:'owner-readable',keywords:['reader'],scope:'owner'});
+  await createWorldbookEntry(db,{title:'wake reader test private visitor',content:'visitor-only-secret',keywords:['reader'],scope:'visitor',visitor_safe:true});
+  let requests=0;
+  const out=await executeDreamTide(env,cid,{...opts,invoke:async(_,payload)=>{
+    requests++;
+    if(requests===1){
+      for(const name of names)assert.ok(payload.tools.some(t=>t.function.name===name),name);
+      return response([toolCall('moments','list_daily_moments',{}),toolCall('diaries','list_daily_diaries',{}),toolCall('world','worldbook_list',{query:'wake reader test'})]);
+    }
+    const wire=JSON.stringify(payload.messages);
+    assert.ok(wire.includes('owner-readable'));
+    assert.ok(!wire.includes('visitor-only-secret'));
+    return response();
+  }});
+  assert.equal(out.status,'completed');assert.equal(requests,2);
+  const activity=(await readDreamActivity(db,cid))[0];
+  assert.deepEqual(activity.tools.map(t=>t.tool_name),names);
+  assert.ok(activity.tools.every(t=>t.status==='completed'));
+});
