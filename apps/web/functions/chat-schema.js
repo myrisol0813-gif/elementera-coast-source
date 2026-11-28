@@ -93,6 +93,12 @@ async function createLatestSchema(db) {
   await ensureColumn(db,'dream_tide_arms','device_digest','TEXT DEFAULT NULL');
   await ensureColumn(db,'dream_tide_arms','device_request_limit','INTEGER DEFAULT NULL');
   await ensureColumn(db,'dream_tide_arms','device_grant_revision','TEXT DEFAULT NULL');
+  // Device delivery journal: references only, no private body or provider data.
+  // Never exported or populated by an archive restore.
+  await run(db, `CREATE TABLE IF NOT EXISTS dream_tide_arrivals (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL,
+    turn_id TEXT NOT NULL, message_id TEXT NOT NULL UNIQUE
+  )`);
   await run(db, `CREATE TABLE IF NOT EXISTS dream_tide_runs (
     conversation_id TEXT NOT NULL, slot_key TEXT NOT NULL, local_day TEXT NOT NULL,
     kind TEXT NOT NULL CHECK(kind IN ('daily','extra')), arm_revision TEXT NOT NULL,

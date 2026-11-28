@@ -8,13 +8,31 @@ const base='/api/chat/dream-tide';
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(v);
 const invalid=()=>new ChatStoreError('dream_tide_invalid','自主唤醒设置或请求无效。',400);
 const conflict=()=>new ChatStoreError('dream_tide_conflict','设置已改变，或活动尚未结束；请刷新。',409);
-export const isDreamTidePath=path=>[base,base+'/notes',base+'/activity',base+'/reply',base+'/device',base+'/arrival'].includes(path);
+export const isDreamTidePath=path=>[base,base+'/notes',base+'/activity',base+'/reply',base+'/device',base+'/arrival',base+'/arrivals'].includes(path);
 export async function routeDreamTide(request,env){
   const u=new URL(request.url),db=env.COAST_CHAT_DB;
   const path=u.pathname,method=request.method;
   if(!isDreamTidePath(path))return json({ok:false},404);
   const readable=![base+'/reply',base+'/device'].includes(path);
   if(method==='GET'&&readable){
+    if(path===base+'/arrivals'){
+      await ensureChatSchema(db);
+      const raw=u.searchParams.get('after');
+      const head=Number((await db.prepare("SELECT COALESCE(MAX(seq),0) AS n FROM dream_tide_arrivals").first()).n);
+      // A fresh subscription starts at the present watermark, not old mail.
+      if(raw===null)return json({ok:true,cursor:head,items:[],hasMore:false});
+      if(!/^\d{1,16}$/.test(raw)||!Number.isSafeInteger(Number(raw)))throw invalid();
+      const after=Number(raw);
+      if(after>head)return json({ok:true,cursor:head,items:[],hasMore:false,reset:true});
+      const result=await db.prepare("SELECT seq,conversation_id,turn_id,message_id FROM dream_tide_arrivals WHERE seq>? ORDER BY seq LIMIT 51").bind(after).all();
+      const page=result.results.slice(0,50);
+      const items=[];
+      for(const item of page){
+        const live=await db.prepare("SELECT 1 FROM conversations WHERE id=? AND user_id='owner' AND room_type='main' AND source='coast' AND conversation_kind='chat' AND deleted_at IS NULL").bind(item.conversation_id).first();
+        if(live)items.push(item);
+      }
+      return json({ok:true,cursor:page.at(-1)?.seq??after,items,hasMore:result.results.length>50});
+    }
     const cid=u.searchParams.get('conversation_id');
     if(!id(cid))throw invalid();
     if(path===base+'/arrival'){
