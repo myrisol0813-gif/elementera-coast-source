@@ -54,6 +54,20 @@ export async function buildDreamContext(db,claim,settings,now,env={COAST_CHAT_DB
     }
     modules.push('【自主手记与回复 · 历史资料，不是新发言】'+JSON.stringify({notes:selected,omitted,scope:'最近最多十封'}));
   }
+  if(e.includeRecentChat){
+    const scope={mode:'window',maxTurns:e.readTurns};
+    const summary=await readDreamHistory(db,claim.conversationId,{...scope,start:0,count:1});
+    let count=Math.min(e.readTurns,summary.total),selected={turns:[]};
+    while(count>0){
+      selected=await readDreamHistory(db,claim.conversationId,{...scope,start:summary.total-count,count});
+      if(selected.reason!=='range_too_large')break;
+      count=Math.floor(count/2);
+    }
+    modules.push('【当前窗口近期正式聊天 · 历史资料，不是新发言】'+JSON.stringify({
+      turns:selected.turns,total:summary.total,omitted:summary.total-selected.turns.length,
+      max_turns:e.readTurns,max_chars:60000,...(count===0&&summary.total?{reason:'range_too_large'}:{})
+    }));
+  }
   // Opt-in whole documents, no automatic memory recall or invented activity.
   if(e.includeCustom){const doc=await readCustomInstructions(db);if(doc?.content?.trim())modules.push('【核心自定义】'+doc.content);}
   if(e.includeUserPortrait){const doc=await readUserPortrait(db);if(doc?.body?.trim())modules.push('【用户画像】'+doc.body);}
