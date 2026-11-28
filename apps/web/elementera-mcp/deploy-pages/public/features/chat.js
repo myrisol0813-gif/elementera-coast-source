@@ -476,10 +476,39 @@ export function createChat({ storage, toast, dogtalk }) {
     return true;
   }
 
+  let wakePoll=null,wakeChecking=false;
+  const latestWake=state=>[...(state?.turns||[])].reverse().find(t=>t.turn_type==='dream_tide')?.id||null;
+  const canRefreshWake=cid=>runtime.currentId===cid&&runtime.composerReady&&!runtime.generation&&!runtime.finalizing&&!runtime.pendingComposerSend&&!runtime.attachmentUploading&&!runtime.saveChains.has(cid)&&!runtime.searchPreview.has(cid)&&!runtime.deletedIds.has(cid)&&!document.hidden&&ui.root?.getClientRects().length>0;
+  async function checkWakeArrival(){
+    const cid=runtime.currentId,room=runtime.conversations.find(x=>x.id===cid);
+    if(wakeChecking||!cid||room?.room_type!=='main'||room?.source!=='coast'||!canRefreshWake(cid))return;
+    if([...ui.messages.querySelectorAll('audio')].some(a=>!a.paused)||!window.getSelection()?.isCollapsed)return;
+    const prior=runtime.histories.get(cid),revision=runtime.loadRevision;
+    const safe=()=>canRefreshWake(cid)&&runtime.histories.get(cid)===prior&&runtime.loadRevision===revision;
+    wakeChecking=true;
+    try{
+      const marker=await requestJson('/api/chat/dream-tide/arrival?conversation_id='+encodeURIComponent(cid));
+      if(!safe()||!marker.turn_id||marker.turn_id===latestWake(prior))return;
+      const data=await requestJson(API.history+'?conversation_id='+encodeURIComponent(cid));
+      if(!safe()||!data.history||latestWake(data.history)===latestWake(prior))return;
+      const clips=await requestJson(API.voiceClips+'?conversation_id='+encodeURIComponent(cid)).catch(()=>null);
+      if(!safe())return;
+      if(!clips&&data.history.turns?.some(t=>t.turn_type==='dream_tide'&&Object.values(t.assistant?.variantsByUserVariant||{}).flat().some(v=>v.voice_ids?.length&&!runtime.voiceClips?.get(cid)?.some(c=>c.message_id===v.id))))return;
+      if([...ui.messages.querySelectorAll('audio')].some(a=>!a.paused)||!window.getSelection()?.isCollapsed)return;
+      if(clips)runtime.voiceClips.set(cid,clips.clips||[]);
+      const scroller=ui.scroller,top=scroller?.scrollTop||0,nearBottom=!scroller||scroller.scrollHeight-scroller.clientHeight-top<90;
+      setHistory(cid,data.history);renderMessages(cid);
+      if(!nearBottom)requestAnimationFrame(()=>{if(runtime.currentId===cid&&scroller)scroller.scrollTop=top;});
+      runtime.desk?.onConversationChanged(runtime.histories.get(cid),cid);
+      runtime.memory?.onConversationChanged(cid)?.catch(()=>{});
+    }catch{/* transient read failure: leave current chat and draft untouched */}
+    finally{wakeChecking=false;}
+  }
   async function mount() {
     bindUi();
     setComposerReady(false, '正在连接…');
     await bootstrap();
+    if(wakePoll===null){wakePoll=setInterval(checkWakeArrival,15000);document.addEventListener('visibilitychange',checkWakeArrival);}
     chatAttachments.refresh();
     composerState();
   }
@@ -492,6 +521,7 @@ export function createChat({ storage, toast, dogtalk }) {
   }
 
   function destroy() {
+    if(wakePoll!==null){clearInterval(wakePoll);wakePoll=null;document.removeEventListener('visibilitychange',checkWakeArrival);}
     closeMenu();
     windowSettings.close();
   }

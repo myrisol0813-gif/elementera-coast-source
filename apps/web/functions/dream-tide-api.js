@@ -8,7 +8,7 @@ const base='/api/chat/dream-tide';
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(v);
 const invalid=()=>new ChatStoreError('dream_tide_invalid','自主唤醒设置或请求无效。',400);
 const conflict=()=>new ChatStoreError('dream_tide_conflict','设置已改变，或活动尚未结束；请刷新。',409);
-export const isDreamTidePath=path=>[base,base+'/notes',base+'/activity',base+'/reply',base+'/device'].includes(path);
+export const isDreamTidePath=path=>[base,base+'/notes',base+'/activity',base+'/reply',base+'/device',base+'/arrival'].includes(path);
 export async function routeDreamTide(request,env){
   const u=new URL(request.url),db=env.COAST_CHAT_DB;
   const path=u.pathname,method=request.method;
@@ -17,6 +17,10 @@ export async function routeDreamTide(request,env){
   if(method==='GET'&&readable){
     const cid=u.searchParams.get('conversation_id');
     if(!id(cid))throw invalid();
+    if(path===base+'/arrival'){
+      const row=await db.prepare("SELECT json_extract(t.value,'$.id') AS turn_id FROM conversation_states s JOIN conversations c ON c.id=s.conversation_id, json_each(s.state_json,'$.turns') t WHERE s.conversation_id=? AND c.user_id='owner' AND c.room_type='main' AND c.source='coast' AND c.conversation_kind='chat' AND c.deleted_at IS NULL AND json_extract(t.value,'$.turn_type')='dream_tide' ORDER BY CAST(t.key AS INTEGER) DESC LIMIT 1").bind(cid).first();
+      return json({ok:true,turn_id:row?.turn_id??null});
+    }
     await recoverDreamTide(db,Date.now(),30*60*1000,cid);
     const settings=await readDreamSettings(db,cid);
     if(!settings)throw new ChatStoreError('dream_window_unavailable','此窗口不支持自主唤醒。',404);

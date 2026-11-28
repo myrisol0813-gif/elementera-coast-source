@@ -158,6 +158,7 @@ export function normalizeVariant(value = {}, prefix = 'variant') {
   const sourceModelLabel = String(value.source_model_label || '').trim().slice(0, 180);
   const furnitureRuns = normalizeFurnitureRuns(value.furniture_runs);
   const attachments = normalizeAttachments(value.attachments, prefix.startsWith('assistant') ? value.id : null);
+  const voiceIds=generationSource==='dream_tide'&&prefix.startsWith('assistant')&&Array.isArray(value.voice_ids)?[...new Set(value.voice_ids.filter(id=>typeof id==='string'&&/^voice_dream_[A-Za-z0-9_.:-]{1,148}$/.test(id)))].slice(0,12):[];
   const deskSlip = normalizeDeskSlip(value.desk_slip);
   const seq=value.reply_sequence;
   const sequence=prefix.startsWith('assistant')&&seq&&typeof seq.id==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(seq.id)&&Number.isInteger(seq.index)&&seq.index>=0&&seq.index<20?{id:seq.id,index:seq.index}:null;
@@ -181,6 +182,7 @@ export function normalizeVariant(value = {}, prefix = 'variant') {
     ...(sourceModelLabel ? { source_model_label: sourceModelLabel } : {}),
     ...(furnitureRuns.length ? { furniture_runs: furnitureRuns } : {}),
     ...(attachments.length ? { attachments } : {}),
+    ...(voiceIds.length ? { voice_ids:voiceIds } : {}),
     ...(deskSlip ? { desk_slip: deskSlip, ...(value.archive_retained_desk_slip === true ? { archive_retained_desk_slip: true } : {}) } : {}),
     ...(errorDetail ? { errorDetail } : {}),
   };
