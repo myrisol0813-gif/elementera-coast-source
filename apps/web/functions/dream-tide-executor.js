@@ -1,3 +1,4 @@
+import {prepareWakeDogtalk,reserveWakeDogtalkSnapshot,confirmWakeDogtalkDelivery} from './dogtalk-store.js';
 import {trimContextToComfortRange} from './context-comfort-range.js';
 import {resolveContextBudget} from './context-budget.js';
 import {formatThinkingSoil} from './thinking-soil.js';
@@ -112,8 +113,9 @@ export async function buildDreamContext(db,claim,settings,now,env={COAST_CHAT_DB
   // The wake's explicitly saved token/output budget is the authoritative control.
   const policy=resolveContextBudget({contextBudget:Math.max(1800,e.tokenBudget),maxOutputTokens:e.outputLimit},cachedCatalogModel(claim.modelId),offeredTools);
   const limit=Math.min(policy.ceiling,Math.max(1,e.tokenBudget-Math.min(e.outputLimit,Math.max(1,Math.floor(e.tokenBudget/4)))-estimateWireInputTokens({tools:offeredTools})));
-  const comfort=trimContextToComfortRange({basePrompt:modules.join('\n\n'),customInstructionsText,userPortraitText,globalExcerptText,soilText,memoryItems,worldbookItems,autonomousHistory:historyBlocks,autonomousHistoryTotal:historyTotal,maxTokens:limit});
-  return {messages:comfort.modelMessages,previous:prev,contextReceipt:{stage:'prepared_not_confirmed_delivery',estimated_tokens:comfort.estimatedTokens,comfort_ceiling:comfort.comfortCeiling,trimmed_count:comfort.trimmedCount,omitted_turns:comfort.omittedAutonomousTurns,over_budget:comfort.exceedsComfortCeiling,kept:comfort.kept}};
+  const dogtalk=e.includeDogtalk?await prepareWakeDogtalk(db,claim):null;
+  const comfort=trimContextToComfortRange({dogtalkText:dogtalk?.text||'',basePrompt:modules.join('\n\n'),customInstructionsText,userPortraitText,globalExcerptText,soilText,memoryItems,worldbookItems,autonomousHistory:historyBlocks,autonomousHistoryTotal:historyTotal,maxTokens:limit});
+  return {messages:comfort.modelMessages,previous:prev,dogtalkReference:comfort.kept.dogtalk?dogtalk?.reference:null,contextReceipt:{stage:'prepared_not_confirmed_delivery',estimated_tokens:comfort.estimatedTokens,comfort_ceiling:comfort.comfortCeiling,trimmed_count:comfort.trimmedCount,omitted_turns:comfort.omittedAutonomousTurns,over_budget:comfort.exceedsComfortCeiling,kept:comfort.kept}};
 }
 
 // Shared tool definitions and permissions for cloud and device-executed wakes.
@@ -191,7 +193,7 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
       nextStep=index+1;
       // A durable reservation is recorded before the potentially billable request.
       let raw;
-      try{await authorize();raw=await invoke(env,payload,'Elementera Coast Dream Tide',controller.signal);}
+      try{await authorize();if(index===0&&context.dogtalkReference){await reserveWakeDogtalkSnapshot(db,claim,context.dogtalkReference,clock());await authorize();}raw=await invoke(env,payload,'Elementera Coast Dream Tide',controller.signal);}
       catch(error){
         await recordDreamStep(db,claim,index,'failed',{error_type:safeError(error),usage:null,cost:null,...(images.length?{image_readback_unconfirmed:images.map(x=>x.id)}:{})},clock());
         known=false;costKnown=false;throw error;
@@ -206,6 +208,7 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
         finish_reason:typeof choice?.finish_reason==='string'?choice.finish_reason.slice(0,80):null,requested_tools:requested.map(x=>x.function.name),...(images.length?{[choice?'image_readback_accepted':'image_readback_unconfirmed']:images.map(x=>x.id)}:{})};
       if(!await recordDreamStep(db,claim,index,'completed',receipt,clock()))throw new DOMException('Aborted','AbortError');
       await authorize();
+      if(index===0&&choice){contextReceipt.stage='provider_response_received';if(context.dogtalkReference)contextReceipt.dogtalk=await confirmWakeDogtalkDelivery(db,claim,context.dogtalkReference,clock());}
       if(!choice||!known||used>=e.tokenBudget){reason='budget_or_usage_unknown';break;}
       if(!requested.length){
         if(choice.finish_reason==='stop'){status='completed';reason='ended';}
