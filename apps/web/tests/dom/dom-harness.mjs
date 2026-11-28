@@ -663,10 +663,25 @@ function acceptDanger(dialog) {
 }
 
 
+let mountedApp;
+
 export async function bootstrapDomHarness() {
   dailyDiaries.push(mockDiary({ id: 'daily-diary-delete-dom', date: new Date().toISOString().slice(0, 10), text: '待删除日记。' }));
-  await import(`${pathToFileURL(resolve(pages, 'public/app.js')).href}?test=${Date.now()}`);
+  mountedApp = await import(`${pathToFileURL(resolve(pages, 'public/app.js')).href}?test=${Date.now()}`);
+  await mountedApp.appReady;
   await waitFor(() => document.querySelectorAll('#chatConversationList .conversation-row').length === 1, 'chat bootstrap');
+}
+
+export async function teardownDomHarness() {
+  try {
+    await mountedApp?.unmountApp();
+  } finally {
+    try {
+      await window.close();
+    } finally {
+      calendarDb.database.close();
+    }
+  }
 }
 
 export function setFormalFinishReason(value) { formalFinishReason = value; }
