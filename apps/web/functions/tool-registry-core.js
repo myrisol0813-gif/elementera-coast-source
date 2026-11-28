@@ -452,8 +452,8 @@ const REGISTRY = Object.freeze([
       }, ['id', 'model_label']),
       invoking: '正在修改日程…', invoked: '日程已经改好',
     }),
-    handler: (db, input) => updateCalendarEntry(db, input.id,
-      Object.fromEntries(Object.entries(input).filter(([name]) => ['day', 'title', 'body', 'kind', 'recurrence'].includes(name)))),
+    handler: (db, input, context) => updateCalendarEntry(db, input.id,
+      Object.fromEntries(Object.entries(input).filter(([name]) => ['day', 'title', 'body', 'kind', 'recurrence'].includes(name))),context.autonomous_activity===true?context:null),
   }),
   entry({
     tool_key: 'calendar.delete', display_name: '删除公历记录', description: '删除指定日程或随记。',
@@ -466,7 +466,7 @@ const REGISTRY = Object.freeze([
       inputSchema: objectSchema({ id: { type: 'string', minLength: 1 }, ...MCP_MODEL_IDENTITY_PROPERTIES }, ['id', 'model_label']),
       invoking: '正在删除日程…', invoked: '日程已经移走',
     }),
-    handler: (db, input) => deleteCalendarEntry(db, input.id),
+    handler: (db, input, context) => deleteCalendarEntry(db, input.id,context.autonomous_activity===true?context:null),
   }),
 
   entry({
@@ -562,8 +562,8 @@ const REGISTRY = Object.freeze([
       invoking: '正在书边留下笔迹…', invoked: '书边笔记已处理',
     }),
     handler: async (db,input,context) => {
-      const scope={author:'assistant',surface:context.surface,conversation_id:context.conversation_id||null,source_turn_id:context.source_turn_id||null,autonomous_claim:context.autonomous_activity===true?context.autonomous_claim:null};
-      if(context.autonomous_activity===true&&(!scope.autonomous_claim||input.action!=='create'))throw new ToolRegistryError('tool_forbidden','自主活动仅能创建已授权的书房笔记。',403);
+      const scope={author:'assistant',surface:context.surface,conversation_id:context.conversation_id||null,source_turn_id:context.source_turn_id||null,autonomous_claim:context.autonomous_activity===true?context.autonomous_claim:null,autonomous_event:context.autonomous_event};
+      if(context.autonomous_activity===true&&!scope.autonomous_claim)throw new ToolRegistryError('tool_forbidden','自主活动缺少真实来源。',403);
       if(input.action==='create') return { note: await writeLibraryNote(db,input,scope) };
       if(input.action==='edit') return { note: await editLibraryNote(db,input.id,{body:input.body},scope) };
       if(input.action==='delete') return deleteLibraryNote(db,input.id,scope);
