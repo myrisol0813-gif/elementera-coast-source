@@ -1,3 +1,7 @@
+import {formatThinkingSoil} from './thinking-soil.js';
+import {buildMemoryContext,formatRecallMemoryContext} from './memory-recall.js';
+import {readSoil} from './memory-store.js';
+import {matchWorldbook} from './worldbook.js';
 import {organizeWakeSoil} from './memory/memory-soil-organizer.js';
 import {claimDreamTide,dreamTideClaimAuthorized,heartbeatDreamTide,settleDreamTide,recoverDreamTide} from './dream-tide-ledger.js';
 import {recoverSingleChatRuns} from './chat-single-run.js';
@@ -55,6 +59,7 @@ export async function buildDreamContext(db,claim,settings,now,env={COAST_CHAT_DB
     }
     modules.push('【自主手记与回复 · 历史资料，不是新发言】'+JSON.stringify({notes:selected,omitted,scope:'最近最多十封'}));
   }
+  let recent=[];
   if(e.includeRecentChat){
     const scope={mode:'window',maxTurns:e.readTurns};
     const summary=await readDreamHistory(db,claim.conversationId,{...scope,start:0,count:1});
@@ -64,12 +69,29 @@ export async function buildDreamContext(db,claim,settings,now,env={COAST_CHAT_DB
       if(selected.reason!=='range_too_large')break;
       count=Math.floor(count/2);
     }
+    recent=selected.turns.flatMap(t=>t.messages||[]);
     modules.push('【当前窗口近期正式聊天 · 历史资料，不是新发言】'+JSON.stringify({
       turns:selected.turns,total:summary.total,omitted:summary.total-selected.turns.length,
       max_turns:e.readTurns,max_chars:60000,...(count===0&&summary.total?{reason:'range_too_large'}:{})
     }));
   }
-  // Opt-in whole documents, no automatic memory recall or invented activity.
+  // Invitation is the search intent, not a fabricated user message.
+  // Only explicitly delivered recent messages may participate in matching.
+  const query=e.invitation;
+  if(e.includeSoil){
+    const soil=formatThinkingSoil(await readSoil(db,claim.conversationId),{maxCharacters:1200,maxAfterthoughts:7});
+    if(soil)modules.push(soil);
+  }
+  if(e.includeRecall){
+    const recalled=await buildMemoryContext(env,'owner',claim.conversationId,query,{record_recall:false});
+    const memory=formatRecallMemoryContext(recalled);
+    if(memory)modules.push(memory);
+  }
+  if(e.includeWorldbook){
+    const entries=await matchWorldbook(db,{input:'',messages:recent,surfaceText:[query],surface:'main_chat',allowedScopes:['owner','both','main_chat'],limit:6});
+    if(entries.length)modules.push('【世界书】\n'+entries.map(x=>x.title+'：'+x.content).join('\n\n'));
+  }
+  // Opt-in whole documents; never manufacture user messages.
   if(e.includeCustom){const doc=await readCustomInstructions(db);if(doc?.content?.trim())modules.push('【核心自定义】'+doc.content);}
   if(e.includeUserPortrait){const doc=await readUserPortrait(db);if(doc?.body?.trim())modules.push('【用户画像】'+doc.body);}
   if(e.includeSelfPortrait){const doc=await readGlobalExcerpt(db);if(doc?.body?.trim())modules.push('【自我画像】'+doc.body);}
