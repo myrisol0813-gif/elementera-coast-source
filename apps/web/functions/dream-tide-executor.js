@@ -259,7 +259,7 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
               const callId='dream:'+claim.claimId+':'+index+':'+callIndex;
               const value=await executeModelTool(db,{...call,id:callId},{...toolContext,tool_call_id:callId,autonomous_event:{step:index,index:callIndex},on_tool_run:v=>{furniture=v;}});
               if(name==='library_write'&&value?.note?.id)result.record_id=value.note.id;
-              if(['create_moment','create_diary'].includes(name)&&value?.record_id)result.record_id=value.record_id;
+              if(['create_moment','create_diary','moment_comment','moment_like'].includes(name)&&value?.record_id)result.record_id=value.record_id;
               if(['calendar_create','voice_create'].includes(name)&&value?.id)result.record_id=value.id;
               const encoded=JSON.stringify(value);
               result=encoded.length<=24000?{ok:value?.ok!==false,data:value,...(result.record_id?{record_id:result.record_id}:{})}:result.record_id?{ok:true,record_id:result.record_id,reason:'saved_result_body_omitted'}:{ok:false,reason:'result_too_large'};
