@@ -172,6 +172,15 @@ export function createDesk({ router, toast }) {
   }
   async function deskView({historical=null}={}) {
     const slip = historical?.slip || state.slip || {};
+    if(slip.wake_receipt){
+      const wake=slip.wake_receipt,context=wake.context||{},tools=Array.isArray(wake.tools)?wake.tools:[];
+      const labelMap={"custom_instructions":"核心自定义","user_portrait":"用户画像","global_excerpt":"自我画像","soil":"思维壤","memory":"记忆","worldbook":"世界书","dogtalk":"私人草稿","cross_window":"跨窗口","workbench":"工作台","reality":"现实上下文","response_mode":"回应节奏"};
+      const stage=context.stage==='provider_response_received'?'已收到首轮模型响应':context.stage==='prepared_not_confirmed_delivery'?'已准备，递送未确认':'无上下文确认记录';
+      const toolStatus={completed:'执行成功',failed:'执行失败',claimed:'执行结果未确认'};
+      const lines=Object.entries(labelMap).filter(([key])=>Object.hasOwn(context.kept||{},key)).map(([key,label])=>paragraph(label+'：',typeof context.kept[key]==='boolean'?(context.kept[key]?'保留':'未保留'):context.kept[key]+' 条')).join('');
+      const toolRows=tools.map(t=>deskRow(t.tool_name,toolStatus[t.status]||'状态未知',[paragraph('请求序号：',Number(t.step_index)+1),paragraph('工具序号：',Number(t.call_index)+1),paragraph('记录 ID：',t.record_id),sourceNote('执行状态不等于工具结果已递送模型。')].join(''))).join('');
+      return {title:historical?'历史桌面':'本轮上下文预览',subtitle:slip.comfort,className:'desk-slip-panel',body:`<section class="desk-slip-list">${deskRow('自主活动','正式消息已保存',[paragraph('活动 ID：',wake.activity_id),paragraph('发送请求序号：',Number(wake.request_index)+1),sourceNote('没有伪造用户发言。')].join(''))}${deskRow('首轮上下文',stage,[paragraph('估算 token：',context.estimated_tokens),paragraph('舒服区间：',context.comfort_ceiling),paragraph('裁剪处数：',context.trimmed_count),paragraph('省略历史轮次：',context.omitted_turns),paragraph('超出舒服区间：',typeof context.over_budget==='boolean'?(context.over_budget?'是':'否'):''),lines,sourceNote('仅为首轮组包统计，不是逐项阅读或全文递送证明。')].join(''))}${deskRow('本段工具回执','实际记录 '+Number(wake.tool_count||0)+' 条',sourceNote('仅列发送前、上一条自主消息之后的工具事件；最多展示128条。'))}${toolRows}</section>`};
+    }
     const echo=historical?await readModelMetadataStatus(historical.conversationId,historical.messageId).catch(()=>({...emptyModelEcho(),status_label:'读取失败'})):state.modelEcho;
     const current = slip.current_message || { label: '当前消息', status: '未递给', content: '' };
     const recent = slip.recent_context || { label: '最近上下文', status: '未递给', status_detail: '0 轮', messages: [] };

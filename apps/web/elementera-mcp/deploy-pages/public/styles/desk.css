@@ -43,9 +43,10 @@
   grid-template-columns: minmax(100px, auto) minmax(0, 1fr);
   gap: 12px;
   padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
+  border: 0;
+  border-radius: 16px;
   background: var(--surface-raised);
+  box-shadow: 0 2px 9px color-mix(in srgb, var(--text) 5%, transparent);
 }
 
 .desk-slip-list strong { font-size: 12px; }
@@ -87,7 +88,7 @@
 .tool-catalog span { padding: 4px 7px; border-radius: 999px; background: var(--surface-raised); color: var(--text-soft); font-size: 9px; }
 
 .worldbook-list { display: grid; gap: 10px; }
-.worldbook-entry { overflow: hidden; border: 1px solid var(--line); border-radius: 15px; background: var(--surface-raised); }
+.worldbook-entry { overflow: hidden; border: 0; border-radius: 16px; background: var(--surface-raised); box-shadow: 0 2px 9px color-mix(in srgb, var(--text) 5%, transparent); }
 .worldbook-entry.is-disabled { opacity: .55; }
 .worldbook-entry > button { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; width: 100%; padding: 13px 14px 7px; border: 0; background: transparent; text-align: left; cursor: pointer; }
 .worldbook-entry strong,
@@ -102,7 +103,7 @@
 .tool-run-list h2 { margin: 0 0 9px; font-size: 13px; }
 .tool-catalog > div { display: flex; flex-wrap: wrap; gap: 5px; }
 .tool-run-list { display: grid; gap: 8px; }
-.tool-run { border: 1px solid var(--line); border-radius: 13px; background: var(--surface-raised); }
+.tool-run { border: 0; border-radius: 16px; background: var(--surface-raised); box-shadow: 0 2px 9px color-mix(in srgb, var(--text) 5%, transparent); }
 .tool-run summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 12px 14px; cursor: pointer; list-style: none; }
 .tool-run summary strong,
 .tool-run summary small { display: block; }

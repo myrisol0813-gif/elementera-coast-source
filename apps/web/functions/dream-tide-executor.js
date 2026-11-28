@@ -252,7 +252,7 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
              }else if(name==='dream_sticker_search'&&a&&Object.keys(a).every(k=>['q','cursor'].includes(k))){
               if((await readConversationState(db,cid)).context_settings?.sticker_send_enabled===true)result={ok:true,...await listStickers(db,a,{allowSend:true})};
             }else if(name==='dream_send_message'&&a&&Object.hasOwn(a,'body')&&Object.keys(a).every(k=>['body','image_ids','sticker_ids','voice_ids'].includes(k))){
-              result=await appendDreamMessage(db,claim,index,callIndex,a.body,clock(),Object.hasOwn(a,'image_ids')?a.image_ids:[],Object.hasOwn(a,'sticker_ids')?a.sticker_ids:[],Object.hasOwn(a,'voice_ids')?a.voice_ids:[]);if(result.ok)lastMessageId=result.record_id;activities.push({kind:name,ok:result.ok});
+              result=await appendDreamMessage(db,claim,index,callIndex,a.body,clock(),Object.hasOwn(a,'image_ids')?a.image_ids:[],Object.hasOwn(a,'sticker_ids')?a.sticker_ids:[],Object.hasOwn(a,'voice_ids')?a.voice_ids:[],contextReceipt);if(result.ok)lastMessageId=result.record_id;activities.push({kind:name,ok:result.ok});
             }else if(name==='dream_write_note'&&exact(a,['body'])){
               result={ok:await writeDreamNote(db,claim,a.body,clock())};activities.push({kind:'note',ok:result.ok});
             }else if(name==='dream_schedule_extra'&&exact(a,['at'])&&typeof a.at==='string'&&/(Z|[+-]\d{2}:\d{2})$/.test(a.at)&&extraAt===null){

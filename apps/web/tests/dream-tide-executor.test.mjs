@@ -503,6 +503,10 @@ test('ordinary furniture receipts attach once at successive autonomous message b
   assert.equal(messages.length,2);
   assert.deepEqual(messages.map(m=>m.furniture_runs.map(f=>f.tool_key)),[['library.books'],['library.books']]);
   assert.notEqual(messages[0].furniture_runs[0].id,messages[1].furniture_runs[0].id);
+  assert.ok(messages.every(m=>m.archive_retained_desk_slip&&m.desk_slip?.wake_receipt?.context?.stage==='provider_response_received'));
+  assert.deepEqual(messages.map(m=>m.desk_slip.wake_receipt.tools.map(t=>t.tool_name)),[['library_books'],['library_books']]);
+  assert.ok(messages.every(m=>Number.isSafeInteger(m.desk_slip.wake_receipt.context.estimated_tokens)));
+  assert.ok(messages.every(m=>m.desk_slip.wake_receipt.tool_count===1));
   const activity=(await readDreamActivity(db,cid))[0];
   const furniture=activity.tools.filter(t=>t.tool_name==='library_books').map(t=>t.receipt.furniture.id);
   assert.deepEqual(messages.map(m=>m.furniture_runs[0].id),furniture);

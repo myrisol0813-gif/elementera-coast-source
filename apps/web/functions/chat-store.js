@@ -575,7 +575,7 @@ export async function readConversationState(db, id) {
 // A sent message is an actual assistant-only turn, never a hidden user stub.
 // The wake lease and reserved tool event are checked in the same CAS write.
 // No inference is started here. A lost response is not a reason to replay.
-export async function appendDreamMessage(db,claim,step,index,body,now=Date.now(),imageIds=[],stickerIds=[],voiceIds=[]){
+export async function appendDreamMessage(db,claim,step,index,body,now=Date.now(),imageIds=[],stickerIds=[],voiceIds=[],contextReceipt=null){
   if(typeof body!=='string'||body.length>12000||(!body.trim()&&!(Array.isArray(imageIds)&&imageIds.length)&&!(Array.isArray(stickerIds)&&stickerIds.length)&&!(Array.isArray(voiceIds)&&voiceIds.length))||
       !Number.isSafeInteger(step)||step<0||!Number.isSafeInteger(index)||index<0||
       !Array.isArray(imageIds)||imageIds.length>12||new Set(imageIds).size!==imageIds.length||imageIds.some(v=>typeof v!=='string'||!/^att_dream_[A-Za-z0-9_.:-]{1,150}$/.test(v))||
@@ -636,9 +636,25 @@ export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()
     const item=JSON.parse(e.receipt_json).furniture;
     return item?.id==='dream:'+claim.claimId+':'+e.step_index+':'+e.call_index?[item]:[];
   }));
+  const persisted=await first(db,'SELECT result_json FROM dream_tide_runs WHERE claim_id=? AND conversation_id=?',[claim.claimId,cid]);
+  const sourceContext=contextReceipt??(persisted?.result_json?JSON.parse(persisted.result_json).context:null);
+  const context={};
+  if(sourceContext&&typeof sourceContext==='object'){
+    if(['prepared_not_confirmed_delivery','provider_response_received'].includes(sourceContext.stage))context.stage=sourceContext.stage;
+    for(const key of ['estimated_tokens','comfort_ceiling','trimmed_count','omitted_turns'])if(Number.isSafeInteger(sourceContext[key])&&sourceContext[key]>=0)context[key]=sourceContext[key];
+    if(typeof sourceContext.over_budget==='boolean')context.over_budget=sourceContext.over_budget;
+    const kept={};
+    for(const key of ["custom_instructions","user_portrait","global_excerpt","soil","memory","worldbook","dogtalk","cross_window","workbench","reality","response_mode"]){const value=sourceContext.kept?.[key];if(typeof value==='boolean'||Number.isSafeInteger(value)&&value>=0)kept[key]=value;}
+    if(Object.keys(kept).length)context.kept=kept;
+  }
+  const priorEvents=events.slice(boundary+1);
+  const wakeReceipt={activity_id:claim.claimId,request_index:step,context,tool_count:priorEvents.length,
+    tools:priorEvents.slice(0,128).map(event=>{const receipt=event.receipt_json?JSON.parse(event.receipt_json):{};return {step_index:event.step_index,call_index:event.call_index,tool_name:event.tool_name,status:event.status,
+      ...(typeof receipt.record_id==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(receipt.record_id)?{record_id:receipt.record_id}:{})};})};
+  const deskSlip={summary:'自主消息 · 历史桌面',comfort:'仅记录发送时已确认的活动事实；不保存隐藏推理、请求原文或工具结果全文。',wake_receipt:wakeReceipt};
   const stamp=iso(now);
   state.turns.push(normalizeTurn({id:tid,turn_type:'dream_tide',wake_activity_id:claim.claimId,model_id:claim.modelId,user:{active:0,variants:[]},
-    assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:mid,content:body,created_at:stamp,model_id:claim.modelId,generation_source:'dream_tide',finish_reason:'stop',furniture_runs:furniture,attachments,voice_ids:voiceIds}]}}}));
+    assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:mid,content:body,created_at:stamp,model_id:claim.modelId,generation_source:'dream_tide',finish_reason:'stop',furniture_runs:furniture,attachments,voice_ids:voiceIds,desk_slip:deskSlip,archive_retained_desk_slip:true}]}}}));
   state.updated_at=stamp;
   const nextState=JSON.stringify(normalizeState(state));
   const mediaGuard=generatedAttachments.map(()=> " AND EXISTS(SELECT 1 FROM chat_attachments WHERE id=? AND conversation_id=? AND turn_id IS NULL AND kind='image' AND mime=? AND size=?)").join('');
