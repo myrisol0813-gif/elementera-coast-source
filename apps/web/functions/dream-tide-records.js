@@ -69,7 +69,7 @@ export async function writeDreamNote(db,claim,body,now=Date.now()){
   const note=stmt(db,`INSERT OR IGNORE INTO dream_tide_notes(claim_id,conversation_id,model_id,body,created_at)
     SELECT r.claim_id,r.conversation_id,r.model_id,?,? FROM dream_tide_runs r JOIN dream_tide_arms a ON a.conversation_id=r.conversation_id
     WHERE ${active} AND json_extract(a.config_json,'$.execution.writeNote')=1`,body,now,...args(claim));
-  const [r]=await db.batch([note,stmt(db,`INSERT OR IGNORE INTO dream_tide_arrivals(conversation_id,turn_id,message_id,kind) SELECT conversation_id,claim_id,'note:'||claim_id,'note' FROM dream_tide_notes WHERE claim_id=? AND conversation_id=? AND model_id NOT LIKE 'chatgpt-plan:%'`,claim.claimId,claim.conversationId)]);
+  const [,r]=await db.batch([stmt(db,`INSERT OR IGNORE INTO dream_tide_arrivals(conversation_id,turn_id,message_id,kind) SELECT r.conversation_id,r.claim_id,'note:'||r.claim_id,'note' FROM dream_tide_runs r JOIN dream_tide_arms a ON a.conversation_id=r.conversation_id WHERE ${active} AND json_extract(a.config_json,'$.execution.writeNote')=1 AND r.model_id NOT LIKE 'chatgpt-plan:%' AND NOT EXISTS(SELECT 1 FROM dream_tide_notes n WHERE n.claim_id=r.claim_id)`,...args(claim)),note]);
   return r.meta.changes===1;
 }
 // An explicit human reply is data only, never a scheduling action. Scope is
@@ -152,9 +152,9 @@ export async function finishDreamActivity(db,claim,status,result,now=Date.now())
   statements.push(stmt(db,`UPDATE dream_tide_runs SET result_json=json_set(result_json,'$.extra_scheduled',
     json(CASE WHEN EXISTS(SELECT 1 FROM dream_tide_arms a WHERE a.conversation_id=? AND a.revision=? AND a.extra_id=?) THEN 'true' ELSE 'false' END))
     WHERE claim_id=? AND status=? AND result_json=?`,claim.conversationId,claim.revision,claim.claimId,claim.claimId,status,encoded));
-  statements.push(stmt(db,`INSERT OR IGNORE INTO dream_tide_arrivals(conversation_id,turn_id,message_id,kind) SELECT conversation_id,claim_id,'failure:'||claim_id,'failure' FROM dream_tide_runs WHERE claim_id=? AND conversation_id=? AND arm_revision=? AND status=? AND status!='completed' AND model_id NOT LIKE 'chatgpt-plan:%'`,...args(claim),status));
+  statements.unshift(stmt(db,`INSERT OR IGNORE INTO dream_tide_arrivals(conversation_id,turn_id,message_id,kind) SELECT conversation_id,claim_id,'failure:'||claim_id,'failure' FROM dream_tide_runs WHERE claim_id=? AND conversation_id=? AND arm_revision=? AND status='running' AND ?!='completed' AND model_id NOT LIKE 'chatgpt-plan:%'`,...args(claim),status));
   const r=await db.batch(statements);
-  return {finished:r[0].meta.changes===1,extraScheduled:Boolean(day&&r[2].meta.changes===1)};
+  return {finished:r[1].meta.changes===1,extraScheduled:Boolean(day&&r[3].meta.changes===1)};
 }
 
 export const DREAM_HISTORY_TEXT_BYTES=12000;
