@@ -220,4 +220,5 @@ assert.equal(chatOwnerSource.includes('TODO(event-spine)'), false, 'Chat no long
 assert.equal(chatOwnerSource.includes('dogtalk?.mount('), false, 'Chat cannot call the retired Dogtalk domain mount name');
 assert.match(chatOwnerSource, /dogtalk\?\.mountComposer\(/);
 
+await reopened.unmount();
 console.log('chat-owner: ok');

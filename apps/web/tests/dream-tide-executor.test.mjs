@@ -849,3 +849,20 @@ test('wake attaches a real saved voice clip without another synthesis, accepts e
   const {visibleCompletedTurns,soilTurnDigest}=await import('../functions/memory/memory-soil-organizer.js');
   assert.deepEqual(soilTurnDigest(visibleCompletedTurns(state).at(-1),6000).assistant.voice_ids,[id]);
 });
+
+test('background arrivals expose only new committed message references and skip deleted windows',async()=>{
+  const {env,db,cid,opts}=await fixture({allowMessage:true,tokenBudget:22000});
+  const {routeDreamTide}=await import('../functions/dream-tide-api.js');
+  const get=async after=>(await routeDreamTide(new Request('https://coast.example/api/chat/dream-tide/arrivals'+(after==null?'':'?after='+after)),env)).json();
+  const initial=await get();assert.deepEqual(initial.items,[]);
+  let n=0;
+  const out=await executeDreamTide(env,cid,{...opts,invoke:async()=>++n===1?response([toolCall('m1','dream_send_message',{body:'private first'})]):n===2?response([toolCall('m2','dream_send_message',{body:'private second'})]):response()});
+  assert.equal(out.status,'completed');
+  const page=await get(initial.cursor);assert.equal(page.items.length,2);assert.ok(page.cursor>initial.cursor);
+  const h=await readConversationState(db,cid),turns=h.turns.filter(t=>t.turn_type==='dream_tide');
+  assert.deepEqual(page.items.map(x=>[x.conversation_id,x.turn_id,x.message_id]),turns.map(t=>[cid,t.id,t.assistant.variantsByUserVariant['0'][0].id]));
+  assert.equal(JSON.stringify(page).includes('private first'),false);
+  assert.deepEqual((await get(page.cursor)).items,[]);assert.deepEqual((await get()).items,[]);
+  await db.prepare('UPDATE conversations SET deleted_at=? WHERE id=?').bind(Date.now(),cid).run();
+  const deleted=await get(initial.cursor);assert.deepEqual(deleted.items,[]);assert.equal(deleted.cursor,page.cursor);
+});

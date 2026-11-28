@@ -24,13 +24,9 @@ export async function routeDreamTide(request,env){
       if(!/^\d{1,16}$/.test(raw)||!Number.isSafeInteger(Number(raw)))throw invalid();
       const after=Number(raw);
       if(after>head)return json({ok:true,cursor:head,items:[],hasMore:false,reset:true});
-      const result=await db.prepare("SELECT seq,conversation_id,turn_id,message_id FROM dream_tide_arrivals WHERE seq>? ORDER BY seq LIMIT 51").bind(after).all();
+      const result=await db.prepare("SELECT a.seq,a.conversation_id,a.turn_id,a.message_id,c.id AS live FROM (SELECT seq,conversation_id,turn_id,message_id FROM dream_tide_arrivals WHERE seq>? ORDER BY seq LIMIT 51) a LEFT JOIN conversations c ON c.id=a.conversation_id AND c.user_id='owner' AND c.room_type='main' AND c.source='coast' AND c.conversation_kind='chat' AND c.deleted_at IS NULL ORDER BY a.seq").bind(after).all();
       const page=result.results.slice(0,50);
-      const items=[];
-      for(const item of page){
-        const live=await db.prepare("SELECT 1 FROM conversations WHERE id=? AND user_id='owner' AND room_type='main' AND source='coast' AND conversation_kind='chat' AND deleted_at IS NULL").bind(item.conversation_id).first();
-        if(live)items.push(item);
-      }
+      const items=page.filter(x=>x.live!=null).map(({live,...item})=>item);
       return json({ok:true,cursor:page.at(-1)?.seq??after,items,hasMore:result.results.length>50});
     }
     const cid=u.searchParams.get('conversation_id');
