@@ -1,3 +1,4 @@
+import {prepareGeneratedImageReadback} from './independent-image.js';
 import {getChatAttachmentRecord} from './chat-attachments.js';
 import {sanitizeFurnitureRuns} from './tool-furniture-summary.js';
 import {ensureChatSchema,readConversationState} from './chat-store.js';
@@ -170,4 +171,24 @@ export async function readDreamHistoryFile(db,claim,input){
   const fresh=await readDreamHistory(db,claim.conversationId,{start,count:1,maxTurns:1,includeAttachments:true});
   if(fresh.turns[0]?.turn_id!==turn.turn_id||!fresh.turns[0]?.messages.some(m=>m.id===message_id&&m.attachments?.some(a=>a.id===attachment_id)))throw Error('history_file_source_changed');
   return {ok:true,record_id:attachment_id,turn_id:turn.turn_id,message_id,mime,bytes:bytes.length,content,delivery:'prepared_tool_result'};
+}
+
+export async function prepareDreamHistoryImage(db,claim,input){
+  const cfg=await dreamExecutionConfig(db,claim.conversationId,claim.revision);
+  if(!cfg?.execution?.allowHistoryImageRead||!cfg.execution.readHistory||!cfg.execution.includeHistoryAttachments||!await liveHistoryFileClaim(db,claim))throw Error('history_image_not_authorized');
+  const {start,message_id,attachment_id}=input;
+  if(!Number.isSafeInteger(start)||start<0||typeof message_id!=='string'||typeof attachment_id!=='string')throw Error('invalid_history_image_source');
+  const page=await readDreamHistory(db,claim.conversationId,{start,count:1,maxTurns:1,includeAttachments:true});
+  const turn=page.turns[0],msg=turn?.messages.find(m=>m.id===message_id),ref=msg?.attachments?.find(a=>a.id===attachment_id);
+  if(!ref||ref.type!=='image'||!['image/png','image/jpeg','image/webp'].includes(ref.mime)||ref.size<1||ref.size>8*1024*1024)throw Error('unsupported_or_oversized_history_image');
+  const row=await getChatAttachmentRecord(db,claim.conversationId,attachment_id);
+  if(row.kind!=='image'||row.mime!==ref.mime||Number(row.size)!==ref.size||(row.turn_id!==null&&row.turn_id!==turn.turn_id))throw Error('history_image_source_mismatch');
+  const bytes=new Uint8Array(row.data);
+  if(bytes.length!==ref.size)throw Error('history_image_original_mismatch');
+  const prepared=prepareGeneratedImageReadback({attachmentId:attachment_id,bytes,mime:row.mime,visionSupported:true});
+  if(!await liveHistoryFileClaim(db,claim))throw Error('history_image_not_authorized');
+  const fresh=await readDreamHistory(db,claim.conversationId,{start,count:1,maxTurns:1,includeAttachments:true});
+  if(fresh.turns[0]?.turn_id!==turn.turn_id||!fresh.turns[0]?.messages.some(m=>m.id===message_id&&m.attachments?.some(a=>a.id===attachment_id)))throw Error('history_image_source_changed');
+  prepared.continuationMessage.content[0].text='【历史图像原件 · 系统转交】附件 '+attachment_id+'，来源消息 '+message_id+'。这不是人类新发言，不是本轮生成图像；请以实际像素为准。';
+  return {id:attachment_id,bytes:bytes.length,message:prepared.continuationMessage,historyRef:{start,message_id,attachment_id},turn_id:turn.turn_id};
 }
