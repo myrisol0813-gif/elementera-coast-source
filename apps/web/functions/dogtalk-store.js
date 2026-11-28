@@ -565,3 +565,48 @@ export async function prepareReplyGroupDogtalk(db,{conversationId,turnId,user,su
     throw new DogtalkStoreError('dogtalk_group_snapshot_mismatch','私人草稿历史身份未确认；未递送。',409);
   return {context:formatMysticDogtalk(snapshot),selected:true,reason:'read_now',snapshot_id:snapshot.id};
 }
+
+// Wake snapshots are internal activity records, not fictional human turns.
+// No one-time draft is consumed merely by preparing a model request.
+const wakeDraftHash=async d=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([d.id,d.updated_at,d.body,d.true_core,d.weather,d.read_mode])))),b=>b.toString(16).padStart(2,'0')).join('');
+export async function prepareWakeDogtalk(db,claim){
+  const d=await dogtalkContext(db,{room_scope:'conversation',conversation_id:claim.conversationId},'',{consume_direct:false});
+  if(!d.selected)return {text:'',reference:null,reason:d.reason};
+  return {text:d.context,reference:{id:d.dogtalk.id,revision:d.dogtalk.updated_at,digest:await wakeDraftHash(d.dogtalk)},reason:'prepared'};
+}
+const wakeDogtalkFence=`EXISTS(SELECT 1 FROM dream_tide_runs r JOIN dream_tide_arms a ON a.conversation_id=r.conversation_id
+ JOIN dream_tide_steps s ON s.claim_id=r.claim_id JOIN conversations c ON c.id=r.conversation_id
+ WHERE r.claim_id=? AND r.conversation_id=? AND r.arm_revision=? AND r.status='running'
+ AND a.enabled=1 AND a.revision=r.arm_revision AND json_extract(a.config_json,'$.execution.includeDogtalk')=1
+ AND s.step_index=0 AND s.status='claimed' AND c.user_id='owner' AND c.deleted_at IS NULL AND c.room_type='main')`;
+export async function reserveWakeDogtalkSnapshot(db,claim,reference,now=Date.now()){
+  if(!reference)return null;
+  const d=await getMysticDogtalk(db,{room_scope:'conversation',conversation_id:claim.conversationId});
+  if(d.id!==reference.id||d.updated_at!==reference.revision||d.read_mode!=='read_now'||await wakeDraftHash(d)!==reference.digest)
+    throw new DogtalkStoreError('wake_dogtalk_changed','私人草稿已变更，未发送准备时的旧内容。',409);
+  const id='dogtalk-snapshot-'+crypto.randomUUID();
+  const result=await run(db,`INSERT INTO coast_mystic_dogtalk_snapshots (
+    id,dogtalk_id,owner,room_scope,scope_key,conversation_id,source_type,source_id,
+    body,true_core,self_note,model_partner_hint,not_to_misunderstand,weather,read_mode,
+    readable_by_model_partner,auto_recall,memory_weight,not_instruction,not_preference,not_memory_seed,not_pocket,visibility,created_at)
+    SELECT ?,id,owner,room_scope,scope_key,conversation_id,'dream_tide',?,body,true_core,self_note,model_partner_hint,not_to_misunderstand,weather,read_mode,
+    readable_by_model_partner,auto_recall,memory_weight,not_instruction,not_preference,not_memory_seed,not_pocket,visibility,?
+    FROM coast_mystic_dogtalk WHERE id=? AND conversation_id=? AND owner='owner' AND status IN ('saved','draft')
+    AND read_mode='read_now' AND updated_at=? AND body=? AND true_core=? AND weather=? AND ${wakeDogtalkFence}`,
+    [id,claim.claimId,now,d.id,claim.conversationId,Date.parse(d.updated_at),d.body,d.true_core,d.weather,claim.claimId,claim.conversationId,claim.revision]);
+  if(result.meta?.changes!==1)throw new DogtalkStoreError('wake_dogtalk_unconfirmed','未取得本次活动的原始草稿快照。',409);
+  return id;
+}
+// A successful first response confirms delivery; a provider failure leaves the
+// pending draft alone. Never consume a newer edit of the same draft.
+export async function confirmWakeDogtalkDelivery(db,claim,reference,now=Date.now()){
+  if(!reference)return null;
+  const snap=await first(db,`SELECT id,dogtalk_id,body,true_core,weather FROM coast_mystic_dogtalk_snapshots WHERE source_type='dream_tide' AND source_id=? AND conversation_id=?`,[claim.claimId,claim.conversationId]);
+  if(!snap||snap.dogtalk_id!==reference.id)return null;
+  const result=await run(db,`UPDATE coast_mystic_dogtalk SET read_mode='keep_private',last_read_at=?,updated_at=?
+    WHERE id=? AND conversation_id=? AND owner='owner' AND read_mode='read_now' AND updated_at=? AND body=? AND true_core=? AND weather=?
+    AND EXISTS(SELECT 1 FROM dream_tide_runs r JOIN dream_tide_arms a ON a.conversation_id=r.conversation_id JOIN dream_tide_steps s ON s.claim_id=r.claim_id
+      WHERE r.claim_id=? AND r.conversation_id=? AND r.arm_revision=? AND r.status='running' AND a.enabled=1 AND a.revision=r.arm_revision AND s.step_index=0 AND s.status='completed')`,
+    [now,now,reference.id,claim.conversationId,Date.parse(reference.revision),snap.body,snap.true_core,snap.weather,claim.claimId,claim.conversationId,claim.revision]);
+  return {snapshot_id:snap.id,consumed:result.meta?.changes===1};
+}
