@@ -15,14 +15,14 @@ export async function dreamExecutionConfig(db,cid,revision=null){
   const config=JSON.parse(row.config_json);
   return config.execution?{revision:row.revision,modelId:row.model_id,...config,execution:{voiceLimit:1,imageLimit:1,...config.execution}}:null;
 }
-export async function reserveDreamStep(db,claim,index,now=Date.now()){
+export async function reserveDreamStep(db,claim,index,now=Date.now(),reservation=null){
   await ensureChatSchema(db);
   if(!Number.isSafeInteger(index)||index<0)return false;
-  const r=await stmt(db,`INSERT OR IGNORE INTO dream_tide_steps(claim_id,step_index,status,started_at)
-    SELECT ?,?,'claimed',? WHERE EXISTS(SELECT 1 FROM dream_tide_runs r JOIN dream_tide_arms a ON a.conversation_id=r.conversation_id WHERE ${active})
+  const r=await stmt(db,`INSERT OR IGNORE INTO dream_tide_steps(claim_id,step_index,status,started_at,receipt_json)
+    SELECT ?,?,'claimed',?,? WHERE EXISTS(SELECT 1 FROM dream_tide_runs r JOIN dream_tide_arms a ON a.conversation_id=r.conversation_id WHERE ${active})
     AND (SELECT COUNT(*) FROM dream_tide_steps WHERE claim_id=?)=?
     AND NOT EXISTS(SELECT 1 FROM dream_tide_steps WHERE claim_id=? AND status!='completed')`,
-    claim.claimId,index,now,...args(claim),claim.claimId,index,claim.claimId).run();
+    claim.claimId,index,now,reservation?JSON.stringify(reservation):null,...args(claim),claim.claimId,index,claim.claimId).run();
   return r.meta.changes===1;
 }
 export async function recordDreamStep(db,claim,index,status,receipt,now=Date.now()){
