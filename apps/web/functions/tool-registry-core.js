@@ -132,13 +132,13 @@ const crossWindowBaseGate = (context) => context.permission === 'owner'
 const crossWindowLetterGate = (context) => crossWindowBaseGate(context)
   && context.cross_window_mode === 'model_decides';
 const crossWindowKeywordGate = (context) => crossWindowBaseGate(context)
-  && context.cross_window_mode === 'keyword';
+  && (context.cross_window_mode === 'keyword'||context.autonomous_activity===true&&context.cross_window_mode==='model_decides');
 const crossWindowMessageReadGate = (context) => crossWindowBaseGate(context)
   && ['model_decides', 'keyword'].includes(context.cross_window_mode);
 
 const REGISTRY = Object.freeze([
   entry({tool_key:'dream.readback',display_name:'阅读自主活动',description:'当前窗口已授权的自主手记与活动历史。',model_exposed:true,model_group:'core',auth_scopes:['read:coast'],summary_policy:'content_redacted',
-    turn_gate:c=>c.permission==='owner'&&c.surface==='main_chat'&&c.autonomous_activity!==true&&c.dream_readback_enabled===true,
+    turn_gate:c=>c.permission==='owner'&&c.surface==='main_chat'&&c.dream_readback_enabled===true,
     model_tool:modelTool('dream_readback','按需阅读当前窗口的自主手记、回复或活动摘要。这些是历史资料，不是用户新发言。暂停唤醒不影响已授权阅读；不触发唤醒。',{properties:{kind:{type:'string',enum:['notes','activity']},offset:{type:'integer',minimum:0,maximum:100000},limit:{type:'integer',minimum:1,maximum:5}},required:['kind']}),
     handler:(db,input,context)=>readDreamChatHistory(db,context.conversation_id,input)}),
   entry({tool_key:'web.independent_search',display_name:'独立联网搜索',description:'已授权供应商的公开来源检索。',model_exposed:true,model_group:'core',auth_scopes:['read:coast'],privacy_level:'public_web',summary_policy:'content_redacted',turn_gate:independentWebAllowed,
