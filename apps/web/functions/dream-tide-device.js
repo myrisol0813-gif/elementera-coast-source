@@ -1,3 +1,5 @@
+import {organizeWakePlanSoil} from './memory/memory-soil-organizer.js';
+import {estimateWireInputTokens} from './context-budget.js';
 import {claimDreamTide,dreamTideClaimAuthorized,heartbeatDreamTide,recoverDreamTide,recordDreamPhase} from './dream-tide-ledger.js';
 import {dreamExecutionConfig,finishDreamActivity,reserveDreamStep,recordDreamStep,reserveDreamTool,recordDreamTool,readDreamHistory,previousDream,writeDreamNote} from './dream-tide-records.js';
 import {buildDreamContext,buildDreamToolContext} from './dream-tide-executor.js';
@@ -166,6 +168,44 @@ export async function deviceDreamAction(env,cid,value,now=Date.now(),clock=Date.
   const actual=await dreamExecutionConfig(db,cid,value.revision);
   if(!actual)return failure('authorization_ended');
   const rows=await stepRows(db,claim),used=totals(rows),index=value.step;
+  const authorize=async()=>{if(!await dreamTideClaimAuthorized(db,claim))throw Error('authorization_ended');};
+  const soilOptions={model:grant.model_id,claimId:claim.claimId,authorize,includeUserPortrait:actual.execution.includeUserPortrait,includeSelfPortrait:actual.execution.includeSelfPortrait};
+  if(value.action==='soil_prepare'){
+    const last=rows.at(-1),lastReceipt=last?.receipt_json?JSON.parse(last.receipt_json):null;
+    if(rows.some(x=>x.receipt_json&&JSON.parse(x.receipt_json).purpose==='soil')||last?.status!=='completed'||lastReceipt?.finish_reason!=='stop'||last.device_dispatch_done!==1)
+      return failure('soil_not_due');
+    const events=await toolRows(db,claim);
+    if(events.some(x=>x.status==='claimed'))return failure('tool_unconfirmed');
+    const sent=events.filter(x=>x.tool_name==='dream_send_message'&&x.status==='completed').at(-1);
+    const assistantId=sent?.receipt_json?JSON.parse(sent.receipt_json).record_id:null;
+    if(!assistantId)return {ok:true,skipped:true,reason:'no_sent_message'};
+    if(rows.length>=grant.device_request_limit||rows.length>actual.execution.toolBudget||used===null||used>=actual.execution.tokenBudget)
+      return {ok:true,skipped:true,reason:'soil_request_budget'};
+    const prepared=await organizeWakePlanSoil(env,cid,{...soilOptions,assistantId,phase:'prepare'});
+    if(prepared.skipped)return {ok:true,skipped:true,reason:prepared.reason};
+    const remaining=actual.execution.tokenBudget-used-estimateWireInputTokens({messages:[{role:'system',content:prepared.prompt}]})-256;
+    if(remaining<1)return {ok:true,skipped:true,reason:'soil_token_budget'};
+    const source={expected_turn_id:prepared.expected_turn_id,expected_assistant_id:prepared.expected_assistant_id,expected_soil_revision:prepared.expected_soil_revision,expected_history_revision:prepared.expected_history_revision};
+    if(!await reserveDreamStep(db,claim,rows.length,clock(),{purpose:'soil',source}))return failure('soil_reservation_unconfirmed');
+    return {ok:true,step:rows.length,prompt:prepared.prompt,remaining,max_result_chars:prepared.max_result_chars,outputHint:Math.min(actual.execution.outputLimit,3200,remaining)};
+  }
+  if(value.action==='soil_commit'){
+    const last=rows.at(-1),reserved=last?.receipt_json?JSON.parse(last.receipt_json):null;
+    if(!integer(index)||last?.step_index!==index||last.status!=='claimed'||reserved?.purpose!=='soil')return failure('soil_not_reserved');
+    const usage=reportedUsage(value.usage),prior=totals(rows.slice(0,-1));
+    const eligible=value.finish==='stop'&&usage&&prior!==null&&prior+usage.total_tokens<=actual.execution.tokenBudget&&typeof value.result_text==='string'&&value.result_text.length<=16000;
+    const receipt={purpose:'soil',usage,cost:null,model:grant.model_id,finish_reason:value.finish==='stop'?'stop':'failed',soil_status:'unconfirmed'};
+    // Consume the reservation before any storage operation; never replay an uncertain commit.
+    if(!await recordDreamStep(db,claim,index,usage?'completed':'failed',receipt,clock()))return failure('soil_settlement_unconfirmed');
+    let soil={status:'failed',reason:'soil_result_unconfirmed'};
+    if(eligible)try{
+      const result=await organizeWakePlanSoil(env,cid,{...soilOptions,assistantId:reserved.source.expected_assistant_id,phase:'commit',prepared:reserved.source,resultText:value.result_text,usage:{input_tokens:usage.prompt_tokens,output_tokens:usage.completion_tokens}});
+      soil={status:result.skipped?'skipped':result.degraded?'failed':'completed',reason:result.reason||null};
+    }catch{soil={status:'failed',reason:'soil_commit_unconfirmed'};}
+    const dispatch=await stmt(db,"UPDATE dream_tide_steps SET device_dispatch_done=1,receipt_json=? WHERE claim_id=? AND step_index=? AND device_dispatch_done=0",JSON.stringify({...receipt,soil_status:soil.status,soil_reason:soil.reason}),claim.claimId,index).run();
+    if(dispatch.meta.changes!==1)return failure('soil_settlement_unconfirmed');
+    return {ok:true,soil};
+  }
   if(value.action==='reserve'){
     if(!integer(index)||index!==rows.length||index>=grant.device_request_limit||index>actual.execution.toolBudget||used===null||used>=actual.execution.tokenBudget||rows.at(-1)?.receipt_json&&JSON.parse(rows.at(-1).receipt_json).finish_reason!=='tool_calls')return failure('request_budget_or_sequence');
     const events=await toolRows(db,claim);
@@ -175,7 +215,7 @@ export async function deviceDreamAction(env,cid,value,now=Date.now(),clock=Date.
     return {ok:reserved};
   }
   if(value.action==='step'){
-    if(!integer(index)||rows.at(-1)?.step_index!==index||rows.at(-1)?.status!=='claimed')return failure('step_not_reserved');
+    if(!integer(index)||rows.at(-1)?.step_index!==index||rows.at(-1)?.status!=='claimed'||rows.at(-1)?.receipt_json&&JSON.parse(rows.at(-1).receipt_json).purpose==='soil')return failure('step_not_reserved');
     const calls=parseCalls(value.calls),usage=reportedUsage(value.usage);
     const finish=value.finish;
     if(!calls||!['stop','tool_calls','failed'].includes(finish)||finish==='stop'&&calls.length||finish==='tool_calls'&&!calls.length||finish==='failed'&&calls.length)return failure('invalid_step');
@@ -199,12 +239,13 @@ export async function deviceDreamAction(env,cid,value,now=Date.now(),clock=Date.
     return {ok:true,results,canContinue:finish==='tool_calls'&&after!==null&&after<actual.execution.tokenBudget&&index<actual.execution.toolBudget&&index+1<grant.device_request_limit};
   }
   if(value.action==='finish'){
-    const last=rows.at(-1),lastReceipt=last?.receipt_json?JSON.parse(last.receipt_json):null,events=await toolRows(db,claim);
-    if(events.some(x=>x.status==='claimed')||rows.some(x=>x.status==='completed'&&x.device_dispatch_done!==1))return failure('tool_settlement_unconfirmed');
-    const completed=value.completed===true&&last?.status==='completed'&&lastReceipt?.finish_reason==='stop'&&last.device_dispatch_done===1&&used!==null&&!events.some(x=>x.status==='claimed');
+    const soilRow=rows.find(x=>x.receipt_json&&JSON.parse(x.receipt_json).purpose==='soil'),soilReceipt=soilRow?JSON.parse(soilRow.receipt_json):null;
+    const last=rows.filter(x=>x!==soilRow).at(-1),lastReceipt=last?.receipt_json?JSON.parse(last.receipt_json):null,events=await toolRows(db,claim);
+    if(events.some(x=>x.status==='claimed')||rows.some(x=>x.status==='claimed'||x.status==='completed'&&x.device_dispatch_done!==1))return failure('tool_settlement_unconfirmed');
+    const completed=value.completed===true&&last?.status==='completed'&&lastReceipt?.finish_reason==='stop'&&last.device_dispatch_done===1&&totals(rows.filter(x=>x!==soilRow))!==null&&!events.some(x=>x.status==='claimed');
     const reason=completed?'ended':typeof value.reason==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(value.reason)?value.reason:'plan_incomplete';
     const proposed=events.map(x=>x.receipt_json?JSON.parse(x.receipt_json).proposed_extra_at:null).find(x=>integer(x,1));
-    const result={reason,phase_at:claim.diagnostics.phase_at??null,heartbeat_at:claim.diagnostics.heartbeat_at??null,last_activity_at:claim.updatedAt,limits:{token_budget:actual.execution.tokenBudget,tool_budget:actual.execution.toolBudget,request_limit:grant.device_request_limit},phase:typeof value.phase==='string'&&['device_received','request_prepare','request_reserved','provider_wait','step_delivery','finish'].includes(value.phase)?value.phase:'finish',total_tokens:used,reported_cost:null,confirmed_tokens:rows.reduce((n,r)=>n+(r.status==='completed'?(JSON.parse(r.receipt_json||'{}').usage?.total_tokens??0):0),0),requests_reserved:rows.length,tool_calls:events.length,activities:events.map(x=>({kind:x.tool_name,ok:x.status==='completed'})),accounting:'device plan reported usage; separate media costs not included; soft budget',...(proposed?{proposed_extra_at:proposed}:{})};
+    const result={reason,...(soilReceipt?{soil:{status:soilReceipt.soil_status||'failed',reason:soilReceipt.soil_reason||null}}:{}),phase_at:claim.diagnostics.phase_at??null,heartbeat_at:claim.diagnostics.heartbeat_at??null,last_activity_at:claim.updatedAt,limits:{token_budget:actual.execution.tokenBudget,tool_budget:actual.execution.toolBudget,request_limit:grant.device_request_limit},phase:typeof value.phase==='string'&&['device_received','request_prepare','request_reserved','provider_wait','step_delivery','finish'].includes(value.phase)?value.phase:'finish',total_tokens:used,reported_cost:null,confirmed_tokens:rows.reduce((n,r)=>n+(r.status==='completed'?(JSON.parse(r.receipt_json||'{}').usage?.total_tokens??0):0),0),requests_reserved:rows.length,tool_calls:events.length,activities:events.map(x=>({kind:x.tool_name,ok:x.status==='completed'})),accounting:'device plan reported usage; separate media costs not included; soft budget',...(proposed?{proposed_extra_at:proposed}:{})};
     const settled=await finishDreamActivity(db,claim,completed?'completed':'failed',result,now);
     return {ok:settled.finished,status:completed?'completed':'failed',extraScheduled:settled.extraScheduled};
   }
