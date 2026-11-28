@@ -53,6 +53,11 @@ export async function recordDreamTool(db,claim,step,index,receipt,now=Date.now()
   await ensureChatSchema(db);
   const furniture=sanitizeFurnitureRuns([receipt?.furniture]).find(v=>v.id==='dream:'+claim.claimId+':'+step+':'+index);
   const safe={...(furniture?{furniture}:{}),ok:receipt?.ok===true,...(Number.isSafeInteger(receipt?.count)&&receipt.count>=0?{count:receipt.count}:{}),...(Number.isSafeInteger(receipt?.proposed_extra_at)&&receipt.proposed_extra_at>0?{proposed_extra_at:receipt.proposed_extra_at}:{}),...(typeof receipt?.record_id==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(receipt.record_id)?{record_id:receipt.record_id}:{})};
+  const ref=receipt?.history_image;
+  const validId=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(v);
+  if(safe.ok&&ref&&Number.isSafeInteger(ref.start)&&ref.start>=0&&validId(ref.message_id)&&validId(ref.attachment_id)&&validId(ref.turn_id)&&ref.attachment_id===safe.record_id&&Number.isSafeInteger(ref.bytes)&&ref.bytes>0&&ref.bytes<=8*1024*1024&&/^[a-f0-9]{64}$/.test(ref.sha256||'')){
+    safe.history_image={start:ref.start,message_id:ref.message_id,attachment_id:ref.attachment_id,turn_id:ref.turn_id,bytes:ref.bytes,sha256:ref.sha256};
+  }
   const r=await stmt(db,`UPDATE dream_tide_tool_events SET status=?,receipt_json=?,finished_at=? WHERE claim_id=? AND step_index=? AND call_index=? AND status='claimed'
     AND EXISTS(SELECT 1 FROM dream_tide_runs r WHERE r.claim_id=? AND r.conversation_id=? AND r.arm_revision=? AND r.status='running')`,
     safe.ok?'completed':'failed',JSON.stringify(safe),now,claim.claimId,step,index,...args(claim)).run();
@@ -190,5 +195,6 @@ export async function prepareDreamHistoryImage(db,claim,input){
   const fresh=await readDreamHistory(db,claim.conversationId,{start,count:1,maxTurns:1,includeAttachments:true});
   if(fresh.turns[0]?.turn_id!==turn.turn_id||!fresh.turns[0]?.messages.some(m=>m.id===message_id&&m.attachments?.some(a=>a.id===attachment_id)))throw Error('history_image_source_changed');
   prepared.continuationMessage.content[0].text='【历史图像原件 · 系统转交】附件 '+attachment_id+'，来源消息 '+message_id+'。这不是人类新发言，不是本轮生成图像；请以实际像素为准。';
-  return {id:attachment_id,bytes:bytes.length,message:prepared.continuationMessage,historyRef:{start,message_id,attachment_id},turn_id:turn.turn_id};
+  const sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('');
+  return {id:attachment_id,bytes:bytes.length,message:prepared.continuationMessage,historyRef:{start,message_id,attachment_id},turn_id:turn.turn_id,sha256};
 }
