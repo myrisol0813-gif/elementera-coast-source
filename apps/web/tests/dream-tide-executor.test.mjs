@@ -542,3 +542,29 @@ test('shared comfort policy drops entire wake history turns and retains whole co
   assert.deepEqual(result.keptAutonomousHistory,[last]);
   assert.equal(result.omittedAutonomousTurns,4);
 });
+
+test('autonomous cross-window tools require both the wake grant and current window permission',async()=>{
+  const {env,db,cid,other}=await fixture();
+  const {buildDreamToolContext}=await import('../functions/dream-tide-executor.js');
+  const {executeCrossWindowModelTool}=await import('../functions/cross-window-model-tool.js');
+  const names=['cross_window_search','cross_window_read_recent','cross_window_keyword_search','cross_window_read_messages'];
+  const claim={conversationId:cid,modelId:model,claimId:'fixture-wake'};
+  const state=await readConversationState(db,cid);
+  const settings={timeZone:'UTC',execution:{...execution,allowCrossWindow:true,allowDreamReadback:true}};
+  const offered=async(s)=>new Set((await buildDreamToolContext(env,claim,s,due)).allowed.map(t=>t.function.name));
+  const closed=await offered(settings);
+  for(const n of names)assert.ok(!closed.has(n));
+  assert.ok(!closed.has('dream_readback'));
+  await writeConversationState(db,cid,{...state,context_settings:{...state.context_settings,cross_window_auto:true,dream_readback_enabled:true}});
+  const open=await offered(settings);
+  for(const n of names)assert.ok(open.has(n),n);
+  assert.ok(open.has('dream_readback'));
+  const noGrant=await offered({...settings,execution:{...settings.execution,allowCrossWindow:false,allowDreamReadback:false}});
+  for(const n of names)assert.ok(!noGrant.has(n));
+  assert.ok(!noGrant.has('dream_readback'));
+  const scope=(await buildDreamToolContext(env,claim,settings,due)).toolContext;
+  const results=await executeCrossWindowModelTool(db,'search',{},scope);
+  assert.ok(results.sources.some(x=>x.conversation_id===other.id));
+  await writeConversationState(db,cid,{...state,context_settings:{...state.context_settings,cross_window_auto:false}});
+  await assert.rejects(()=>executeCrossWindowModelTool(db,'search',{},scope),/cross_window_permission_revoked/);
+});
