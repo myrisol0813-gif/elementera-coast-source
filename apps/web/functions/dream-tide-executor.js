@@ -108,11 +108,12 @@ export async function buildDreamContext(db,claim,settings,now,env={COAST_CHAT_DB
   }
   // A server worker has no device snapshot. Do not infer step counts or app use.
   if(e.includeSteps||e.includeAppUsage)modules.push('【设备资料】本次服务端唤醒未取得设备步数或应用使用数据。');
-  const windowState=await readConversationState(db,claim.conversationId);
-  const policy=resolveContextBudget(windowState.context_settings||{},cachedCatalogModel(claim.modelId),offeredTools);
+  // Ordinary run controls live on each device, not in the window state.
+  // The wake's explicitly saved token/output budget is the authoritative control.
+  const policy=resolveContextBudget({contextBudget:Math.max(1800,e.tokenBudget),maxOutputTokens:e.outputLimit},cachedCatalogModel(claim.modelId),offeredTools);
   const limit=Math.min(policy.ceiling,Math.max(1,e.tokenBudget-Math.min(e.outputLimit,Math.max(1,Math.floor(e.tokenBudget/4)))-estimateWireInputTokens({tools:offeredTools})));
   const comfort=trimContextToComfortRange({basePrompt:modules.join('\n\n'),customInstructionsText,userPortraitText,globalExcerptText,soilText,memoryItems,worldbookItems,autonomousHistory:historyBlocks,autonomousHistoryTotal:historyTotal,maxTokens:limit});
-  return {messages:comfort.modelMessages,previous:prev,contextReceipt:{estimated_tokens:comfort.estimatedTokens,comfort_ceiling:comfort.comfortCeiling,trimmed_count:comfort.trimmedCount,omitted_turns:comfort.omittedAutonomousTurns,over_budget:comfort.exceedsComfortCeiling,kept:comfort.kept}};
+  return {messages:comfort.modelMessages,previous:prev,contextReceipt:{stage:'prepared_not_confirmed_delivery',estimated_tokens:comfort.estimatedTokens,comfort_ceiling:comfort.comfortCeiling,trimmed_count:comfort.trimmedCount,omitted_turns:comfort.omittedAutonomousTurns,over_budget:comfort.exceedsComfortCeiling,kept:comfort.kept}};
 }
 
 // Shared tool definitions and permissions for cloud and device-executed wakes.
