@@ -706,3 +706,35 @@ test('wake calendar and library mutation grants protect owner records and allow 
   const events=(await readDreamActivity(db,cid))[0].tools;
   assert.deepEqual(events.map(x=>x.status),['completed','failed','failed','completed','failed','completed']);
 });
+
+test('history text original is explicitly scoped, and receipt contains no private bytes',async()=>{
+  const {env,db,cid,other,opts}=await fixture({includeHistoryAttachments:true,allowHistoryFileRead:true,tokenBudget:24000});
+  const {ensureChatAttachmentSchema}=await import('../functions/chat-attachments.js');
+  await ensureChatAttachmentSchema(db);
+  const text='history-original-text-fixture',bytes=new TextEncoder().encode(text);
+  const id='att-history-fixture',otherId='att-other-fixture';
+  for(const [key,window,turn] of [[id,cid,'turn-one'],[otherId,other.id,'secret']]){
+    await db.prepare("INSERT INTO chat_attachments(id,conversation_id,turn_id,kind,name,mime,size,data,created_at,updated_at) VALUES(?,?,?,'file','fixture.txt','text/plain',?,?,?,?)").bind(key,window,turn,bytes.length,bytes,armAt,armAt).run();
+  }
+  const h=await readConversationState(db,cid);
+  h.turns[0].user.variants[0].attachments=[{id,type:'file',name:'fixture.txt',mime:'text/plain',size:bytes.length,storage_key:'chat-attachment:'+id}];
+  await writeConversationState(db,cid,h);
+  assert.ok(!JSON.stringify(await readDreamHistory(db,cid)).includes(id));
+  const visible=await readDreamHistory(db,cid,{includeAttachments:true});
+  assert.ok(JSON.stringify(visible).includes('metadata_only'));
+  assert.ok(!JSON.stringify(visible).includes('storage_key'));
+  let requests=0;
+  const out=await executeDreamTide(env,cid,{...opts,invoke:async(_,payload)=>{
+    if(++requests===1){
+      assert.ok(payload.tools.some(t=>t.function.name==='dream_read_history_file'));
+      return response([toolCall('good','dream_read_history_file',{start:0,message_id:'u-one',attachment_id:id}),toolCall('wrong','dream_read_history_file',{start:0,message_id:'u-one',attachment_id:otherId})]);
+    }
+    assert.ok(JSON.stringify(payload.messages).includes(text));
+    return response();
+  }});
+  assert.equal(out.status,'completed');
+  const activity=(await readDreamActivity(db,cid))[0];
+  assert.deepEqual(activity.tools.map(x=>x.status),['completed','failed']);
+  assert.equal(activity.tools[0].receipt.record_id,id);
+  assert.ok(!JSON.stringify(activity).includes(text));
+});
