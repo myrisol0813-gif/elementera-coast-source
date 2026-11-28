@@ -150,9 +150,10 @@ export async function finishDreamActivity(db,claim,status,result,now=Date.now())
 }
 
 export const DREAM_HISTORY_TEXT_BYTES=12000;
+const liveHistoryFileClaim=async(db,claim)=>Boolean(await stmt(db,`SELECT 1 FROM dream_tide_runs r JOIN dream_tide_arms a ON a.conversation_id=r.conversation_id WHERE ${active}`, ...args(claim)).first());
 export async function readDreamHistoryFile(db,claim,input){
   const cfg=await dreamExecutionConfig(db,claim.conversationId,claim.revision);
-  if(!cfg?.execution?.allowHistoryFileRead||!cfg.execution.readHistory||!cfg.execution.includeHistoryAttachments||!await dreamTideClaimAuthorized(db,claim))throw Error('history_file_not_authorized');
+  if(!cfg?.execution?.allowHistoryFileRead||!cfg.execution.readHistory||!cfg.execution.includeHistoryAttachments||!await liveHistoryFileClaim(db,claim))throw Error('history_file_not_authorized');
   const {start,message_id,attachment_id}=input;
   if(!Number.isSafeInteger(start)||start<0||typeof message_id!=='string'||typeof attachment_id!=='string')throw Error('invalid_history_file_source');
   const page=await readDreamHistory(db,claim.conversationId,{start,count:1,maxTurns:1,includeAttachments:true});
@@ -165,7 +166,7 @@ export async function readDreamHistoryFile(db,claim,input){
   if(bytes.length!==ref.size)throw Error('history_file_original_mismatch');
   const content=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
   if(content.includes('\u0000'))throw Error('history_file_not_text');
-  if(!await dreamTideClaimAuthorized(db,claim))throw Error('history_file_not_authorized');
+  if(!await liveHistoryFileClaim(db,claim))throw Error('history_file_not_authorized');
   const fresh=await readDreamHistory(db,claim.conversationId,{start,count:1,maxTurns:1,includeAttachments:true});
   if(fresh.turns[0]?.turn_id!==turn.turn_id||!fresh.turns[0]?.messages.some(m=>m.id===message_id&&m.attachments?.some(a=>a.id===attachment_id)))throw Error('history_file_source_changed');
   return {ok:true,record_id:attachment_id,turn_id:turn.turn_id,message_id,mime,bytes:bytes.length,content,delivery:'prepared_tool_result'};
