@@ -356,7 +356,6 @@ const REGISTRY = Object.freeze([
   }),
   entry({
     model_exposed:true,model_group:'core',model_tool:modelTool('list_daily_moments','阅读最近最多8条已发布动态，保留作者和真实记录编号。',{}),
-    turn_gate:c=>c.surface==='official_mcp'||c.autonomous_activity===true,
     tool_key: 'daily.moments.list', display_name: '读取碳硅圈', description: '读取已授权动态。', auth_scopes: ['read:coast'], summary_policy: 'content_redacted',
     official_mcp: officialMcpTool({
       order: 120, name: 'list_daily_moments', title: '读取碳硅圈', description: '读取授权的碳硅圈动态，并保留屋主、前端 API 与官端 MCP 的来源信息。',
@@ -366,7 +365,6 @@ const REGISTRY = Object.freeze([
   }),
   entry({
     model_exposed:true,model_group:'core',model_tool:modelTool('list_daily_diaries','阅读最近最多8条日记，保留作者与真实记录编号。',{}),
-    turn_gate:c=>c.surface==='official_mcp'||c.autonomous_activity===true,
     tool_key: 'daily.diaries.list', display_name: '读取日记', description: '读取已授权日记。', auth_scopes: ['read:coast'], summary_policy: 'content_redacted',
     official_mcp: officialMcpTool({
       order: 140, name: 'list_daily_diaries', title: '读取日记', description: '读取授权的日记，并保留作者与来源信息。',
@@ -614,6 +612,7 @@ export function resolveToolSelection(context = {}) {
   const selected = available
     .filter((definition) => definition.model_exposed && definition.model_tool && !definition.requires_confirmation)
     .filter((definition) => roomAllowsModelTool(access, definition.tool_key))
+    .filter((definition) => context.autonomous_activity===true||!['daily.moments.list','daily.diaries.list'].includes(definition.tool_key))
     .slice(0, context.autonomous_activity===true?available.length:(independentWebAllowed(context) ? 26 : 24)+(context.dream_readback_enabled===true&&context.surface==='main_chat'&&context.permission==='owner'?1:0));
   return {
     backendTools: available.map(toolReceipt),
