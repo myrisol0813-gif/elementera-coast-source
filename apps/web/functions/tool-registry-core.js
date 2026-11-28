@@ -250,7 +250,7 @@ const REGISTRY = Object.freeze([
       source_conversation_id: context.conversation_id || null,
       source_message_id: context.source_turn_id || null,
       source_model: context.model_label || '',
-    }),
+    },context.autonomous_activity===true?context:null),
   }),
   entry({
     tool_key: 'memory.user_portrait_propose',
@@ -270,7 +270,7 @@ const REGISTRY = Object.freeze([
       source_conversation_id: context.conversation_id || null,
       source_message_id: context.source_turn_id || null,
       source_model: context.model_label || '',
-    }),
+    },context.autonomous_activity===true?context:null),
   }),
   entry({
     tool_key: 'vault.search', display_name: '按词翻看拾潮目录',
