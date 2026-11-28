@@ -186,6 +186,7 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
       for(const [callIndex,call] of requested.entries()){
         const name=call.function.name,a=parseArgs(call);
         let result={ok:false,reason:'unavailable_or_invalid'};
+          let furniture=null;
         if(calls<e.toolBudget&&exposed.has(name)&&!(name==='voice_create'&&voiceAttempts>=e.voiceLimit)&&!(name==='image_generate'&&imageAttempts>=e.imageLimit)){
           await authorize();
           if(!await reserveDreamTool(db,claim,index,callIndex,name,clock()))throw new DOMException('Aborted','AbortError');
@@ -221,7 +222,7 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
               // before dispatch; the registry still validates its own arguments.
               await authorize();
               const callId='dream:'+claim.claimId+':'+index+':'+callIndex;
-              const value=await executeModelTool(db,{...call,id:callId},{...toolContext,tool_call_id:callId,autonomous_event:{step:index,index:callIndex}});
+              const value=await executeModelTool(db,{...call,id:callId},{...toolContext,tool_call_id:callId,autonomous_event:{step:index,index:callIndex},on_tool_run:v=>{furniture=v;}});
               if(name==='library_write'&&value?.note?.id)result.record_id=value.note.id;
               if(['create_moment','create_diary'].includes(name)&&value?.record_id)result.record_id=value.record_id;
               if(['calendar_create','voice_create'].includes(name)&&value?.id)result.record_id=value.id;
@@ -230,7 +231,7 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
               activities.push({kind:name,ok:result.ok});
             }
           }catch{result={ok:false,reason:'tool_failed'};activities.push({kind:name,ok:false});}
-          const receipt={ok:result.ok===true||(name==='dream_read_history'&&Array.isArray(result.turns)&&!result.reason),...(Array.isArray(result.turns)?{count:result.turns.length}:{}),...(result.record_id?{record_id:result.record_id}:{})};
+          const receipt={...(furniture?{furniture}:{}),ok:result.ok===true||(name==='dream_read_history'&&Array.isArray(result.turns)&&!result.reason),...(Array.isArray(result.turns)?{count:result.turns.length}:{}),...(result.record_id?{record_id:result.record_id}:{})};
           if(!await recordDreamTool(db,claim,index,callIndex,receipt,clock()))throw new DOMException('Aborted','AbortError');
         }
         results.push({role:'tool',tool_call_id:call.id,name,content:JSON.stringify(result)});
