@@ -573,9 +573,10 @@ export async function readConversationState(db, id) {
 // A sent message is an actual assistant-only turn, never a hidden user stub.
 // The wake lease and reserved tool event are checked in the same CAS write.
 // No inference is started here. A lost response is not a reason to replay.
-export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()){
+export async function appendDreamMessage(db,claim,step,index,body,now=Date.now(),imageIds=[]){
   if(typeof body!=='string'||!body.trim()||body.length>12000||
       !Number.isSafeInteger(step)||step<0||!Number.isSafeInteger(index)||index<0||
+      !Array.isArray(imageIds)||imageIds.length>12||new Set(imageIds).size!==imageIds.length||imageIds.some(v=>typeof v!=='string'||!/^att_dream_[A-Za-z0-9_.:-]{1,150}$/.test(v))||
       !/^[A-Za-z0-9_.:-]{1,100}$/.test(claim?.claimId||''))return {ok:false,reason:'invalid_message'};
   await ensureChatSchema(db);
   const cid=claim.conversationId,tid='turn_dream_'+claim.claimId+'_'+step+'_'+index,mid='msg_dream_'+claim.claimId+'_'+step+'_'+index;
@@ -587,6 +588,19 @@ export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()
   // turn just because an autonomous tool attempted to append a new message.
   if(state.turns.length>=MAX_TURNS)return {ok:false,reason:'history_capacity'};
   const events=(await db.prepare("SELECT step_index,call_index,tool_name,status,receipt_json FROM dream_tide_tool_events WHERE claim_id=? AND (step_index<? OR (step_index=? AND call_index<?)) ORDER BY step_index,call_index").bind(claim.claimId,step,step,index).all()).results||[];
+  // Media is explicitly selected by the model, not automatically forwarded.
+  // Only originals produced by successful earlier events of this very claim
+  // can move from the independent activity library into a formal message.
+  const attachments=[];
+  for(const imageId of imageIds){
+    const event=events.find(e=>e.tool_name==='image_generate'&&e.status==='completed'&&
+      imageId==='att_dream_'+claim.claimId+'_'+e.step_index+'_'+e.call_index&&
+      e.receipt_json&&JSON.parse(e.receipt_json).record_id===imageId);
+    if(!event)return {ok:false,reason:'image_source_invalid'};
+    const image=await first(db,'SELECT id,name,mime,size,created_at FROM chat_attachments WHERE id=? AND conversation_id=? AND turn_id IS NULL AND kind=\'image\'',[imageId,cid]);
+    if(!image||!['image/png','image/jpeg','image/webp'].includes(image.mime)||!Number.isSafeInteger(image.size)||image.size<1||image.size>8*1024*1024)return {ok:false,reason:'image_unavailable'};
+    attachments.push({id:image.id,type:'image',name:image.name,mime:image.mime,size:image.size,storage_key:'chat-attachment:'+image.id,created_at:iso(image.created_at)});
+  }
   const boundary=events.findLastIndex(e=>e.tool_name==='dream_send_message'&&e.status==='completed');
   const furniture=sanitizeFurnitureRuns(events.slice(boundary+1).flatMap(e=>{
     if(!['completed','failed'].includes(e.status)||!e.receipt_json)return [];
@@ -595,16 +609,23 @@ export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()
   }));
   const stamp=iso(now);
   state.turns.push(normalizeTurn({id:tid,turn_type:'dream_tide',wake_activity_id:claim.claimId,model_id:claim.modelId,user:{active:0,variants:[]},
-    assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:mid,content:body,created_at:stamp,model_id:claim.modelId,generation_source:'dream_tide',finish_reason:'stop',furniture_runs:furniture}]}}}));
+    assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:mid,content:body,created_at:stamp,model_id:claim.modelId,generation_source:'dream_tide',finish_reason:'stop',furniture_runs:furniture,attachments}]}}}));
   state.updated_at=stamp;
-  const result=await run(db,`UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=?
+  const nextState=JSON.stringify(normalizeState(state));
+  const mediaGuard=attachments.map(()=> " AND EXISTS(SELECT 1 FROM chat_attachments WHERE id=? AND conversation_id=? AND turn_id IS NULL AND kind='image' AND mime=? AND size=?)").join('');
+  const statement=db.prepare(`UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=?
     AND EXISTS(SELECT 1 FROM dream_tide_runs r JOIN dream_tide_arms a ON a.conversation_id=r.conversation_id
     JOIN dream_tide_tool_events e ON e.claim_id=r.claim_id JOIN conversations c ON c.id=r.conversation_id
     WHERE r.claim_id=? AND r.conversation_id=? AND r.arm_revision=? AND r.model_id=? AND r.status='running'
     AND a.enabled=1 AND a.revision=r.arm_revision AND json_extract(a.config_json,'$.execution.allowMessage')=1
     AND e.step_index=? AND e.call_index=? AND e.tool_name='dream_send_message' AND e.status='claimed'
-    AND c.user_id='owner' AND c.deleted_at IS NULL AND c.room_type='main' AND c.source='coast' AND c.conversation_kind='chat')`,
-    [JSON.stringify(normalizeState(state)),now,cid,row.state_json,claim.claimId,cid,claim.revision,claim.modelId,step,index]);
+    AND c.user_id='owner' AND c.deleted_at IS NULL AND c.room_type='main' AND c.source='coast' AND c.conversation_kind='chat')`+mediaGuard)
+    .bind(nextState,now,cid,row.state_json,claim.claimId,cid,claim.revision,claim.modelId,step,index,...attachments.flatMap(a=>[a.id,cid,a.mime,a.size]));
+  // D1 batch is atomic. The original is linked only if the exact new message
+  // state exists; the CAS itself checks every selected original is unbound.
+  const result=attachments.length?(await db.batch([statement,...attachments.map(a=>db.prepare(
+    'UPDATE chat_attachments SET turn_id=?,updated_at=? WHERE id=? AND conversation_id=? AND turn_id IS NULL AND EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)'
+  ).bind(tid,now,a.id,cid,cid,nextState))]))[0]:await statement.run();
   if(result.meta?.changes!==1)return {ok:false,reason:'message_write_unconfirmed'};
   await run(db,'UPDATE conversations SET updated_at=MAX(updated_at,?) WHERE id=? AND user_id=? AND deleted_at IS NULL',[now,cid,USER_ID]);
   return {ok:true,record_id:mid,turn_id:tid};
@@ -624,7 +645,7 @@ export async function writeConversationState(db, id, value, {deleteRevision=null
     const next=state.turns.find(v=>v.id===t.id);
     if(!next){if(!allowDelete)throw new ChatStoreError('wake_history_changed','历史中有新到的自主消息，请刷新。',409);continue;}
     const previous=t.assistant.variantsByUserVariant['0']||[],incoming=next.assistant.variantsByUserVariant['0']||[];
-    if(next.turn_type!=='dream_tide'||next.wake_activity_id!==t.wake_activity_id||previous.some(v=>!incoming.some(n=>n.id===v.id&&n.content===v.content&&n.generation_source===v.generation_source)))
+    if(next.turn_type!=='dream_tide'||next.wake_activity_id!==t.wake_activity_id||previous.some(v=>!incoming.some(n=>n.id===v.id&&n.content===v.content&&n.generation_source===v.generation_source&&JSON.stringify(n.attachments||[])===JSON.stringify(v.attachments||[]))))
       throw new ChatStoreError('wake_history_changed','自主消息来源或正文发生变化，请刷新。',409);
   }
   const groupConflict=protectReplyGroupHistory(old,state,{allowDelete});

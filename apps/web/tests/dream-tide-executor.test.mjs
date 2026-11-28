@@ -433,6 +433,35 @@ test('autonomous pixels are opt-in, vision-gated, one-shot, budgeted and absent 
   }
 });
 
+test('wake message explicitly delivers one saved image original, without replay or foreign originals',async()=>{
+  const {writeProfile}=await import('../functions/chat-store.js');
+  const {getChatAttachmentRecord}=await import('../functions/chat-attachments.js');
+  const {generateDreamImage}=await import('../functions/dream-tide-image.js');
+  const imageModel='fixture/paid',bytes=new Uint8Array(24);bytes.set([137,80,78,71,13,10,26,10]);
+  const {db,cid,env,opts}=await fixture({allowImage:true,allowMessage:true,toolBudget:6,tokenBudget:40000});
+  await writeProfile(db,{current_image_model:imageModel,model_box:{image:[imageModel]}});
+  let n=0,imageId;
+  const out=await executeDreamTide({...env,COAST_DREAM_MEDIA_ENABLED:'true',OPENROUTER_API_KEY:'fixture-only'},cid,{
+    ...opts,generateImage:(db,env,a,ctx,o)=>generateDreamImage(db,env,a,ctx,{...o,discover:async()=>[{id:imageModel}],generate:async()=>({bytes,mime:'image/png',provider:'openrouter',requested_model:imageModel})}),
+    invoke:async(_,payload)=>{
+      n++;
+      if(n===1)return response([toolCall('i','image_generate',{prompt:'fixture'})]);
+      if(n===2){
+        imageId=JSON.parse(payload.messages.findLast(m=>m.role==='tool').content).record_id;
+        return response([toolCall('foreign','dream_send_message',{body:'not sent',image_ids:['att_dream_foreign_0_0']}),toolCall('send','dream_send_message',{body:'actual picture',image_ids:[imageId]})]);
+      }
+      if(n===3)return response([toolCall('repeat','dream_send_message',{body:'not sent twice',image_ids:[imageId]})]);
+      return response();
+    }});
+  assert.equal(out.status,'completed');
+  const state=await readConversationState(db,cid),turns=state.turns.filter(t=>t.turn_type==='dream_tide');
+  assert.equal(turns.length,1);
+  const msg=turns[0].assistant.variantsByUserVariant['0'][0];
+  assert.equal(msg.content,'actual picture');assert.equal(msg.attachments.length,1);assert.equal(msg.attachments[0].id,imageId);
+  const original=await getChatAttachmentRecord(db,cid,imageId);
+  assert.equal(original.turn_id,turns[0].id);assert.deepEqual(new Uint8Array(original.data),bytes);
+});
+
 test('authorized recent chat and real autonomous messages enter the shared soil source',async()=>{
   const {env,db,cid,opts}=await fixture({allowMessage:true,includeRecentChat:true,tokenBudget:22000});
   const {visibleCompletedTurns,soilTurnDigest}=await import('../functions/memory/memory-soil-organizer.js');

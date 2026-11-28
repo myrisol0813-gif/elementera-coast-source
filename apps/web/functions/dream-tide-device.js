@@ -132,8 +132,8 @@ async function runDeviceTool(env,claim,actual,call,step,index,now,clock,images){
       const next=await prepareDreamHistoryImage(db,claim,a);
       if(images.some(x=>x.id===next.id)||images.reduce((n,x)=>n+x.bytes,0)+next.bytes>8*1024*1024)result=failure('image_readback_budget');
       else{historyImage=next;result={ok:true,record_id:next.id,readback:'prepared_for_next_request'};}
-    }else if(name==='dream_send_message'&&exact(a,['body'])){
-      result=await appendDreamMessage(db,claim,step,index,a.body,now);
+    }else if(name==='dream_send_message'&&(exact(a,['body'])||exact(a,['body','image_ids']))){
+      result=await appendDreamMessage(db,claim,step,index,a.body,now,Object.hasOwn(a,'image_ids')?a.image_ids:[]);
     }else if(name==='dream_write_note'&&exact(a,['body'])){
       result={ok:await writeDreamNote(db,claim,a.body,now)};
     }else if(name==='dream_schedule_extra'&&exact(a,['at'])&&typeof a.at==='string'&&/(Z|[+-]\d{2}:\d{2})$/.test(a.at)){
