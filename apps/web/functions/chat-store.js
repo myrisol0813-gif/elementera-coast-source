@@ -569,6 +569,40 @@ export async function readConversationState(db, id) {
   }
 }
 
+
+// A sent message is an actual assistant-only turn, never a hidden user stub.
+// The wake lease and reserved tool event are checked in the same CAS write.
+// No inference is started here. A lost response is not a reason to replay.
+export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()){
+  if(typeof body!=='string'||!body.trim()||body.length>12000||
+      !Number.isSafeInteger(step)||step<0||!Number.isSafeInteger(index)||index<0||
+      !/^[A-Za-z0-9_.:-]{1,100}$/.test(claim?.claimId||''))return {ok:false,reason:'invalid_message'};
+  await ensureChatSchema(db);
+  const cid=claim.conversationId,tid='turn_dream_'+claim.claimId+'_'+step+'_'+index,mid='msg_dream_'+claim.claimId+'_'+step+'_'+index;
+  const row=await first(db,'SELECT state_json FROM conversation_states WHERE conversation_id=?',[cid]);
+  if(!row?.state_json)return {ok:false,reason:'history_missing'};
+  const state=normalizeState(JSON.parse(row.state_json));
+  if(state.turns.some(t=>t.id===tid||[...t.user.variants,...Object.values(t.assistant.variantsByUserVariant).flat()].some(v=>v.id===mid)))return {ok:false,reason:'message_already_exists'};
+  // The existing history envelope is bounded. Never silently evict an old
+  // turn just because an autonomous tool attempted to append a new message.
+  if(state.turns.length>=MAX_TURNS)return {ok:false,reason:'history_capacity'};
+  const stamp=iso(now);
+  state.turns.push(normalizeTurn({id:tid,turn_type:'dream_tide',wake_activity_id:claim.claimId,model_id:claim.modelId,user:{active:0,variants:[]},
+    assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:mid,content:body,created_at:stamp,model_id:claim.modelId,generation_source:'dream_tide',finish_reason:'stop'}]}}}));
+  state.updated_at=stamp;
+  const result=await run(db,`UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=?
+    AND EXISTS(SELECT 1 FROM dream_tide_runs r JOIN dream_tide_arms a ON a.conversation_id=r.conversation_id
+    JOIN dream_tide_tool_events e ON e.claim_id=r.claim_id JOIN conversations c ON c.id=r.conversation_id
+    WHERE r.claim_id=? AND r.conversation_id=? AND r.arm_revision=? AND r.model_id=? AND r.status='running'
+    AND a.enabled=1 AND a.revision=r.arm_revision AND json_extract(a.config_json,'$.execution.allowMessage')=1
+    AND e.step_index=? AND e.call_index=? AND e.tool_name='dream_send_message' AND e.status='claimed'
+    AND c.user_id='owner' AND c.deleted_at IS NULL AND c.room_type='main' AND c.source='coast' AND c.conversation_kind='chat')`,
+    [JSON.stringify(normalizeState(state)),now,cid,row.state_json,claim.claimId,cid,claim.revision,claim.modelId,step,index]);
+  if(result.meta?.changes!==1)return {ok:false,reason:'message_write_unconfirmed'};
+  await run(db,'UPDATE conversations SET updated_at=MAX(updated_at,?) WHERE id=? AND user_id=? AND deleted_at IS NULL',[now,cid,USER_ID]);
+  return {ok:true,record_id:mid,turn_id:tid};
+}
+
 export async function writeConversationState(db, id, value, {deleteRevision=null}={}) {
   await ensureChatSchema(db);
   const conversationId = sanitizeId(id, 'conversation');
@@ -578,6 +612,14 @@ export async function writeConversationState(db, id, value, {deleteRevision=null
   if(!previous?.state_json)throw new ChatStoreError('conversation_state_missing','聊天记录不存在，未创建替代数据。',409);
   const old=normalizeState(JSON.parse(previous.state_json));
   const allowDelete=deleteRevision!==null&&deleteRevision===old.updated_at;
+  // Stale or older clients may not accidentally erase sent wake messages.
+  for(const t of old.turns.filter(t=>t.turn_type==='dream_tide')){
+    const next=state.turns.find(v=>v.id===t.id);
+    if(!next){if(!allowDelete)throw new ChatStoreError('wake_history_changed','历史中有新到的自主消息，请刷新。',409);continue;}
+    const previous=t.assistant.variantsByUserVariant['0']||[],incoming=next.assistant.variantsByUserVariant['0']||[];
+    if(next.turn_type!=='dream_tide'||next.wake_activity_id!==t.wake_activity_id||previous.some(v=>!incoming.some(n=>n.id===v.id&&n.content===v.content&&n.generation_source===v.generation_source)))
+      throw new ChatStoreError('wake_history_changed','自主消息来源或正文发生变化，请刷新。',409);
+  }
   const groupConflict=protectReplyGroupHistory(old,state,{allowDelete});
   if(groupConflict)throw new ChatStoreError(groupConflict,'连续回复历史已经变化；请刷新后按整组操作。',409);
   const conflict=protectImageHistory(old,state,{allowDelete});
