@@ -108,6 +108,7 @@ function parseCalls(value){
   }
   return calls;
 }
+import {appendDreamMessage} from './chat-store.js';
 async function runDeviceTool(env,claim,actual,call,step,index,now,clock){
   const db=env.COAST_CHAT_DB,cid=claim.conversationId,e=actual.execution,name=call.name,a=call.parsed;
   const {toolContext,imageModel,commonNames,allowed}=await buildDreamToolContext(env,claim,actual,claim.startedAt);
@@ -118,6 +119,8 @@ async function runDeviceTool(env,claim,actual,call,step,index,now,clock){
     if(name==='dream_read_history'&&exact(a,['mode','start','count'])){
       const previous=await previousDream(db,claim);
       result=await readDreamHistory(db,cid,{...a,since:previous?.started_at??null,until:claim.startedAt,maxTurns:e.readTurns});
+    }else if(name==='dream_send_message'&&exact(a,['body'])){
+      result=await appendDreamMessage(db,claim,step,index,a.body,now);
     }else if(name==='dream_write_note'&&exact(a,['body'])){
       result={ok:await writeDreamNote(db,claim,a.body,now)};
     }else if(name==='dream_schedule_extra'&&exact(a,['at'])&&typeof a.at==='string'&&/(Z|[+-]\d{2}:\d{2})$/.test(a.at)){
