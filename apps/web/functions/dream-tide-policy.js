@@ -15,7 +15,7 @@ export const DREAM_TOOL_GROUPS=Object.freeze({
   allowMemoryCandidate:['dream_memory_candidate'],
   allowMessage:['dream_send_message'],
 });
-export const DREAM_CONTEXT_FLAGS=Object.freeze(['includeRecentChat','includeCustom','includeUserPortrait','includeSelfPortrait','includeConversationCount','includeWeather','includeCalendar','includeSteps','includeAppUsage','allowImageReadback']);
+export const DREAM_CONTEXT_FLAGS=Object.freeze(['includeRecentChat','includeSoil','includeRecall','includeWorldbook','includeCustom','includeUserPortrait','includeSelfPortrait','includeConversationCount','includeWeather','includeCalendar','includeSteps','includeAppUsage','allowImageReadback']);
 export const DREAM_TOOL_FLAGS=Object.freeze(Object.keys(DREAM_TOOL_GROUPS));
 export function dreamToolAllowed(config,name){
   const e=config?.execution||{};
