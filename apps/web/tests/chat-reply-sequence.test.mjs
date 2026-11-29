@@ -152,6 +152,11 @@ assert.deepEqual(runResult,{status:'completed',saved:2});
 assert.deepEqual(invoked,[[],['runner text 0']]);
 assert.deepEqual(events.map(e=>e[0]),['reply_group_start','reply_begin','reply_delta','reply_committed','reply_begin','reply_delta','reply_committed']);
 assert.deepEqual(events.filter(e=>e[0]==='reply_committed').map(e=>e[1].history.turns[0].assistant.variantsByUserVariant['0'].filter(v=>v.reply_sequence?.id===third.sequenceId).length),[1,2]);
+const revisionReceipts=events.filter(e=>e[0]==='reply_committed').map(e=>e[1].history.history_revision);
+assert.equal(revisionReceipts.length,2);
+for(const revision of revisionReceipts)assert.match(revision,/^[a-f0-9]{64}$/);
+assert.notEqual(revisionReceipts[0],revisionReceipts[1]);
+assert.equal(revisionReceipts.at(-1),(await readConversationState(db,third.conversationId,{withRevision:true})).revision);
 
 // HTTP route invokes the actual formal-provider adapter with a synthetic
 // provider. Verify the next independent request reads the first saved reply.
