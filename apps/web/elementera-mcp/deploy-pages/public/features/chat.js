@@ -1,3 +1,4 @@
+import {createHistoryBrowsePanel} from './chat/history-browse-panel.js';
 import { API, requestJson } from '../core/api.js';
 import { q, qa, sanitizeId, escapeHtml, escapeAttribute } from '../core/dom.js';
 import { icon } from '../core/icons.js';
@@ -33,6 +34,7 @@ const HANDLER_NAMES = Object.freeze({
 });
 
 export function createChat({ storage, toast, dogtalk, router }) {
+  const historyBrowser=createHistoryBrowsePanel();
   const layoutKey='coast.sidebar.partition-layout.v1';
   let layout={};
   try { layout=JSON.parse(localStorage.getItem(layoutKey)||'{}')||{}; } catch { /* display preferences only */ }
@@ -541,6 +543,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
     handleInput,
     handleChange,
   } = createChatActions({
+    browseHistory: id=>{closeMenu();const c=runtime.conversations.find(x=>x.id===id);if(c)return historyBrowser.open(id,c.title);},
     recoverHistory,
     runtime,
     ui,
@@ -708,6 +711,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
   }
 
   function destroy() {
+    historyBrowser.close();
     closeMenu();
     windowSettings.close();
   }

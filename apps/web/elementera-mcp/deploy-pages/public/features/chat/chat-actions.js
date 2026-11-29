@@ -10,6 +10,7 @@ import {
 } from '../chat-state.js';
 
 export function createChatActions({
+  browseHistory,
   recoverHistory,
   runtime,
   ui,
@@ -116,6 +117,7 @@ export function createChatActions({
     if (['attachments-menu', 'attachment-image', 'attachment-file', 'attachment-remove'].includes(name)) {
       return attachments?.handleAction?.(name, target);
     }
+    if (name === 'browse-history') return browseHistory?.(conversationId);
     if (name === 'menu') return toggleMenu(conversationId);
     if (name === 'open') return loadConversation(conversationId);
     if (name === 'rename') return renameConversation(conversationId).catch((error) => toast(`改名失败：${error.message}`));

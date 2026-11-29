@@ -195,3 +195,8 @@
 .rikka-preview-row details { margin-top:6px; }
 .rikka-preview-content h4 { margin:14px 0 6px; }
 .rikka-preview-info { margin:12px 0; }
+
+.history-browse-panel .history-browse-message { display:block; margin:6px 0; }
+.history-browse-panel .history-browse-message p { white-space:pre-wrap; overflow-wrap:anywhere; margin:6px 0; }
+.history-browse-panel .history-browse-detail { max-height:40dvh; overflow:auto; }
+.history-browse-panel .rikka-preview-rows { max-height:28dvh; }

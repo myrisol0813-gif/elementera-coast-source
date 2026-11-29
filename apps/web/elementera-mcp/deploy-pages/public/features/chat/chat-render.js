@@ -91,6 +91,7 @@ export function conversationRow(conversation, runtime, roomTypeLabels) {
     <button class="conversation-more" type="button" data-action="chat:menu" data-id="${escapeAttribute(conversation.id)}" aria-label="窗口操作" aria-expanded="false">${icon('more')}</button>
     <div class="conversation-menu" data-conversation-menu hidden>
       <button type="button" data-action="chat:rename" data-id="${escapeAttribute(conversation.id)}">改名</button>
+      <button type="button" data-action="chat:browse-history" data-id="${escapeAttribute(conversation.id)}">浏览历史（只读）</button>
       ${move}
       ${projectMove}
       <button class="danger" type="button" data-action="chat:delete-conversation" data-id="${escapeAttribute(conversation.id)}">删除</button>

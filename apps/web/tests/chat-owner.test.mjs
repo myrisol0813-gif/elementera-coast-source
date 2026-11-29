@@ -293,3 +293,19 @@ console.log('chat-owner: ok');
   assert.equal(reopened.list('cv.other').length,1);
   assert.throws(()=>createHistoryRecovery({...storage,setItem(){throw Error('quota');}},'full').stage('cv',snapshot('unsaved')),/quota/);
 }
+
+{
+  const {createHistoryBrowsePanel}=await import('../elementera-mcp/deploy-pages/public/features/chat/history-browse-panel.js');
+  let reads=0,turnReads=0,signal;
+  const p=createHistoryBrowsePanel({documentRef:document,readerFactory:id=>{
+    assert.equal(id,'conversation-1');
+    return {page:async opts=>{reads++;signal=opts.signal;return {history_revision:'a'.repeat(64),total_turns:1,next_before:null,turns:[{position:0,byte_length:10,turn_id:'t'}]};},turn:async()=>{turnReads++;return {user:{variants:[{content:'<img src=x onerror=alert(1)>'}]},assistant:{variantsByUserVariant:{0:[{content:'reply'}]}}};}};
+  }});
+  await p.open('conversation-1','Fixture');
+  const dlg=document.querySelector('.history-browse-panel');assert.ok(dlg);
+  assert.equal(reads,1);assert.equal(turnReads,0);
+  dlg.querySelector('.rikka-preview-rows button').click();
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(turnReads,1);assert.ok(dlg.textContent.includes('<img src=x onerror=alert(1)>'));assert.equal(dlg.querySelector('img'),null);
+  p.close();assert.equal(signal.aborted,true);assert.equal(document.querySelector('.history-browse-panel'),null);
+}

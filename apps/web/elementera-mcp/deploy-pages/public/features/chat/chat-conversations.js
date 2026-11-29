@@ -169,6 +169,7 @@ export function createChatConversations({
 
   function saveHistory(conversationId, value, {deleteRevision=null}={}) {
     if (runtime.deletedIds.has(conversationId)) return Promise.resolve();
+    if(value?.read_only===true||value?.complete===false)return Promise.reject(Object.assign(new Error('只读分页历史不能保存为完整记录。'),{type:'history_partial',status:409}));
     const snapshot = normalizeState(value);
     runtime.histories.set(conversationId, snapshot);
     const initialRevision=snapshot.history_revision||null;
