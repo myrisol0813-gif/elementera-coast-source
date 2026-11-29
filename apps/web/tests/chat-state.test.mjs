@@ -773,6 +773,41 @@ assert.equal(normalizeServerHistory(retryHistory).turns[0].assistant.variantsByU
   await assert.rejects(()=>direct('UPDATE coast_history_inc_heads SET revision=? WHERE conversation_id=?','wrong',freeze.target_id),/history_frozen_rehearsal/);
   await assert.rejects(()=>direct('DELETE FROM coast_history_cutover_bindings WHERE migration_id=?',args.migrationId),/history_frozen_rehearsal/);
   assert.equal((await inspectHistoryCutoverCandidate(db,args)).target_revision,freeze.target_revision);
+
+  const {selectFrozenHistoryReadSide,readFrozenHistoryPage,readFrozenHistoryTurn}=await import('../functions/chat-history-cutover.js');
+  const oldView={conversationId:cv.id,token:freeze.token,selectionEpoch:freeze.selection_epoch};
+  const oldPage=await readFrozenHistoryPage(db,oldView);
+  const oldTurn=await readFrozenHistoryTurn(db,oldView,'bridge-turn');
+  assert.equal(oldPage.read_side,'legacy');
+  await assert.rejects(()=>selectFrozenHistoryReadSide(db,oldView,'legacy'),/cutover_selection_already_active/);
+  const selected=await selectFrozenHistoryReadSide(db,oldView,'incremental');
+  assert.equal(selected.publication_allowed,false);assert.equal(selected.read_only,true);
+  const newView={...oldView,selectionEpoch:selected.selection_epoch};
+  await assert.rejects(()=>readFrozenHistoryPage(db,oldView),/cutover_selection_changed/);
+  const newPage=await readFrozenHistoryPage(db,newView);
+  const newTurn=await readFrozenHistoryTurn(db,newView,'bridge-turn');
+  assert.equal(newPage.read_side,'incremental');
+  assert.deepEqual(newPage.turns,oldPage.turns);assert.deepEqual(newPage.header,oldPage.header);
+  assert.deepEqual(newTurn.turn,oldTurn.turn);assert.equal(newTurn.position,oldTurn.position);
+  await assert.rejects(()=>readFrozenHistoryTurn(db,newView,'missing'),/incremental_turn_missing/);
+  await assert.rejects(()=>releaseHistoryFreezeRehearsal(db,cv.id,freeze.token),/cutover_freeze_not_owned/);
+  const prepareRead=db.prepare.bind(db);let rolled=false,back;
+  db.prepare=sql=>{
+    const stmt=prepareRead(sql);
+    if(!rolled&&sql.startsWith('SELECT t.turn_id,t.position,o.byte_length')){
+      const bind=stmt.bind.bind(stmt);
+      stmt.bind=(...params)=>{const bound=bind(...params),all=bound.all.bind(bound);bound.all=async()=>{rolled=true;back=await selectFrozenHistoryReadSide(db,newView,'legacy');return all();};return bound;};
+    }
+    return stmt;
+  };
+  try{await assert.rejects(()=>readFrozenHistoryPage(db,newView),/cutover_selection_changed/);}
+  finally{db.prepare=prepareRead;}
+  assert.equal(rolled,true);
+  const rollbackView={...oldView,selectionEpoch:back.selection_epoch};
+  assert.deepEqual((await readFrozenHistoryPage(db,rollbackView)).turns,oldPage.turns);
+  await assert.rejects(()=>selectFrozenHistoryReadSide(db,newView,'legacy'),/cutover_selection_changed/);
+  await assert.rejects(()=>readFrozenHistoryPage(db,oldView),/cutover_selection_changed/);
+
   const unrelated=await createConversation(db,'Unfrozen fixture','main');
   const otherClaim=await acquireSingleChatRun(db,unrelated.id);assert.ok(otherClaim);await releaseSingleChatRun(db,otherClaim);
   await assert.rejects(()=>releaseHistoryFreezeRehearsal(db,cv.id,'wrong-token'),/cutover_freeze_not_owned/);

@@ -1,7 +1,8 @@
 // EC-27 bridge from the existing canonical V4 row to a verified rehearsal.
-// No route registers this module. Preflight is read-only; optional disposable freeze never switches authority.
+// No route registers this module. Preflight and read selection are disposable rehearsals; no live authority switch.
 import {digestBytes} from './coast-archive-v2-chunks.js';
-import {beginHistoryShadow} from './chat-history-shadow.js';
+import {beginHistoryShadow,planHistorySegments} from './chat-history-shadow.js';
+import {readIncrementalPage,readIncrementalTurn} from './chat-history-incremental.js';
 import {readVerifiedHistoryMigrationRehearsal} from './chat-history-migration.js';
 const check=(ok,code)=>{if(!ok)throw Error(code);};
 const validId=x=>typeof x==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(x);
@@ -71,7 +72,7 @@ export async function inspectHistoryCutoverCandidate(db,{conversationId,expected
 // Explicit disposable-database setup only. Never called by live schema initialization.
 // SQLite triggers cover direct SQL writers, not just callers of chat-store.js.
 export async function installHistoryFreezeRehearsal(db){
-  await db.prepare('CREATE TABLE IF NOT EXISTS coast_history_freeze_rehearsal (conversation_id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, source_revision TEXT NOT NULL, migration_id TEXT NOT NULL UNIQUE, target_revision TEXT NOT NULL, shadow_id TEXT NOT NULL UNIQUE, target_id TEXT NOT NULL UNIQUE)').run();
+  await db.prepare('CREATE TABLE IF NOT EXISTS coast_history_freeze_rehearsal (conversation_id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, source_revision TEXT NOT NULL, migration_id TEXT NOT NULL UNIQUE, target_revision TEXT NOT NULL, shadow_id TEXT NOT NULL UNIQUE, target_id TEXT NOT NULL UNIQUE, read_side TEXT NOT NULL, selection_epoch TEXT NOT NULL)').run();
   const frozen=(side,col)=>'EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal f WHERE f.conversation_id='+side+'.'+col+')';
   const specs=[];
   for(const [table,col] of [['conversation_states','conversation_id'],['conversations','id']]){
@@ -105,8 +106,8 @@ export async function acquireHistoryFreezeRehearsal(db,args){
   const token=crypto.randomUUID();
   // The old row and activity ledgers are checked again atomically at admission.
   // Bind the independently verified migration to the exact window, not only its digest.
-  const result=await db.prepare(`INSERT OR IGNORE INTO coast_history_freeze_rehearsal(conversation_id,token,source_revision,migration_id,target_revision,shadow_id,target_id)
-    SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM conversations c JOIN conversation_states s ON s.conversation_id=c.id
+  const result=await db.prepare(`INSERT OR IGNORE INTO coast_history_freeze_rehearsal(conversation_id,token,source_revision,migration_id,target_revision,shadow_id,target_id,read_side,selection_epoch)
+    SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM conversations c JOIN conversation_states s ON s.conversation_id=c.id
       WHERE c.id=? AND c.user_id='owner' AND c.deleted_at IS NULL AND s.state_json=?)
     AND NOT EXISTS(SELECT 1 FROM chat_single_runs WHERE conversation_id=?)
     AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running')
@@ -118,13 +119,69 @@ export async function acquireHistoryFreezeRehearsal(db,args){
       JOIN coast_history_shadow_roots r ON r.conversation_id=m.source_id AND r.source_revision=m.source_revision AND r.epoch=m.source_epoch
       JOIN coast_history_shadow_verified sv ON sv.conversation_id=r.conversation_id AND sv.source_revision=r.source_revision AND sv.epoch=r.epoch
       WHERE b.conversation_id=? AND m.migration_id=? AND m.source_id=? AND m.target_id=? AND m.source_revision=? AND m.target_revision=? AND m.complete=1 AND m.cancelled=0 AND v.verified=1 AND v.failed=0 AND v.checked_turns=m.total_turns)`)
-      .bind(conversationId,token,expectedRevision,migrationId,candidate.target_revision,candidate.shadow_id,candidate.target_id,conversationId,source.raw,conversationId,conversationId,conversationId,conversationId,migrationId,candidate.shadow_id,candidate.target_id,expectedRevision,candidate.target_revision).run();
+      .bind(conversationId,token,expectedRevision,migrationId,candidate.target_revision,candidate.shadow_id,candidate.target_id,'legacy',token,conversationId,source.raw,conversationId,conversationId,conversationId,conversationId,migrationId,candidate.shadow_id,candidate.target_id,expectedRevision,candidate.target_revision).run();
   check(result.meta?.changes===1,'cutover_freeze_conflict');
-  return {...candidate,token,write_freeze_acquired:true,publication_allowed:false};
+  return {...candidate,token,selection_epoch:token,read_side:'legacy',write_freeze_acquired:true,publication_allowed:false};
 }
 export async function releaseHistoryFreezeRehearsal(db,conversationId,token){
   check(validId(conversationId)&&validId(token),'cutover_invalid_freeze');
-  const result=await db.prepare('DELETE FROM coast_history_freeze_rehearsal WHERE conversation_id=? AND token=?').bind(conversationId,token).run();
+  const result=await db.prepare("DELETE FROM coast_history_freeze_rehearsal WHERE conversation_id=? AND token=? AND read_side='legacy'").bind(conversationId,token).run();
   check(result.meta?.changes===1,'cutover_freeze_not_owned');
   return {conversation_id:conversationId,released:true,rehearsal_only:true};
+}
+
+async function selectedFreeze(db,{conversationId,token,selectionEpoch}){
+  check(validId(conversationId)&&validId(token)&&validId(selectionEpoch),'cutover_invalid_selection');
+  const row=await db.prepare('SELECT * FROM coast_history_freeze_rehearsal WHERE conversation_id=? AND token=? AND selection_epoch=?').bind(conversationId,token,selectionEpoch).first();
+  check(row&&['legacy','incremental'].includes(row.read_side),'cutover_selection_changed');
+  return row;
+}
+// Disposable immutable read view; live chat routes never consult this pointer.
+export async function selectFrozenHistoryReadSide(db,args,side){
+  check(['legacy','incremental'].includes(side),'cutover_invalid_selection');
+  const row=await selectedFreeze(db,args);
+  check(row.read_side!==side,'cutover_selection_already_active');
+  if(side==='incremental'){
+    const receipt=await inspectHistoryCutoverCandidate(db,{conversationId:row.conversation_id,expectedRevision:row.source_revision,migrationId:row.migration_id});
+    check(receipt.target_id===row.target_id&&receipt.shadow_id===row.shadow_id&&receipt.target_revision===row.target_revision,'cutover_candidate_changed');
+  }
+  const epoch=crypto.randomUUID();
+  const result=await db.prepare('UPDATE coast_history_freeze_rehearsal SET read_side=?,selection_epoch=? WHERE conversation_id=? AND token=? AND selection_epoch=? AND read_side=?').bind(side,epoch,row.conversation_id,row.token,row.selection_epoch,row.read_side).run();
+  check(result.meta?.changes===1,'cutover_selection_changed');
+  return {conversation_id:row.conversation_id,token:row.token,selection_epoch:epoch,read_side:side,rehearsal_only:true,read_only:true,publication_allowed:false};
+}
+export async function readFrozenHistoryPage(db,args,{before=null,limit=50}={}){
+  const row=await selectedFreeze(db,args);
+  check(Number.isSafeInteger(limit)&&limit>=1&&limit<=100,'invalid_incremental_page_limit');
+  let page,header;
+  if(row.read_side==='incremental'){
+    const verified=await readVerifiedHistoryMigrationRehearsal(db,row.migration_id);
+    check(verified.target_id===row.target_id&&verified.target_revision===row.target_revision,'cutover_candidate_changed');
+    page=await readIncrementalPage(db,row.target_id,{revision:row.target_revision,before,limit});
+    header=verified.header;
+  }else{
+    const source=await legacySnapshot(db,row.conversation_id,row.source_revision);
+    const plan=await planHistorySegments(source.raw);
+    const end=before===null?plan.turns.length:before;
+    check(Number.isSafeInteger(end)&&end>=0&&end<=plan.turns.length,'invalid_incremental_cursor');
+    const start=Math.max(0,end-limit);
+    page={total_turns:plan.turns.length,next_before:start>0?start:null,turns:plan.turns.slice(start,end).map(t=>({turn_id:t.id,position:t.position,byte_length:t.bytes,sha256:t.sha256,part_count:t.parts}))};
+    header=JSON.parse(plan.header_json);
+  }
+  await selectedFreeze(db,args);
+  return {selection_epoch:row.selection_epoch,read_side:row.read_side,total_turns:page.total_turns,next_before:page.next_before,turns:page.turns,header,rehearsal_only:true,read_only:true};
+}
+export async function readFrozenHistoryTurn(db,args,turnId){
+  check(typeof turnId==='string'&&turnId.length>0&&turnId.length<=200,'invalid_incremental_read');
+  const row=await selectedFreeze(db,args);
+  let result;
+  if(row.read_side==='incremental')result=await readIncrementalTurn(db,row.target_id,row.target_revision,turnId);
+  else{
+    const source=await legacySnapshot(db,row.conversation_id,row.source_revision);
+    const turns=JSON.parse(source.raw).turns,position=turns.findIndex(t=>t.id===turnId);
+    check(position>=0,'incremental_turn_missing');
+    result={position,turn:turns[position]};
+  }
+  await selectedFreeze(db,args);
+  return {selection_epoch:row.selection_epoch,read_side:row.read_side,position:result.position,turn:result.turn,rehearsal_only:true,read_only:true};
 }
