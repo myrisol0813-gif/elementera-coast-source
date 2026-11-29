@@ -255,3 +255,31 @@ for(const vision of [true,false,null]){
   assert.equal(saved.attachments.length,1);
   assert.deepEqual(new Uint8Array((await getChatAttachmentRecord(jobDb,c.id,saved.attachments[0].id)).data),generatedPng);
 }
+
+
+{
+  const {privateMediaResponse}=await import('../functions/private-media-response.js');
+  const svg=new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+  for(const mime of ['image/svg+xml','text/html','image/png','image/jpeg','image/webp']){
+    const response=privateMediaResponse(svg,{mime,name:'测试.svg'});
+    assert.equal(response.headers.get('Content-Type'),'application/octet-stream');
+    assert.match(response.headers.get('Content-Disposition'),/^attachment;/);
+    assert.match(response.headers.get('Content-Disposition'),/filename\*=UTF-8''/);
+    assert.match(response.headers.get('Cache-Control'),/no-store/);
+    assert.equal(response.headers.get('X-Content-Type-Options'),'nosniff');
+    assert.equal(response.headers.get('Cross-Origin-Resource-Policy'),'same-origin');
+    assert.match(response.headers.get('Content-Security-Policy'),/sandbox/);
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()),svg);
+  }
+  const png=Uint8Array.from([137,80,78,71,13,10,26,10,0]);
+  const response=privateMediaResponse(png,{mime:'image/png',name:'图.png'});
+  assert.equal(response.headers.get('Content-Type'),'image/png');
+  assert.match(response.headers.get('Content-Disposition'),/^inline;/);
+  assert.match(response.headers.get('Cache-Control'),/no-store/);
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()),png);
+  assert.match(privateMediaResponse(png,{mime:'image/png',allowInline:false}).headers.get('Content-Disposition'),/^attachment;/);
+  const {renderMessageAttachments}=await import('../elementera-mcp/deploy-pages/public/features/chat/chat-attachments.js');
+  const card=renderMessageAttachments([{id:'svg',type:'image',mime:'image/svg+xml',name:'test.svg'}],'fixture');
+  assert.ok(card.includes('download'));
+  assert.ok(!card.includes('<img'));
+}
