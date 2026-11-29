@@ -109,9 +109,18 @@ class CoastApiClient(
     }
 
     suspend fun logout(session: AuthSession?) {
-        val builder = Request.Builder().url(config.url("/logout")).get()
-        session?.cookieHeader?.let { builder.header("Cookie", it) }
-        runCatching { execute(builder.build()) { Unit } }
+        if (session == null || config.localTransport != null) return
+        val request = Request.Builder().url(config.url("/logout")).get()
+            .header("Cookie", session.cookieHeader).build()
+        execute(request) { response ->
+            if (response.code !in 300..399) throw responseError(response)
+            val cleared = response.headers.values("Set-Cookie").any { value ->
+                value.substringBefore(';').trim() == "${AndroidKeystoreAuthStore.COOKIE_NAME}=" &&
+                    value.split(';').any { it.trim().equals("Max-Age=0", ignoreCase = true) }
+            }
+            if (response.header("Location") != "/login" || !cleared)
+                throw CoastApiException(CoastApiErrorKind.Decode, "logout_unconfirmed", "服务器尚未确认退出，请重试。", response.code)
+        }
     }
 
 
