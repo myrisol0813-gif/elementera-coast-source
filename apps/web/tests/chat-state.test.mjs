@@ -408,3 +408,47 @@ assert.equal(normalizeServerHistory(retryHistory).turns[0].assistant.variantsByU
   assert.deepEqual(await publishIncrementalOperation(db,id,'first'),r1);
   assert.equal(db.database.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='conversation_states'").get().n,0);
 }
+
+{
+  const {D1Database}=await import('./d1-helper.mjs');
+  const {beginIncrementalRehearsal,stageIncrementalOperation,publishIncrementalOperation,readIncrementalTurn,readIncrementalPage}=await import('../functions/chat-history-incremental.js');
+  const db=new D1Database(),id='incremental-identity-page';
+  let revision=(await beginIncrementalRehearsal(db,id)).revision;
+  const send=async(operationId,kind,turnId,turn)=>{
+    const op={operationId,baseRevision:revision,kind,turnId,turn};
+    const staged=await stageIncrementalOperation(db,id,op,kind==='delete'?null:0);
+    for(let i=1;i<staged.part_count;i++)await stageIncrementalOperation(db,id,op,i);
+    revision=(await publishIncrementalOperation(db,id,operationId)).revision;
+  };
+  const ordinary=i=>({id:'t-'+i,user:{variants:[{id:'u-'+i,content:'text'}]},assistant:{variantsByUserVariant:{0:[{id:'a-'+i,content:'reply'}]}}});
+  for(let i=0;i<12;i++)await send('append-'+i,'append','t-'+i,ordinary(i));
+  const branch={id:'branch',user:{variants:[{id:'u-first',content:'first'},{id:'u-second',content:'second'}]},assistant:{variantsByUserVariant:{0:[{id:'a-first',content:'first reply'}],1:[{id:'a-second',content:'second reply'}]}}};
+  await send('branch','append','branch',branch);
+  const beforeEdit=revision;
+  const moved=structuredClone(branch);
+  moved.assistant.variantsByUserVariant={0:[{id:'a-second',content:'wrong parent'}],1:[]};
+  await assert.rejects(()=>send('wrong-parent','replace','branch',moved),/incremental_publish_conflict/);
+  assert.equal(revision,beforeEdit);
+  const role=structuredClone(branch);
+  role.user.variants[0].id='a-first';role.assistant.variantsByUserVariant[0]=[];
+  await assert.rejects(()=>send('wrong-role','replace','branch',role),/incremental_publish_conflict/);
+  const shifted={...branch,user:{variants:[branch.user.variants[1]]},assistant:{variantsByUserVariant:{0:branch.assistant.variantsByUserVariant[1]}}};
+  await send('shift-index','replace','branch',shifted);
+  assert.deepEqual((await readIncrementalTurn(db,id,revision,'branch')).turn,shifted);
+  // Userless autonomous turns have a reserved empty parent identity.
+  const dream={id:'dream',turn_type:'dream_tide',user:{variants:[]},assistant:{variantsByUserVariant:{0:[{id:'dream-a',content:'awake'}]}}};
+  await send('dream','append','dream',dream);
+  await send('delete-2','delete','t-2');await send('delete-8','delete','t-8');
+  let cursor=null,seen=[];
+  do{
+    const page=await readIncrementalPage(db,id,{revision,before:cursor,limit:3});
+    assert.equal(page.total_turns,12);assert.equal(page.metadata_only,true);
+    assert.ok(page.turns.every(t=>!Object.hasOwn(t,'turn')&&t.byte_length>0));
+    seen.unshift(...page.turns.map(t=>t.turn_id));cursor=page.next_before;
+  }while(cursor!==null);
+  assert.deepEqual(seen,[...Array.from({length:12},(_,i)=>'t-'+i).filter(t=>!['t-2','t-8'].includes(t)),'branch','dream']);
+  await assert.rejects(()=>readIncrementalPage(db,id,{revision,before:15}),/invalid_incremental_cursor/);
+  await assert.rejects(()=>readIncrementalPage(db,id,{revision,limit:101}),/invalid_incremental_page_limit/);
+  const stale=revision;await send('append-extra','append','t-99',ordinary(99));
+  await assert.rejects(()=>readIncrementalPage(db,id,{revision:stale}),/incremental_base_changed/);
+}

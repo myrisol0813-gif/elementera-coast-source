@@ -15,7 +15,7 @@ async function schema(db){
     'CREATE TABLE IF NOT EXISTS coast_history_inc_ops (conversation_id TEXT NOT NULL, op_id TEXT NOT NULL, base_revision TEXT NOT NULL, kind TEXT NOT NULL, turn_id TEXT NOT NULL, byte_length INTEGER NOT NULL, sha256 TEXT NOT NULL, part_count INTEGER NOT NULL, message_ids TEXT NOT NULL, published_revision TEXT, PRIMARY KEY(conversation_id,op_id))',
     'CREATE TABLE IF NOT EXISTS coast_history_inc_parts (conversation_id TEXT NOT NULL, op_id TEXT NOT NULL, part_index INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(conversation_id,op_id,part_index))',
     'CREATE TABLE IF NOT EXISTS coast_history_inc_turns (conversation_id TEXT NOT NULL, turn_id TEXT NOT NULL, position INTEGER NOT NULL, op_id TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(conversation_id,turn_id), UNIQUE(conversation_id,position))',
-    'CREATE TABLE IF NOT EXISTS coast_history_inc_message_ids (conversation_id TEXT NOT NULL, message_id TEXT NOT NULL, turn_id TEXT NOT NULL, PRIMARY KEY(conversation_id,message_id))'
+    'CREATE TABLE IF NOT EXISTS coast_history_inc_message_ids (conversation_id TEXT NOT NULL, message_id TEXT NOT NULL, turn_id TEXT NOT NULL, role TEXT NOT NULL, parent_id TEXT NOT NULL, PRIMARY KEY(conversation_id,message_id))'
   ])await db.prepare(sql).run();
 }
 export async function beginIncrementalRehearsal(db,id){
@@ -30,10 +30,16 @@ async function describe(input){
   if(kind==='delete'){check(turn==null,'unexpected_incremental_turn');}
   else{
     check(turn?.id===turnId&&Array.isArray(turn.user?.variants)&&turn.assistant?.variantsByUserVariant&&typeof turn.assistant.variantsByUserVariant==='object'&&!Array.isArray(turn.assistant.variantsByUserVariant),'invalid_incremental_turn');
-    const branches=Object.values(turn.assistant.variantsByUserVariant);
-    check(branches.every(Array.isArray),'invalid_incremental_branches');
-    ids=[...turn.user.variants,...branches.flat()].map(v=>v?.id);
-    check(ids.every(identity)&&new Set(ids).size===ids.length,'invalid_or_duplicate_message_id');
+    // Branch slots are positional in V4. Persist the parent user ID instead:
+    // deleting a preceding user variant may renumber a slot without moving a reply.
+    const users=turn.user.variants;
+    ids=users.map(v=>({id:v?.id,role:'user',parent_id:''}));
+    for(const [key,variants] of Object.entries(turn.assistant.variantsByUserVariant)){
+      const index=Number(key);
+      check(Number.isSafeInteger(index)&&index>=0&&String(index)===key&&index<Math.max(1,users.length)&&Array.isArray(variants),'invalid_incremental_branches');
+      for(const v of variants)ids.push({id:v?.id,role:'assistant',parent_id:users[index]?.id??''});
+    }
+    check(ids.every(v=>identity(v.id)&&(v.parent_id===''||identity(v.parent_id)))&&new Set(ids.map(v=>v.id)).size===ids.length,'invalid_or_duplicate_message_id');
     data=bytes(JSON.stringify(turn));check(data.length<=MAX_TURN_BYTES,'incremental_turn_too_large');
   }
   const messageIds=JSON.stringify(ids);check(bytes(messageIds).length<=MAX_IDS_BYTES,'incremental_message_index_too_large');
@@ -83,11 +89,11 @@ export async function publishIncrementalOperation(db,id,operationId){
   const target=append?'NOT EXISTS(SELECT 1 FROM coast_history_inc_turns WHERE conversation_id=? AND turn_id=?)':'EXISTS(SELECT 1 FROM coast_history_inc_turns WHERE conversation_id=? AND turn_id=? AND deleted=0)';
   const gate='EXISTS(SELECT 1 FROM coast_history_inc_heads WHERE conversation_id=? AND revision=?)';
   const stmts=[
-    q(db,'UPDATE coast_history_inc_heads SET revision=?,next_position=next_position+? WHERE conversation_id=? AND revision=? AND '+target+' AND EXISTS(SELECT 1 FROM coast_history_inc_ops WHERE conversation_id=? AND op_id=? AND published_revision IS NULL) AND NOT EXISTS(SELECT 1 FROM json_each(?) j JOIN coast_history_inc_message_ids m ON m.conversation_id=? AND m.message_id=j.value WHERE m.turn_id<>?)',revision,append?1:0,id,row.base_revision,id,row.turn_id,id,operationId,row.message_ids,id,row.turn_id)
+    q(db,'UPDATE coast_history_inc_heads SET revision=?,next_position=next_position+? WHERE conversation_id=? AND revision=? AND '+target+' AND EXISTS(SELECT 1 FROM coast_history_inc_ops WHERE conversation_id=? AND op_id=? AND published_revision IS NULL) AND NOT EXISTS(SELECT 1 FROM json_each(?) j JOIN coast_history_inc_message_ids m ON m.conversation_id=? AND m.message_id=json_extract(j.value,\'$.id\') WHERE m.turn_id<>? OR m.role<>json_extract(j.value,\'$.role\') OR m.parent_id<>json_extract(j.value,\'$.parent_id\'))',revision,append?1:0,id,row.base_revision,id,row.turn_id,id,operationId,row.message_ids,id,row.turn_id)
   ];
   if(append)stmts.push(q(db,'INSERT INTO coast_history_inc_turns(conversation_id,turn_id,position,op_id,deleted) SELECT ?,?,next_position-1,?,0 FROM coast_history_inc_heads WHERE conversation_id=? AND revision=?',id,row.turn_id,operationId,id,revision));
   else stmts.push(q(db,'UPDATE coast_history_inc_turns SET op_id=?,deleted=? WHERE conversation_id=? AND turn_id=? AND '+gate,operationId,row.kind==='delete'?1:0,id,row.turn_id,id,revision));
-  stmts.push(q(db,'INSERT OR IGNORE INTO coast_history_inc_message_ids(conversation_id,message_id,turn_id) SELECT ?,j.value,? FROM json_each(?) j WHERE '+gate,id,row.turn_id,row.message_ids,id,revision));
+  stmts.push(q(db,'INSERT OR IGNORE INTO coast_history_inc_message_ids(conversation_id,message_id,turn_id,role,parent_id) SELECT ?,json_extract(j.value,\'$.id\'),?,json_extract(j.value,\'$.role\'),json_extract(j.value,\'$.parent_id\') FROM json_each(?) j WHERE '+gate,id,row.turn_id,row.message_ids,id,revision));
   stmts.push(q(db,'UPDATE coast_history_inc_ops SET published_revision=? WHERE conversation_id=? AND op_id=? AND published_revision IS NULL AND '+gate,revision,id,operationId,id,revision));
   const result=await db.batch(stmts);
   const current=await opRow(db,id,operationId);
@@ -95,6 +101,7 @@ export async function publishIncrementalOperation(db,id,operationId){
   check(current?.published_revision===revision,'incremental_publish_unconfirmed');return receipt(current);
 }
 export async function readIncrementalTurn(db,id,revision,turnId){
+  check(identity(id)&&identity(revision)&&identity(turnId),'invalid_incremental_read');
   const head=await q(db,'SELECT revision FROM coast_history_inc_heads WHERE conversation_id=?',id).first();
   check(head?.revision===revision,'incremental_base_changed');
   const slot=await q(db,'SELECT * FROM coast_history_inc_turns WHERE conversation_id=? AND turn_id=? AND deleted=0',id,turnId).first();
@@ -104,4 +111,22 @@ export async function readIncrementalTurn(db,id,revision,turnId){
   const after=await q(db,'SELECT revision FROM coast_history_inc_heads WHERE conversation_id=?',id).first();
   check(after?.revision===revision,'incremental_base_changed');
   return {revision,position:slot.position,turn,rehearsal_only:true};
+}
+
+// Metadata-only pagination: no single large turn can inflate the page body.
+// Deleted positions are never reused; cursors are valid only for the given head.
+export async function readIncrementalPage(db,id,{revision,before=null,limit=50}={}){
+  check(identity(id)&&identity(revision),'invalid_incremental_read');
+  check(Number.isSafeInteger(limit)&&limit>=1&&limit<=100,'invalid_incremental_page_limit');
+  const head=await q(db,'SELECT revision,next_position FROM coast_history_inc_heads WHERE conversation_id=?',id).first();
+  check(head?.revision===revision,'incremental_base_changed');
+  const end=before===null?head.next_position:before;
+  check(Number.isSafeInteger(end)&&end>=0&&end<=head.next_position,'invalid_incremental_cursor');
+  const rows=(await q(db,'SELECT t.turn_id,t.position,o.byte_length,o.sha256,o.part_count,o.published_revision FROM coast_history_inc_turns t LEFT JOIN coast_history_inc_ops o ON o.conversation_id=t.conversation_id AND o.op_id=t.op_id WHERE t.conversation_id=? AND t.deleted=0 AND t.position<? ORDER BY t.position DESC LIMIT ?',id,end,limit+1).all()).results||[];
+  check(rows.every(r=>r.published_revision&&identity(r.turn_id)&&Number.isSafeInteger(r.byte_length)&&r.byte_length>0&&r.byte_length<=MAX_TURN_BYTES&&r.part_count===Math.ceil(r.byte_length/HISTORY_SEGMENT_BYTES)&&/^[0-9a-f]{64}$/.test(r.sha256)),'invalid_incremental_page_metadata');
+  const total=await q(db,'SELECT COUNT(*) AS n FROM coast_history_inc_turns WHERE conversation_id=? AND deleted=0',id).first();
+  const after=await q(db,'SELECT revision FROM coast_history_inc_heads WHERE conversation_id=?',id).first();
+  check(after?.revision===revision,'incremental_base_changed');
+  const page=rows.slice(0,limit);
+  return {revision,total_turns:total.n,turns:page.reverse().map(({published_revision,...r})=>r),next_before:rows.length>limit?page[0].position:null,rehearsal_only:true,metadata_only:true};
 }
