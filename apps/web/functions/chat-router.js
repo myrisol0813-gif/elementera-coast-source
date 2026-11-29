@@ -1,3 +1,4 @@
+import { privateMediaResponse } from './private-media-response.js';
 import { isChatProjectPath, routeChatProjects } from './chat-projects.js';
 import { isChatPartitionPath, routeChatPartitions } from './chat-partitions.js';
 import {isDreamTidePath,routeDreamTide} from './dream-tide-api.js';
@@ -173,17 +174,7 @@ async function attachments(request, env, pathname) {
   const targetConversationId = sanitizeId(url.searchParams.get('conversation_id') || '', 'conversation');
   if (request.method === 'GET') {
     const row = await getChatAttachmentRecord(env.COAST_CHAT_DB, targetConversationId, attachmentId);
-    const inline = row.kind === 'image';
-    const safeName = String(row.name || 'attachment').replace(/[\r\n"]/g, '_');
-    return new Response(row.data, {
-      headers: {
-        'Content-Type': row.mime || 'application/octet-stream',
-        'Content-Length': String(row.size || 0),
-        'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${safeName}"`,
-        'Cache-Control': 'private, max-age=31536000, immutable',
-        'X-Content-Type-Options': 'nosniff',
-      },
-    });
+    return privateMediaResponse(row.data,{mime:row.mime,name:row.name,allowInline:row.kind==='image'});
   }
   if (request.method === 'DELETE') {
     requireSameOrigin(request);
