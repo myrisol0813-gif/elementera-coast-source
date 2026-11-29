@@ -204,3 +204,35 @@ for(const [surface,conversation,mode,expected] of [['main_chat',main,'off',true]
   await writeConversationState(db,cv.id,fresh.state,{baseRevision:fresh.revision});
   assert.deepEqual((await readConversationState(db,cv.id)).turns.map(t=>t.id),['first','second']);
 }
+
+
+ // Landing completion may arrive after another device has saved a new turn.
+{
+  const {readConversationState,writeConversationState,writeLandingExchange,readLandingStatus}=await import('../functions/chat-store.js');
+  const cv=await createConversation(db,'Concurrent landing fixture','main');
+  const stale=await readConversationState(db,cv.id);
+  const fresh=await readConversationState(db,cv.id,{withRevision:true});
+  fresh.state.turns.push({id:'concurrent-landing-turn',user:{variants:[{id:'concurrent-landing-user',content:'keep me'}]}});
+  await writeConversationState(db,cv.id,fresh.state,{baseRevision:fresh.revision});
+  const result=await writeLandingExchange(db,cv.id,{state:stale,model_id:'fixture/model',letter_text:'hello',letter_hash:'fixture-hash',assistant_text:'reply'});
+  const saved=await readConversationState(db,cv.id);
+  assert.equal(saved.turns.length,2);
+  assert.equal(saved.turns[0].id,'concurrent-landing-turn');
+  assert.equal(saved.turns[1].assistant.variantsByUserVariant['0'][0].id,result.assistant.id);
+  assert.equal((await readLandingStatus(db,cv.id,'fixture/model')).assistant_turn_id,saved.turns[1].id);
+  // Inject a competing write immediately before the landing batch. A failed
+  // comparison must not leave an orphan delivery record.
+  const originalBatch=db.batch.bind(db);
+  db.batch=async statements=>{
+    db.batch=originalBatch;
+    const current=await readConversationState(db,cv.id,{withRevision:true});
+    current.state.turns.push({id:'race-winner',user:{variants:[{id:'race-user',content:'winner'}]}});
+    await writeConversationState(db,cv.id,current.state,{baseRevision:current.revision});
+    return originalBatch(statements);
+  };
+  try{
+    await assert.rejects(()=>writeLandingExchange(db,cv.id,{state:saved,model_id:'fixture/race',letter_text:'race',letter_hash:'race-hash',assistant_text:'not committed'}),e=>e.type==='history_changed');
+  }finally{db.batch=originalBatch;}
+  assert.equal((await readLandingStatus(db,cv.id,'fixture/race')).sent,false);
+  assert.equal((await readConversationState(db,cv.id)).turns.at(-1).id,'race-winner');
+}
