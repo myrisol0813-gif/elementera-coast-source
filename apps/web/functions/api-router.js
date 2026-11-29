@@ -30,7 +30,7 @@ export async function routeApi(request, env, session) {
       session: {
         kind: 'owner',
         issued_at: session.iat ? new Date(Number(session.iat) * 1000).toISOString() : null,
-        persistence: session.v === 2 ? 'until_logout' : 'legacy_expiring',
+        persistence: session.v === 3 ? 'until_logout' : 'legacy_expiring',
         expires_at: session.exp ? new Date(Number(session.exp) * 1000).toISOString() : null,
       },
       account: { type: 'owner', display_name: '前端屋主' },
