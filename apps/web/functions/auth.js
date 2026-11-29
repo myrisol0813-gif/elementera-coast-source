@@ -730,7 +730,9 @@ export async function handleLogin(request, env) {
   if (!configured(env)) return html(loginPage('Gate is not configured yet.', env.COAST_PREVIEW_PASSWORD_HINT || ''), 503);
   if (request.method === 'GET') {
     const mailboxEntrance = new URL(request.url).searchParams.get('mailbox') === '1';
-    return (await verifySession(request, env)) && !mailboxEntrance
+    let session;
+    try{session=await verifySession(request,env);}catch{return text('登录服务暂时不可用，请稍后重试。',503);}
+    return session && !mailboxEntrance
       ? redirect('/')
       : html(loginPage('', env.COAST_PREVIEW_PASSWORD_HINT || ''));
   }
