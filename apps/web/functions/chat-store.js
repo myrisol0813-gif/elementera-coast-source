@@ -578,6 +578,13 @@ export async function readConversationState(db, id, {withRevision=false}={}) {
 }
 
 
+// Transport-only version receipt. Do not persist or archive it as history data.
+export async function readVersionedHistory(db,id) {
+  const {state,revision}=await readConversationState(db,id,{withRevision:true});
+  return {...state,history_revision:revision};
+}
+
+
 // A sent message is an actual assistant-only turn, never a hidden user stub.
 // The wake lease and reserved tool event are checked in the same CAS write.
 // No inference is started here. A lost response is not a reason to replay.
@@ -896,6 +903,7 @@ export async function writeLandingExchange(db, id, value = {}) {
 
   return {
     state,
+    revision:await historyRevision(nextJson),
     assistant: {
       role: 'assistant',
       content: assistantText,
