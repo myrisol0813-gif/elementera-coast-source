@@ -158,35 +158,34 @@ export async function uploadChatAttachment(db, conversationId, file) {
     throw new ChatAttachmentError('attachment_read_failed', '附件读取不完整，请重新选择。', 400);
   }
   const timestamp = nowMs();
-  await run(db, `INSERT INTO chat_attachments
+  const original = new Uint8Array(data);
+  // Publish metadata and all bounded chunks in one D1 transaction. A failed
+  // batch must not leave a row that appears to be a completed upload.
+  const statements=[db.prepare(`INSERT INTO chat_attachments
     (id, conversation_id, turn_id, kind, name, mime, size, data, created_at, updated_at)
-    VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`, [
-    id,
-    targetConversationId,
-    kindForMime(mime),
-    name,
-    mime,
-    size,
-    new Uint8Array(),
-    timestamp,
-    timestamp,
-  ]);
-  const bytesValue = new Uint8Array(data);
+    VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`).bind(
+    id,targetConversationId,kindForMime(mime),name,mime,size,new Uint8Array(),timestamp,timestamp)];
+  for(let offset=0,index=0;offset<original.length;offset+=ATTACHMENT_CHUNK_BYTES,index++){
+    statements.push(db.prepare('INSERT INTO chat_attachment_chunks (attachment_id, chunk_index, data) VALUES (?, ?, ?)')
+      .bind(id,index,original.slice(offset,offset+ATTACHMENT_CHUNK_BYTES)));
+  }
   try {
-    for (let offset = 0, chunkIndex = 0; offset < bytesValue.length; offset += ATTACHMENT_CHUNK_BYTES, chunkIndex += 1) {
-      const chunk = bytesValue.slice(offset, Math.min(bytesValue.length, offset + ATTACHMENT_CHUNK_BYTES));
-      await run(db, 'INSERT INTO chat_attachment_chunks (attachment_id, chunk_index, data) VALUES (?, ?, ?)', [
-        id,
-        chunkIndex,
-        chunk,
+    await db.batch(statements);
+    const saved=await getChatAttachmentRecord(db,targetConversationId,id);
+    const readback=bytes(saved.data);
+    if(readback.length!==original.length||readback.some((value,index)=>value!==original[index]))
+      throw new ChatAttachmentError('attachment_read_failed','附件读回校验失败。',500);
+  } catch {
+    // A committed but unconfirmed original is deliberately not advertised as
+    // successful. Only remove this upload's still-unbound row and chunks.
+    // Do not delete a record another operation has already bound.
+    try {
+      await db.batch([
+        db.prepare('DELETE FROM chat_attachment_chunks WHERE attachment_id = ? AND EXISTS (SELECT 1 FROM chat_attachments WHERE id = ? AND conversation_id = ? AND turn_id IS NULL)').bind(id,id,targetConversationId),
+        db.prepare('DELETE FROM chat_attachments WHERE id = ? AND conversation_id = ? AND turn_id IS NULL').bind(id,targetConversationId),
       ]);
-    }
-  } catch (error) {
-    await run(db, 'DELETE FROM chat_attachment_chunks WHERE attachment_id = ?', [id]).catch(() => undefined);
-    await run(db, 'DELETE FROM chat_attachments WHERE id = ?', [id]).catch(() => undefined);
-    throw new ChatAttachmentError('attachment_save_failed', '附件保存失败，请重新选择。', 500, {
-      cause: String(error?.message || 'd1_chunk_write_failed').slice(0, 160),
-    });
+    } catch { /* an unconfirmed orphan remains subject to integrity checks */ }
+    throw new ChatAttachmentError('attachment_save_failed','附件保存未通过完整性检查，请重新选择。',500);
   }
   return metadata({
     id,
@@ -221,12 +220,20 @@ export async function getChatAttachmentRecord(db, conversationId, attachmentId) 
 
   const chunks = await all(db, `SELECT chunk_index, data FROM chat_attachment_chunks
     WHERE attachment_id = ? ORDER BY chunk_index ASC`, [id]);
-  if (!chunks.length) return row;
-
-  const expected = Math.max(0, Number(row.size) || 0);
+  const expected=Number(row.size);
+  if(!Number.isSafeInteger(expected)||expected<=0||expected>MAX_ATTACHMENT_BYTES)
+    throw new ChatAttachmentError('attachment_read_failed','附件声明长度无效，无法读取。',500);
+  const inline=bytes(row.data);
+  if(!chunks.length){
+    if(inline.length!==expected)throw new ChatAttachmentError('attachment_read_failed','附件原件缺失或不完整，无法读取。',500,{expected_bytes:expected,actual_bytes:inline.length});
+    return {...row,data:inline.slice().buffer};
+  }
+  if(inline.length)throw new ChatAttachmentError('attachment_read_failed','附件原件存储形式冲突，无法读取。',500);
   const output = new Uint8Array(expected);
   let offset = 0;
-  for (const chunk of chunks) {
+  for (let index=0;index<chunks.length;index++) {
+    const chunk=chunks[index];
+    if(chunk.chunk_index!==index)throw new ChatAttachmentError('attachment_read_failed','附件分块序号不连续，无法读取。',500);
     const part = bytes(chunk.data);
     if (!part.length || offset + part.length > output.length) {
       throw new ChatAttachmentError('attachment_read_failed', '附件分块内容损坏，无法读取。', 500);
