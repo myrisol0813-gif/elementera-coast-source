@@ -10,7 +10,6 @@ import { ensureChatPartitions } from './chat-partitions.js';
 const USER_ID = 'owner';
 const IMPORT_SOURCE = 'rikkahub';
 const MAX_MESSAGES = 1200;
-const MAX_MESSAGE_CONTENT = 12000;
 const MAX_ATTACHMENTS = 40;
 const MAX_ATTACHMENT_BASE64 = 16 * 1024 * 1024;
 const CHUNK_CHARS = 512 * 1024;
@@ -31,48 +30,6 @@ async function all(db, sql, params = []) {
 
 function clip(value, max) {
   return String(value ?? '').slice(0, max);
-}
-
-function safeTimestamp(value) {
-  const raw = String(value || '').trim();
-  if (!raw) return new Date().toISOString();
-  const parsed = new Date(raw);
-  return Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
-}
-
-function prefixedTitle(value, fallback = '未命名窗口') {
-  const clean = String(value || '').replace(/^【Rikka】\s*/, '').trim() || fallback;
-  return sanitizeTitle(`【Rikka】${clean}`, '【Rikka】未命名窗口');
-}
-
-function normalizeAttachmentRef(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || !value.id) return null;
-  return {
-    id: sanitizeId(value.id, 'rikka_attachment'),
-    name: clip(value.name || value.filename || '附件', 180),
-    mime_type: clip(value.mime_type || value.mimeType || 'application/octet-stream', 120),
-  };
-}
-
-function normalizeMessage(value, position) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const role = value.role === 'assistant' ? 'assistant' : value.role === 'user' ? 'user' : '';
-  if (!role) return null;
-  const attachments = (Array.isArray(value.attachments) ? value.attachments : [])
-    .map(normalizeAttachmentRef)
-    .filter(Boolean)
-    .slice(0, 12);
-  const content = clip(value.content, MAX_MESSAGE_CONTENT);
-  if (!content.trim() && !attachments.length) return null;
-  const modelId = clip(value.model_id || value.modelId || '', 180).trim();
-  return {
-    id: sanitizeId(value.id || `rikka_message_${position}`, 'rikka_message'),
-    role,
-    content,
-    created_at: safeTimestamp(value.created_at || value.createdAt),
-    ...(modelId ? { model_id: modelId } : {}),
-    ...(attachments.length ? { attachments } : {}),
-  };
 }
 
 function normalizeAttachment(value) {
@@ -217,7 +174,6 @@ export async function importRikkaHubConversation(db, value = {}) {
   const messages=value.messages.map((m,i)=>{
     if(!m||!strictId(m.id)||seen.has(m.id)||!['user','assistant'].includes(m.role)||typeof m.content!=='string')fail('invalid_rikkahub_message','第 '+(i+1)+' 条消息 ID、角色或正文无效。');
     seen.add(m.id);
-    if(m.content.length>MAX_MESSAGE_CONTENT)fail('rikkahub_message_limit','第 '+(i+1)+' 条正文超过 12000 字符；未截断、未导入。',413);
     const when=m.created_at??m.createdAt;
     if(typeof when!=='string'||!(/T.*(?:Z|[+-]\d{2}:\d{2})$/.test(when))||!Number.isFinite(Date.parse(when)))fail('invalid_rikkahub_timestamp','第 '+(i+1)+' 条时间缺失或无时区，请先校正。');
     const refs=m.attachments??[];
@@ -226,7 +182,7 @@ export async function importRikkaHubConversation(db, value = {}) {
     for(const a of refs){const list=referenced.get(a.id)||[];if(list.includes(m.id))fail('duplicate_rikkahub_ref','同条消息重复引用附件。');list.push(m.id);referenced.set(a.id,list);}
     const model=m.model_id??m.modelId??'';
     if(typeof model!=='string'||model.length>180)fail('invalid_rikkahub_model','模型标识无效或超过 180 字符。');
-    return {...m,created_at:new Date(when).toISOString(),model_id:model};
+    return {...m,created_at:when,model_id:model};
   });
   const originals=value.attachments??[];
   if(!Array.isArray(originals)||originals.length>MAX_ATTACHMENTS)fail('rikkahub_attachment_limit','窗口最多 40 个附件原件。',413);
@@ -250,12 +206,14 @@ export async function importRikkaHubConversation(db, value = {}) {
   const raw=messagesToCanonicalState(messages);
   if(raw.turns.length>=400)fail('rikkahub_turn_limit','当前窗口上限 400 轮；导入必须少于 400 轮，为续聊保留空间。',413);
   const state=normalizeState(raw), encoded=JSON.stringify(state);
+  const saved=state.turns.flatMap(t=>[...t.user.variants,...Object.values(t.assistant.variantsByUserVariant).flat()]);
+  if(saved.length!==messages.length||saved.some((v,i)=>v.id!==messages[i].id||v.content!==messages[i].content||v.created_at!==messages[i].created_at||(v.model_id||'')!==(messages[i].model_id||'')))fail('rikkahub_state_loss','当前聊天结构无法无损保存该窗口，未导入。',413);
   if(new TextEncoder().encode(encoded).length>1500000)fail('rikkahub_state_limit','窗口状态超过 1500000 UTF-8 字节，未导入。',413);
   const title=value.title??'未命名窗口';
   if(typeof title!=='string'||title.length>200||/[\r\n\x00]/.test(title))fail('invalid_rikkahub_title','窗口标题无效或超过 200 字符。');
   const target=value.partition_id??null;
   if(target!==null&&(!strictId(target)||!await first(db,'SELECT id FROM chat_partitions WHERE id=? AND user_id=?',[target,USER_ID])))fail('partition_not_found','目标分区不存在。',409);
-  const cid=crypto.randomUUID(), created=Date.parse(messages[0].created_at), updated=Date.parse(messages.at(-1).created_at);
+  const cid=crypto.randomUUID(), created=Number.isSafeInteger(value.source_created_at_ms)&&value.source_created_at_ms>0?value.source_created_at_ms:Date.parse(messages[0].created_at), updated=Number.isSafeInteger(value.source_updated_at_ms)&&value.source_updated_at_ms>0?value.source_updated_at_ms:Date.parse(messages.at(-1).created_at);
   const stmt=(sql,...args)=>db.prepare(sql).bind(...args);
   const writes=[
     stmt("INSERT INTO conversations (id,user_id,title,room_type,source,source_window_id,created_at,updated_at,conversation_kind,title_manual) VALUES (?,?,?,'main',?,?,?,?,'chat',1)",cid,USER_ID,title||'未命名窗口',IMPORT_SOURCE,sourceWindowId,created,updated),

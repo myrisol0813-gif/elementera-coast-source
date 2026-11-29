@@ -18,6 +18,15 @@ export async function fetchRikkaHubAttachments(conversationId) {
 const IMPORT_URL = '/api/chat/partitions';
 const MAX_FILE_BYTES=128*1024*1024;
 const MAX_WINDOW_BYTES=14*1024*1024;
+const LOCAL_TIME=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?$/;
+const OFFSET=/^(?:Z|[+-](?:0\d|1[0-3]):[0-5]\d|[+-]14:00)$/;
+export function resolveRikkaHubTimes(c,offset=''){
+  if(!c||!Array.isArray(c.messages)||!OFFSET.test(offset))return c;
+  return {...c,messages:c.messages.map(m=>{
+    const when=m?.created_at??m?.createdAt;
+    return typeof when==='string'&&LOCAL_TIME.test(when)?{...m,created_at:when+offset}:m;
+  })};
+}
 export function inspectRikkaHubConversation(c){
   const errors=[];
   if(!c||typeof c!=='object')return ['窗口数据无效'];
@@ -29,7 +38,6 @@ export function inspectRikkaHubConversation(c){
     if(!m||!id(m.id)||seen.has(m.id)||!['user','assistant'].includes(m.role)||typeof m.content!=='string'){errors.push('有无效或重复消息');continue;}
     seen.add(m.id);
     if(m.role==='user'){turns++;userPending=true;}else{if(!userPending)turns++;userPending=false;}
-    if(m.content.length>12000)errors.push('有正文超过 12000 字符');
     const when=m.created_at??m.createdAt;
     if(typeof when!=='string'||!(/T.*(?:Z|[+-]\d{2}:\d{2})$/.test(when))||!Number.isFinite(Date.parse(when)))errors.push('有无效或缺失时区的消息时间');
     const attachments=m.attachments??[];
@@ -38,6 +46,7 @@ export function inspectRikkaHubConversation(c){
     if(!m.content.trim()&&!attachments.length)errors.push('有空消息');
   }
   if(turns>=400)errors.push('达到 400 轮窗口容量，无法留出续聊空间');
+  if(new TextEncoder().encode(JSON.stringify(c.messages.map(m=>({id:m?.id,content:m?.content,created_at:m?.created_at??m?.createdAt,model_id:m?.model_id??m?.modelId})))).length>1500000)errors.push('正文与元数据超过 1500000 UTF-8 字节；完整状态还需服务端校验');
   const originals=c.attachments??[];
   if(!Array.isArray(originals)||originals.length>40)errors.push('附件原件超过 40 或格式无效');
   else if([...refs].some(id=>!originals.some(a=>a?.id===id)))errors.push('有缺失附件原件');
@@ -64,6 +73,9 @@ export function previewRikkaHubImport(conversations, partitions, existingIds=new
     const option=(value,label)=>{const n=el('option',label);n.value=value;target.append(n);};
     option('','主分区');for(const p of partitions)option(p.id,p.name);option('__new__','＋ 新建分区');
     const name=el('input');name.type='text';name.maxLength=80;name.placeholder='新分区名称（1–80 字符）';name.hidden=true;
+    const timezone=el('input');timezone.type='text';timezone.maxLength=6;timezone.placeholder='例如 +08:00 或 Z';timezone.setAttribute('aria-label','无时区消息的原始时区');
+    const needsZone=conversations.some(c=>Array.isArray(c?.messages)&&c.messages.some(m=>LOCAL_TIME.test(m?.created_at??m?.createdAt??'')));
+    const zoneLabel=el('label','原始时间没有时区时，请填写备份当时的 UTC 偏移；已有时区的时间不会改变。');zoneLabel.hidden=timezone.hidden=!needsZone;
     const rows=el('div',null,'rikka-preview-rows');
     const checks=[];
     for(const c of conversations){
@@ -73,17 +85,28 @@ export function previewRikkaHubImport(conversations, partitions, existingIds=new
       const details=el('span'),title=el('strong',typeof c?.title==='string'?c.title:'未命名窗口');
       details.append(title,el('small',`${c?.messages?.length||0} 条消息 · ${c?.attachments?.length||0} 个附件`));
       if(duplicate)details.append(el('small','来源已存在，将跳过。'));
-      if(errors.length)details.append(el('small',errors.join('；')+'。未选中。','rikka-preview-error'));
-      label.append(checkbox,details);rows.append(label);checks.push({c,checkbox});
+      const issue=el('small',errors.length?errors.join('；')+'。未选中。':'','rikka-preview-error');issue.hidden=!errors.length;details.append(issue);
+      label.append(checkbox,details);rows.append(label);checks.push({c,checkbox,issue,duplicate});
     }
     const count=el('p',null,'rikka-preview-count'),actions=el('div',null,'rikka-preview-actions'),cancel=el('button','取消'),submit=el('button','确认迁入');
     cancel.type=submit.type='button';actions.append(cancel,submit);
     const sync=()=>{const n=checks.filter(x=>x.checkbox.checked&&!x.checkbox.disabled).length;name.hidden=target.value!=='__new__';count.textContent=`已选 ${n} / ${conversations.length} 个窗口。每窗独立原子提交，失败窗口不会写入；批次可能部分成功。`;submit.disabled=!n||(!name.hidden&&(!name.value.trim()||/[\r\n\t]/.test(name.value)));};
+    const refreshTimes=()=>{
+      for(const item of checks){
+        const errors=inspectRikkaHubConversation(resolveRikkaHubTimes(item.c,timezone.value.trim()));
+        const disabled=Boolean(errors.length||item.duplicate),wasDisabled=item.checkbox.disabled;
+        item.checkbox.disabled=disabled;
+        if(disabled)item.checkbox.checked=false;else if(wasDisabled)item.checkbox.checked=true;
+        item.issue.hidden=!errors.length;item.issue.textContent=errors.length?errors.join('；')+'。未选中。':'';
+      }
+      sync();
+    };
+    timezone.addEventListener('input',refreshTimes);
     const done=value=>{dlg.close();dlg.remove();resolve(value);};
     target.addEventListener('change',sync);name.addEventListener('input',sync);rows.addEventListener('change',sync);
     cancel.addEventListener('click',()=>done(null));dlg.addEventListener('cancel',e=>{e.preventDefault();done(null);});
-    submit.addEventListener('click',()=>done({conversations:checks.filter(x=>x.checkbox.checked&&!x.checkbox.disabled).map(x=>x.c),partitionId:target.value==='__new__'?null:target.value||null,newPartitionName:target.value==='__new__'?name.value.trim():null}));
-    dlg.append(heading,info,el('label','迁入位置'),target,name,rows,count,actions);document.body.append(dlg);sync();dlg.showModal();
+    submit.addEventListener('click',()=>done({conversations:checks.filter(x=>x.checkbox.checked&&!x.checkbox.disabled).map(x=>resolveRikkaHubTimes(x.c,timezone.value.trim())),partitionId:target.value==='__new__'?null:target.value||null,newPartitionName:target.value==='__new__'?name.value.trim():null}));
+    dlg.append(heading,info,el('label','迁入位置'),target,name,zoneLabel,timezone,rows,count,actions);document.body.append(dlg);sync();dlg.showModal();
   });
 }
 export async function importRikkaHubPackage(selection, onProgress=()=>{}){
