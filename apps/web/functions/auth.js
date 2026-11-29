@@ -1,4 +1,4 @@
-import { json, readText, redirect, securityHeaders, text } from './http.js';
+import { apiError, json, readJson, readText, redirect, sameOrigin, securityHeaders, text } from './http.js';
 
 const COOKIE_NAME = '__Host-coast_session';
 const SESSION_COOKIE_MAX_AGE_SECONDS = 10 * 365 * 24 * 60 * 60;
@@ -759,7 +759,27 @@ export async function handleLogout(request,env){
       await sessionEpoch(env);
       await env.COAST_CHAT_DB.prepare('UPDATE coast_owner_sessions SET revoked_at=? WHERE id=? AND epoch=? AND revoked_at IS NULL').bind(Date.now(),session.sid,session.epoch).run();
     }
-    return redirect('/login',{'Set-Cookie':cookie('',0)});
+    const headers={'Set-Cookie':cookie('',0)};
+    if(request.method==='POST'&&request.headers.get('Accept')?.includes('application/json'))return json({ok:true,logged_out:true},200,headers);
+    return redirect('/login',headers);
   }catch{return text('尚未确认服务器退出，请重试。',503);}
 }
 
+
+export async function revokeAllOwnerSessions(request,env,session){
+  if(request.method!=='POST')return apiError('method_not_allowed','Method not allowed.',405);
+  if(!sameOrigin(request))return apiError('forbidden','Forbidden.',403);
+  let body;
+  try{body=await readJson(request,MAX_LOGIN_BODY_BYTES);}
+  catch(error){return apiError('invalid_request','请求无法读取。',error?.status===413?413:400);}
+  if(body?.confirm!==true||typeof body.password!=='string'||!body.password||Object.keys(body).some(k=>!['confirm','password'].includes(k)))
+    return apiError('confirmation_required','请确认退出所有设备并重新输入当前密码。',400);
+  if(!await passwordMatches(body.password,env))return apiError('invalid_password','密码不正确。',403);
+  try{
+    const epoch=await sessionEpoch(env);
+    if(session?.v!==3||session.epoch!==epoch)return apiError('session_changed','登录状态已变化，请重新登录。',409);
+    const result=await env.COAST_CHAT_DB.prepare('UPDATE coast_owner_auth_epoch SET epoch=? WHERE id=1 AND epoch=? AND EXISTS(SELECT 1 FROM coast_owner_sessions WHERE id=? AND epoch=? AND revoked_at IS NULL)').bind(crypto.randomUUID(),epoch,session.sid,epoch).run();
+    if(result.meta?.changes!==1)return apiError('session_changed','登录状态已变化，请重新登录。',409);
+    return json({ok:true,logged_out:true,all_devices:true},200,{'Set-Cookie':cookie('',0)});
+  }catch{return apiError('session_store_unavailable','尚未确认全部设备退出，请重试。',503);}
+}
