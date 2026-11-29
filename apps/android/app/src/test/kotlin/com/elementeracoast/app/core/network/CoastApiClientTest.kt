@@ -8,6 +8,7 @@ import com.elementeracoast.app.core.remote.RemoteDailyDiaryCreateRequest
 import com.elementeracoast.app.core.remote.RemoteDailyMomentCreateRequest
 import com.elementeracoast.app.core.remote.RemoteDailyProfilePatch
 import com.elementeracoast.app.core.remote.RemoteHistory
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.toList
@@ -35,6 +36,37 @@ class CoastApiClientTest {
     }
 
     @After fun tearDown() { server.shutdown() }
+
+    @Test
+    fun requestBudgetsKeepStreamingSeparateFromOrdinaryRequests() {
+        assertEquals(CoastRequestBudget.Ordinary, CoastRequestBudget.forPath("/api/session"))
+        assertEquals(CoastRequestBudget.Ordinary, CoastRequestBudget.forPath("/api/chat/history"))
+        assertEquals(CoastRequestBudget.LongOperation, CoastRequestBudget.forPath("/api/chat/image-generate"))
+        assertEquals(CoastRequestBudget.LongOperation, CoastRequestBudget.forPath("/api/archive/v2/sessions"))
+        assertEquals(CoastRequestBudget.LongOperation, CoastRequestBudget.forPath("/api/memory/soil/organize"))
+        assertEquals(CoastRequestBudget.Streaming, CoastRequestBudget.forPath("/api/chat/reply-sequence", true))
+        assertTrue(CoastRequestBudget.Ordinary.idleSeconds > 0)
+        assertTrue(CoastRequestBudget.LongOperation.totalSeconds > CoastRequestBudget.Ordinary.totalSeconds)
+        assertEquals(0L, CoastRequestBudget.Streaming.totalSeconds)
+    }
+
+    @Test
+    fun cancellingOrdinaryRequestCancelsUnderlyingCall() = runBlocking {
+        val cancelled = java.util.concurrent.CountDownLatch(1)
+        val listener = object : okhttp3.EventListener() {
+            override fun canceled(call: okhttp3.Call) { cancelled.countDown() }
+        }
+        val transport = CoastHttpClient(config, store).client.newBuilder().eventListener(listener).build()
+        val cancellableApi = CoastApiClient(config, transport)
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+        val job = async(kotlinx.coroutines.Dispatchers.IO) { cancellableApi.getSession() }
+        val received = server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS)
+        assertEquals("/api/session", received?.path)
+        job.cancel()
+        job.join()
+        assertTrue(cancelled.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue(job.isCancelled)
+    }
 
     @Test
     fun authenticatedWritesInjectCookieAndOriginWithoutLoggingSecrets() = runBlocking {
