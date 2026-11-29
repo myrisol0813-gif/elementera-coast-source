@@ -16,7 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 
 @Composable
-internal fun RikkaImportEntry(repository:SideRoomsRepository,onRefresh:()->Unit,onSnackbar:(String)->Unit,enabled:Boolean){
+internal fun RikkaImportEntry(repository:SideRoomsRepository,onRefresh:()->Unit,onSnackbar:(String)->Unit,enabled:Boolean,showButton:Boolean=true,request:Int=0,defaultPartition:String?=null,preferExternal:Boolean=false){
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     var busy by remember(repository){mutableStateOf(false)}
@@ -37,14 +37,16 @@ internal fun RikkaImportEntry(repository:SideRoomsRepository,onRefresh:()->Unit,
                     val list=RikkaBackupReader.read(context,uri)
                     val catalog=repository.chatPartitions()
                     partitions=catalog.getValue("partitions").jsonArray.map{it.jsonObject}
-                    windows=list;selected=list.indices.toSet();destination="";newName="";zone=""
+                    windows=list;selected=list.indices.toSet();destination=defaultPartition?.takeIf{pid->partitions.any{text(it,"id")==pid}} ?: if(preferExternal)partitions.firstOrNull()?.let{text(it,"id")} ?: "__new__" else "";newName="";zone=""
                 }catch(e:CancellationException){throw e}
                 catch(e:Exception){onSnackbar(e.message?:"备份无法读取。")}
                 finally{busy=false;progress=""}
             }
         }
     }
-    MigrationAction(enabled=enabled&&!busy,modifier=Modifier.fillMaxWidth(),onClick={picker.launch(arrayOf("*/*"))}){Text("导入 RikkaHub 聊天记录")}
+    var handled by remember { mutableStateOf(0) }
+    LaunchedEffect(request){if(request>handled){handled=request;if(enabled&&!busy)picker.launch(arrayOf("*/*"))}}
+    if(showButton)MigrationAction(enabled=enabled&&!busy,modifier=Modifier.fillMaxWidth(),onClick={picker.launch(arrayOf("*/*"))}){Text("导入 RikkaHub 聊天记录")}
     if(progress.isNotEmpty())Text(progress,style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(8.dp))
     windows?.let{list->
         val resolved=remember(list,zone){list.map{RikkaBackupReader.resolve(it,zone.trim())}}
