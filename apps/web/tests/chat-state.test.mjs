@@ -255,7 +255,7 @@ assert.equal(normalizeServerHistory(retryHistory).turns[0].assistant.variantsByU
 
 {
   const {D1Database}=await import('./d1-helper.mjs');
-  const {planHistorySegments,beginHistoryShadow,stageHistoryShadowPart,verifyHistoryShadow,discardHistoryShadow,HISTORY_SEGMENT_BYTES}=await import('../functions/chat-history-shadow.js');
+  const {planHistorySegments,beginHistoryShadow,stageHistoryShadowPart,verifyHistoryShadow,discardHistoryShadow,HISTORY_SEGMENT_BYTES,readHistoryShadowPage,readHistoryShadowTurn}=await import('../functions/chat-history-shadow.js');
   const db=new D1Database();
   const turn=(i,content='文字🌊')=>({id:'turn-'+i,user:{active:1,variants:[{id:'u-'+i+'-0',content:'original'},{id:'u-'+i+'-1',content,attachments:[{id:'att-'+i,name:'原件.png'}]}]},assistant:{activeByUserVariant:{0:0,1:0},variantsByUserVariant:{0:[{id:'a-'+i+'-0',content:'first branch'}],1:[{id:'a-'+i+'-1',content:'edited branch',finish_reason:'stop'}]}},custom_fixture:{retained:true}});
   const state={version:4,updated_at:'2026-01-01T00:00:00Z',turns:Array.from({length:405},(_,i)=>turn(i)),unknown_header:{retained:true}};
@@ -270,11 +270,32 @@ assert.equal(normalizeServerHistory(retryHistory).turns[0].assistant.variantsByU
   for(let i=0;i<404;i++)await stageHistoryShadowPart(db,'fixture',raw,i,0);
   const verified=await verifyHistoryShadow(db,'fixture',raw);
   assert.equal(verified.verified,true);assert.equal(verified.turns,405);assert.equal(verified.publication_pending,true);
+  const revision=verified.source_revision;
+  let cursor=null;const readIds=[];
+  do {
+    const page=await readHistoryShadowPage(db,'fixture',{revision,before:cursor,limit:47});
+    assert.equal(page.total_turns,405);assert.equal(page.total_messages,1620);
+    assert.equal(page.header.unknown_header.retained,true);
+    assert.ok(page.turns.length<=47);
+    readIds.unshift(...page.turns.map(t=>t.id));cursor=page.next_before;
+  } while(cursor!==null);
+  assert.deepEqual(readIds,state.turns.map(t=>t.id));
+  const direct=await readHistoryShadowTurn(db,'fixture',revision,'turn-404');
+  assert.equal(direct.position,404);assert.deepEqual(direct.turn,state.turns[404]);
+  await assert.rejects(()=>readHistoryShadowPage(db,'fixture',{revision:'0'.repeat(64)}),/shadow_not_verified_or_changed/);
+  await assert.rejects(()=>readHistoryShadowPage(db,'fixture',{revision,limit:101}),/invalid_shadow_page_limit/);
+  await assert.rejects(()=>readHistoryShadowPage(db,'fixture',{revision,before:406}),/invalid_shadow_cursor/);
+  await stageHistoryShadowPart(db,'fixture',raw,404,0);
+  await assert.rejects(()=>readHistoryShadowPage(db,'fixture',{revision}),/shadow_not_verified_or_changed/);
+  await verifyHistoryShadow(db,'fixture',raw);
+
   const stored=db.database.prepare("SELECT data FROM coast_history_shadow_parts WHERE conversation_id='fixture' AND turn_id='turn-404'").get();
   assert.deepEqual(JSON.parse(new TextDecoder().decode(stored.data)),state.turns[404]);
   const bad=new Uint8Array(stored.data);bad[0]^=1;
   db.database.prepare("UPDATE coast_history_shadow_parts SET data=? WHERE conversation_id='fixture' AND turn_id='turn-404'").run(bad);
+  await assert.rejects(()=>readHistoryShadowTurn(db,'fixture',revision,'turn-404'),/shadow_part_digest_mismatch/);
   await assert.rejects(()=>verifyHistoryShadow(db,'fixture',raw),/shadow_part_digest_mismatch/);
+  await assert.rejects(()=>readHistoryShadowPage(db,'fixture',{revision}),/shadow_not_verified_or_changed/);
   await discardHistoryShadow(db,'fixture');
   assert.equal(db.database.prepare('SELECT COUNT(*) AS n FROM coast_history_shadow_parts').get().n,0);
   assert.equal(db.database.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='conversation_states'").get().n,0);
