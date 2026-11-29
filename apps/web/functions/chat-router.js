@@ -197,12 +197,12 @@ async function history(request, env) {
   const conversationId = sanitizeId(new URL(request.url).searchParams.get('conversation_id') || '', 'conversation');
   if (request.method === 'GET') {
     const {state,revision}=await readConversationState(env.COAST_CHAT_DB,conversationId,{withRevision:true});
-    return json({ok:true,source:'d1-json-v4',history_revision:revision,history:{...state,conversation_id:conversationId}});
+    return json({ok:true,source:'d1-json-v4',history_revision:revision,history:{...state,conversation_id:conversationId,history_revision:revision}});
   }
   if (request.method === 'PUT') {
     requireSameOrigin(request);
     const {state,revision}=await writeConversationState(env.COAST_CHAT_DB,conversationId,await body(request),{deleteRevision:request.headers.get('X-Coast-Delete-Revision'),baseRevision:request.headers.get('X-Coast-Base-Revision'),withRevision:true});
-    return json({ok:true,source:'d1-json-v4',history_revision:revision,history:{...state,conversation_id:conversationId}});
+    return json({ok:true,source:'d1-json-v4',history_revision:revision,history:{...state,conversation_id:conversationId,history_revision:revision}});
   }
   return methodNotAllowed('GET, PUT');
 }
