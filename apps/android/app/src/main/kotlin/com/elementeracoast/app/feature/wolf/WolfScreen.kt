@@ -68,7 +68,8 @@ fun WolfScreen(
     onBackToChat: () -> Unit,
     openModelBoxInitially: Boolean = false,
     guideTarget: String? = null,
-    onGuideConsumed: () -> Unit = {}
+    onGuideConsumed: () -> Unit = {},
+    onRefresh: () -> Unit = {}
 ) {
     val state by store.state.collectAsState()
     var page by remember { mutableStateOf<WolfDestination?>(if (openModelBoxInitially) WolfDestination.ModelBox else null) }
@@ -139,7 +140,8 @@ fun WolfScreen(
                     transferAllowed = !shellState.isStreaming && !shellState.isFinalizing && !shellState.historyLoading && !shellState.attachmentUploading,
                     onImportMessages = onImportMessages,
                     onActionLogged = onActionLogged,
-                    onSnackbar = onSnackbar
+                    onSnackbar = onSnackbar,
+                    onRefresh = onRefresh
                 )
                 WolfDestination.ModelBox -> ModelBoxScreen(
                     models = shellState.models,
