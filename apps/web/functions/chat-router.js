@@ -196,7 +196,10 @@ async function attachments(request, env, pathname) {
 }
 
 async function history(request, env) {
-  if(request.method==='GET'&&new URL(request.url).searchParams.has('view'))return readHistoryTransport(request,env.COAST_CHAT_DB);
+  if(new URL(request.url).searchParams.has('view')){
+    if(request.method!=='GET')return methodNotAllowed('GET');
+    return readHistoryTransport(request,env.COAST_CHAT_DB);
+  }
   const conversationId = sanitizeId(new URL(request.url).searchParams.get('conversation_id') || '', 'conversation');
   if (request.method === 'GET') {
     const {state,revision}=await readConversationState(env.COAST_CHAT_DB,conversationId,{withRevision:true});

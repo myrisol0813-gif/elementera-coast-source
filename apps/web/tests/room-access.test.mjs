@@ -359,5 +359,26 @@ for(const [surface,conversation,mode,expected] of [['main_chat',main,'off',true]
   assert.equal(update.status,200);
   await assert.rejects(()=>reader.turn(cp.turns.at(-1),cp.history_revision),e=>e.type==='history_changed'&&e.status===409);
 
+  // Server-side write boundary must fail closed even if a client ignores its own read-only guard.
+  const beforeRejected=(await call()).body;
+  const freshRevision=beforeRejected.history_revision;
+  const pageProjection=await (await view({view:'page',limit:'2'})).json();
+  assert.equal(pageProjection.read_only,true);assert.equal(pageProjection.complete,false);
+  const manifestProjection=await (await view({view:'manifest',revision:freshRevision,turn_id:pageProjection.turns.at(-1).turn_id})).json();
+  assert.equal(manifestProjection.read_only,true);assert.equal(manifestProjection.complete,false);
+  for(const invalid of [pageProjection,{history:pageProjection},manifestProjection,
+    {history:{turns:[],complete:false}}, {turns:pageProjection.turns}, {},
+    {turns:[],read_only:true},{history:{turns:[]},metadata_only:true}]){
+    const rejected=await call('PUT',freshRevision,invalid);
+    assert.equal(rejected.status,409);assert.equal(rejected.body.error.type,'history_partial');
+    assert.deepEqual((await call()).body,beforeRejected);
+  }
+  const illegalView=await routeChatApi(new Request(url+'&view=page',{method:'PUT',headers:{Origin:'https://coast.test','Content-Type':'application/json','X-Coast-Base-Revision':freshRevision},body:JSON.stringify({turns:[]})}),env);
+  assert.equal(illegalView.status,405);assert.deepEqual((await call()).body,beforeRejected);
+  const {writeConversationState}=await import('../functions/chat-store.js');
+  await assert.rejects(()=>writeConversationState(store,cv.id,pageProjection,{baseRevision:freshRevision}),e=>e.type==='history_partial');
+  assert.deepEqual((await call()).body,beforeRejected);
+
+
 
 }

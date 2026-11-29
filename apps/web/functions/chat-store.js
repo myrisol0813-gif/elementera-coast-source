@@ -709,7 +709,20 @@ export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()
   return {ok:true,record_id:mid,turn_id:tid};
 }
 
+// Reject transport projections before normalization can turn them into empty
+// or shortened histories. Existing full V4 and legacy {turns:[]} writes remain valid.
+export function requireCompleteHistoryWrite(value){
+  const payload=value?.history??value;
+  const marked=v=>v?.read_only===true||v?.complete===false||v?.metadata_only===true||
+    (v?.contract_version===1&&(Object.hasOwn(v,'part_bytes')||Object.hasOwn(v,'next_before')||Object.hasOwn(v,'turn_id')));
+  if(marked(value)||marked(payload)||!payload||!Array.isArray(payload.turns)||
+      payload.turns.some(t=>!t||typeof t!=='object'||Array.isArray(t)||
+        (Object.hasOwn(t,'turn_id')&&!t.user&&!t.assistant))){
+    throw new ChatStoreError('history_partial','只读、分段或不完整的历史不能覆盖完整聊天记录。',409);
+  }
+}
 export async function writeConversationState(db, id, value, {deleteRevision=null,baseRevision=null,withRevision=false}={}) {
+  requireCompleteHistoryWrite(value);
   await ensureChatSchema(db);
   const conversationId = sanitizeId(id, 'conversation');
   await requireActiveConversation(db, conversationId);

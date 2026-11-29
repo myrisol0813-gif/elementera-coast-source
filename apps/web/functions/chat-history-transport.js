@@ -29,7 +29,7 @@ export async function readHistoryTransport(request,db){
     if(state?.version!==4||!Array.isArray(state.turns))throw Error('invalid V4');
     if(view==='page')plan=await planHistorySegments(row.state_json);
   }catch{fail('history_view_unavailable','历史结构无法安全分段；原记录未被修改。',409);}
-  const shared={ok:true,contract_version:1,source:'d1-json-v4',history_revision:current,conversation_id:id,part_bytes:HISTORY_SEGMENT_BYTES};
+  const shared={ok:true,contract_version:1,read_only:true,complete:false,source:'d1-json-v4',history_revision:current,conversation_id:id,part_bytes:HISTORY_SEGMENT_BYTES};
   let result;
   if(view==='page'){
     const before=number(query,'before',state.turns.length),limit=number(query,'limit',50);
