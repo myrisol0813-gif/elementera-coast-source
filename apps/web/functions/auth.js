@@ -1,3 +1,4 @@
+import { reserveLoginAttempt, turnstileConfig, verifyLoginChallenge } from './login-guard.js';
 import { apiError, json, readJson, readText, redirect, sameOrigin, securityHeaders, text } from './http.js';
 
 const COOKIE_NAME = '__Host-coast_session';
@@ -709,12 +710,12 @@ function loginPage(message = '', previewPasswordHint = '') {
 </html>`;
 }
 
-function html(value, status = 200) {
+function html(value, status = 200, challenge = false) {
   return new Response(value, {
     status,
     headers: securityHeaders({
       'Content-Type': 'text/html; charset=UTF-8',
-      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      'Content-Security-Policy': ("default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")+(challenge?"; frame-src https://challenges.cloudflare.com; script-src-elem 'self' https://challenges.cloudflare.com":""),
     }),
   });
 }
@@ -727,25 +728,37 @@ export function unauthorized(request) {
 }
 
 export async function handleLogin(request, env) {
-  if (!configured(env)) return html(loginPage('Gate is not configured yet.', env.COAST_PREVIEW_PASSWORD_HINT || ''), 503);
-  if (request.method === 'GET') {
-    const mailboxEntrance = new URL(request.url).searchParams.get('mailbox') === '1';
+  let challenge;
+  try{challenge=turnstileConfig(env);}catch{return text('登录验证配置不完整，请联系站点管理员。',503);}
+  const page=(message='',status=200)=>{
+    let markup=loginPage(message, env.COAST_PREVIEW_PASSWORD_HINT || '');
+    if(challenge.enabled){
+      const key=escapeHtml(challenge.sitekey);
+      markup=markup.replace('</head>','<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script></head>')
+        .replace('</form>','<div class="cf-turnstile" data-sitekey="'+key+'" data-action="owner_login" data-theme="light" data-size="flexible"></div></form>');
+    }
+    return html(markup,status,challenge.enabled);
+  };
+  if(!configured(env))return page('Gate is not configured yet.',503);
+  if(request.method==='GET'){
+    const mailboxEntrance=new URL(request.url).searchParams.get('mailbox')==='1';
     let session;
     try{session=await verifySession(request,env);}catch{return text('登录服务暂时不可用，请稍后重试。',503);}
-    return session && !mailboxEntrance
-      ? redirect('/')
-      : html(loginPage('', env.COAST_PREVIEW_PASSWORD_HINT || ''));
+    return session&&!mailboxEntrance?redirect('/'):page();
   }
-  if (request.method !== 'POST') return text('Method not allowed\n', 405, { Allow: 'GET, POST' });
-  if (!loginRequestAllowed(request)) return text('Forbidden\n', 403);
-  let body;
-  try {
-    body = await readText(request, MAX_LOGIN_BODY_BYTES);
-  } catch {
-    return text('Request body too large\n', 413);
-  }
-  const password = new URLSearchParams(body).get('password') || '';
-  if (!(await passwordMatches(password, env))) return html(loginPage('Password is incorrect.', env.COAST_PREVIEW_PASSWORD_HINT || ''), 401);
+  if(request.method!=='POST')return text('Method not allowed',405,{Allow:'GET, POST'});
+  if(!loginRequestAllowed(request)||request.headers.get('Sec-Fetch-Site')==='cross-site')return text('Forbidden',403);
+  let attempt;
+  try{attempt=await reserveLoginAttempt(request,env);}catch{return text('登录服务暂时不可用，请稍后重试。',503);}
+  if(!attempt.allowed)return text('登录尝试过于频繁，请稍后再试。',429,{'Retry-After':String(attempt.retryAfter)});
+  let form;
+  try{form=new URLSearchParams(await readText(request,challenge.enabled?8192:MAX_LOGIN_BODY_BYTES));}
+  catch{return text('Request body too large',413);}
+  if(form.getAll('password').length!==1||form.getAll('cf-turnstile-response').length>1)return page('登录请求格式不正确。',400);
+  try{
+    if(!await verifyLoginChallenge(form.get('cf-turnstile-response'),challenge))return page('请完成真人验证后重新登录。',403);
+  }catch{return page('真人验证暂时不可用，请重试。',503);}
+  if(!await passwordMatches(form.get('password')||'',env))return page('Password is incorrect.',401);
   try{return redirect('/',{'Set-Cookie':cookie(await createSession(env))});}
   catch{return text('登录服务暂时不可用，请稍后重试。',503);}
 }
@@ -774,6 +787,9 @@ export async function revokeAllOwnerSessions(request,env,session){
   catch(error){return apiError('invalid_request','请求无法读取。',error?.status===413?413:400);}
   if(body?.confirm!==true||typeof body.password!=='string'||!body.password||Object.keys(body).some(k=>!['confirm','password'].includes(k)))
     return apiError('confirmation_required','请确认退出所有设备并重新输入当前密码。',400);
+  let attempt;
+  try{attempt=await reserveLoginAttempt(request,env,{scope:'revoke-all'});}catch{return apiError('session_store_unavailable','验证暂不可用，请重试。',503);}
+  if(!attempt.allowed)return json({ok:false,error:{type:'login_rate_limited',message:'验证尝试过于频繁，请稍后再试。'}},429,{'Retry-After':String(attempt.retryAfter)});
   if(!await passwordMatches(body.password,env))return apiError('invalid_password','密码不正确。',403);
   try{
     const epoch=await sessionEpoch(env);
