@@ -237,3 +237,60 @@ for(const [surface,conversation,mode,expected] of [['main_chat',main,'off',true]
   assert.equal((await readLandingStatus(db,cv.id,'fixture/race')).sent,false);
   assert.equal((await readConversationState(db,cv.id)).turns.at(-1).id,'race-winner');
 }
+
+{
+  const {readFile}=await import('node:fs/promises');
+  const {routeChatApi}=await import('../functions/chat-router.js');
+  const {readConversationState}=await import('../functions/chat-store.js');
+  const f=JSON.parse(await readFile(new URL('./fixtures/history-contract-v1.json',import.meta.url),'utf8'));
+  const store=new D1Database(),env={COAST_CHAT_DB:store};
+  const cv=await createConversation(store,'Shared history HTTP contract','main');
+  const url='https://coast.test/api/chat/history?conversation_id='+encodeURIComponent(cv.id);
+  const call=async(method='GET',revision=null,payload=null)=>{
+    const headers={'Origin':'https://coast.test'};
+    if(revision!==null)headers['X-Coast-Base-Revision']=revision;
+    if(payload!==null)headers['Content-Type']='application/json';
+    const response=await routeChatApi(new Request(url,{method,headers,...(payload!==null?{body:JSON.stringify(payload)}:{})}),env);
+    return {status:response.status,body:await response.json()};
+  };
+  const a=await call(),b=await call();
+  assert.equal(a.status,200);assert.equal(b.status,200);
+  const base=a.body.history_revision;
+  assert.match(base,/^[a-f0-9]{64}$/);
+  assert.equal(b.body.history.history_revision,base);
+  const turns=Array.from({length:f.turn_count},(_,i)=>({
+    id:'fixture-turn-'+i,
+    user:{active:f.expected.active_user,variants:f.user_variants.map((content,j)=>({id:'fixture-u-'+i+'-'+j,content,created_at:f.updated_at}))},
+    assistant:{activeByUserVariant:{0:0,1:f.expected.active_assistant},variantsByUserVariant:Object.fromEntries(f.assistant_variants.map((content,j)=>[String(j),[{id:'fixture-a-'+i+'-'+j,content,created_at:f.updated_at}]]))}
+  }));
+  const put=await call('PUT',base,{version:f.history_version,updated_at:f.updated_at,turns});
+  assert.equal(put.status,200,JSON.stringify(put.body.error));
+  const fresh=await call();
+  assert.equal(fresh.status,200);
+  assert.notEqual(fresh.body.history_revision,base);
+  assert.equal(put.body.history_revision,fresh.body.history_revision);
+  assert.equal(fresh.body.history.history_revision,fresh.body.history_revision);
+  const saved=fresh.body.history;
+  assert.equal(saved.turns.length,f.turn_count);
+  assert.equal(saved.turns[0].id,f.expected.first_turn);assert.equal(saved.turns.at(-1).id,f.expected.last_turn);
+  let count=0;
+  for(const [i,t] of saved.turns.entries()){
+    assert.equal(t.id,turns[i].id);assert.equal(t.user.active,f.expected.active_user);
+    assert.deepEqual(t.user.variants.map(v=>v.content),f.user_variants);
+    assert.deepEqual(t.user.variants.map(v=>v.id),turns[i].user.variants.map(v=>v.id));
+    for(const [j,content] of f.assistant_variants.entries()){
+      const v=t.assistant.variantsByUserVariant[String(j)];
+      assert.equal(v.length,1);assert.equal(v[0].id,'fixture-a-'+i+'-'+j);assert.equal(v[0].content,content);
+      count+=v.length;
+    }
+    count+=t.user.variants.length;
+  }
+  assert.equal(count,f.expected.message_count);
+  const stale=await call('PUT',base,{turns:[]});
+  assert.equal(stale.status,f.expected.stale_write_status);assert.equal(stale.body.error.type,'history_changed');
+  assert.deepEqual((await call()).body.history,saved);
+  const stored=await readConversationState(store,cv.id,{withRevision:true});
+  assert.equal(stored.revision,fresh.body.history_revision);
+  assert.equal(stored.state.turns.length,f.turn_count);
+  assert.equal(Object.hasOwn(stored.state,'history_revision'),false);
+}
