@@ -300,7 +300,10 @@ export function createChat({ storage, toast, dogtalk }) {
     const sync=()=>{count.textContent=text.value.length+' / 12000 字符；完整正文参与上下文预算。';save.disabled=busy||text.value.length>12000||(mode.value==='project_only'&&!text.value.trim());cancel.disabled=busy;mode.disabled=text.disabled=busy;};
     const finish=()=>{if(!busy){d.close();d.remove();}};
     text.addEventListener('input',()=>{changed=true;sync();});mode.addEventListener('change',()=>{changed=true;sync();});
-    cancel.addEventListener('click',()=>{if(!changed||confirm('放弃未保存的项目设置？'))finish();});d.addEventListener('cancel',e=>{e.preventDefault();if(!busy&&(!changed||confirm('放弃未保存的项目设置？')))finish();});
+    let discardAsked=false;
+    const discard=()=>{if(busy)return;if(!changed||discardAsked){finish();return;}discardAsked=true;error.textContent='项目设置尚未保存。再次选择放弃即可关闭。';cancel.textContent='放弃修改';};
+    cancel.addEventListener('click',discard);d.addEventListener('cancel',e=>{e.preventDefault();discard();});
+    const resetDiscard=()=>{discardAsked=false;cancel.textContent='取消';error.textContent='';};text.addEventListener('input',resetDiscard);mode.addEventListener('change',resetDiscard);
     save.addEventListener('click',async()=>{if(busy)return;busy=true;sync();error.textContent='';try{const data=await requestJson(url,{method:'PUT',body:JSON.stringify({instructions:text.value,instruction_mode:mode.value})});if(data.settings?.project_id!==id)throw Error('未确认保存。');busy=false;finish();toast('项目自定义已保存，下次生成时生效。');}catch(e){busy=false;sync();error.textContent=e.message||'保存失败，请重试。';}});
     d.append(heading,note,label,mode,text,count,error,row);document.body.append(d);sync();d.showModal();
   }
