@@ -136,3 +136,17 @@
 .chat-partition-confirm { font-size:12px; color:var(--muted); padding:6px 10px; }
 .partition-move-label { display:grid; gap:3px; padding:5px 8px; color:var(--muted); font-size:12px; }
 .partition-move-label select { width:100%; min-width:0; border:0; background:var(--surface-soft); color:var(--text); border-radius:6px; padding:5px; }
+
+.rikka-import-preview { width:min(92vw,540px);max-height:85dvh;overflow:auto;border:0;border-radius:20px;background:var(--surface);color:var(--text);padding:20px;box-shadow:0 12px 48px #0003;font-size:13px;line-height:1.65; }
+.rikka-import-preview::backdrop { background:#0005; }
+.rikka-import-preview h3 { margin:0 0 10px;font-size:17px; }
+.rikka-import-preview p { color:var(--text-soft); }
+.rikka-import-preview select,.rikka-import-preview input[type=text] { width:100%;box-sizing:border-box;border:0;background:var(--surface-soft);color:var(--text);padding:10px;border-radius:10px;margin:5px 0; }
+.rikka-preview-rows { display:grid;gap:5px;max-height:42dvh;overflow:auto;margin:12px 0; }
+.rikka-preview-row { display:flex;align-items:flex-start;gap:9px;padding:10px;background:var(--surface-soft);border-radius:12px; }
+.rikka-preview-row span { min-width:0;overflow-wrap:anywhere; }
+.rikka-preview-row small { display:block;color:var(--muted); }
+.rikka-preview-row small.rikka-preview-error { color:var(--danger,#ad5d5d); }
+.rikka-preview-actions { display:flex;justify-content:flex-end;gap:8px; }
+.rikka-import-preview button { border:0;background:var(--surface-soft);color:var(--text);border-radius:9px;padding:8px 14px;cursor:pointer; }
+.rikka-import-preview button:disabled { opacity:.45;cursor:default; }

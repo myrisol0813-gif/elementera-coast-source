@@ -114,3 +114,8 @@ await deleteConversation(db,imported.conversation_id);
 assert.equal((await importRikkaHubConversation(db,payload)).reason,'source_deleted');
 assert.equal((await listConversations(db)).length,0);
 console.log('rikkahub atomic import: ok');
+
+const {inspectRikkaHubConversation}=await import('../elementera-mcp/deploy-pages/public/features/chat/chat-rikkahub.js');
+assert.deepEqual(inspectRikkaHubConversation(payload),[]);
+assert.ok(inspectRikkaHubConversation({...payload,messages:[{...payload.messages[0],content:'x'.repeat(12001)}]}).some(x=>x.includes('12000')));
+assert.ok(inspectRikkaHubConversation({...payload,messages:[{...payload.messages[0],created_at:'unknown'}]}).some(x=>x.includes('时间')));

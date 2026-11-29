@@ -17,7 +17,7 @@ import {
   shortModelName,
 } from './chat/chat-profile.js';
 import { createChatRender, generationDetail } from './chat/chat-render.js';
-import { importRikkaHubPackage, pickRikkaHubPackage } from './chat/chat-rikkahub.js';
+import { importRikkaHubPackage, pickRikkaHubPackage, readRikkaHubPackage, previewRikkaHubImport, showRikkaHubImportResult } from './chat/chat-rikkahub.js';
 import { createCoastSseParser } from './chat/chat-stream.js';
 
 export { createCoastSseParser, shortModelName };
@@ -325,24 +325,23 @@ export function createChat({ storage, toast, dogtalk }) {
   }
 
   async function importRikkaHub() {
-    if (runtime.generation) {
-      toast('当前回复还在生成，完成后再导入旧窗口。');
-      return;
-    }
-    const file = await pickRikkaHubPackage();
-    if (!file) return;
-    setStatus('正在把 RikkaHub 旧窗口送回前端…', 'loading');
-    try {
-      const summary = await importRikkaHubPackage(file);
+    if(runtime.generation||runtime.finalizing||runtime.rikkaImportBusy)return toast('当前有未结束的生成或迁入任务。');
+    runtime.rikkaImportBusy=true;
+    try{
+      const file=await pickRikkaHubPackage();if(!file)return;
+      const conversations=await readRikkaHubPackage(file);
       await fetchConversations();
-      runtime.rikkahubExpanded = true;
-      renderConversationList();
-      setStatus('');
-      toast(`已导入 ${summary.conversations} 个 RikkaHub 窗口 · ${summary.messages} 条消息 · ${summary.attachments} 个附件`);
-    } catch (error) {
-      setStatus(`RikkaHub 导入失败：${error.message}`, 'error');
-      toast(`RikkaHub 导入失败：${error.message}`);
-    }
+      if(runtime.partitionError||!runtime.partitionCatalog)throw new Error('分区服务暂不可用，请刷新后重试。');
+      const existing=new Set(runtime.conversations.filter(c=>c.source==='rikkahub').map(c=>c.source_window_id));
+      const selection=await previewRikkaHubImport(conversations,runtime.partitionCatalog.partitions,existing);
+      if(!selection)return;
+      if(runtime.generation||runtime.finalizing)throw new Error('请先结束当前回复。');
+      const summary=await importRikkaHubPackage(selection,(i,n)=>setStatus(`正在迁入第 ${i}/${n} 个窗口…`,'loading'));
+      if(summary.partitionId)runtime.partitionExpanded.set(summary.partitionId,true);
+      try{await fetchConversations();renderConversationList();setStatus('');}catch{setStatus('导入结果已返回，但窗口列表刷新失败，请手动刷新。','error');}
+      showRikkaHubImportResult(summary);
+    }catch(error){setStatus(`RikkaHub 导入失败：${error.message}`,'error');toast(`RikkaHub 导入失败：${error.message}`);}
+    finally{runtime.rikkaImportBusy=false;}
   }
 
   async function refreshFromCoast() {
