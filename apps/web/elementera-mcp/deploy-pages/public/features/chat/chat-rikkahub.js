@@ -1,3 +1,4 @@
+import { readRikkaHubZip } from './rikkahub-zip.js';
 import { API, requestJson } from '../../core/api.js';
 
 export const RIKKAHUB_PACKAGE_KIND = 'coast-rikkahub-chat-import-v1';
@@ -28,7 +29,7 @@ export function resolveRikkaHubTimes(c,offset=''){
   })};
 }
 export function inspectRikkaHubConversation(c){
-  const errors=[];
+  const errors=Array.isArray(c?.conversion_errors)?c.conversion_errors.map(String):[];
   if(!c||typeof c!=='object')return ['窗口数据无效'];
   const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(v);
   if(!id(c.source_window_id??c.sourceWindowId))errors.push('来源 ID 缺失或无效');
@@ -56,8 +57,14 @@ export function inspectRikkaHubConversation(c){
 export async function readRikkaHubPackage(file){
   if(!file)throw new Error('没有选择导入文件');
   if(file.size>MAX_FILE_BYTES)throw new Error('导入文件超过 128 MiB');
+  const header=new Uint8Array(await file.slice(0,4).arrayBuffer());
+  if(header[0]===0x50&&header[1]===0x4b&&header[2]===3&&header[3]===4){
+    const windows=await readRikkaHubZip(await file.arrayBuffer());
+    if(!windows.length)throw new Error('原始 ZIP 没有可预览的聊天窗口。');
+    return windows;
+  }
   let parsed;
-  try{parsed=JSON.parse(await file.text());}catch{throw new Error('目前此入口需要可读取的 RikkaHub 兼容 JSON 聊天包。');}
+  try{parsed=JSON.parse(await file.text());}catch{throw new Error('请选择 RikkaHub 原始 ZIP 或兼容 JSON 聊天包。');}
   if(parsed?.kind!==RIKKAHUB_PACKAGE_KIND||!Array.isArray(parsed.conversations))throw new Error('导入包格式不匹配；请选择 RikkaHub 兼容聊天 JSON。');
   if(!parsed.conversations.length||parsed.conversations.length>1000)throw new Error('单批须有 1–1000 个窗口。');
   return parsed.conversations;
@@ -85,6 +92,7 @@ export function previewRikkaHubImport(conversations, partitions, existingIds=new
       const details=el('span'),title=el('strong',typeof c?.title==='string'?c.title:'未命名窗口');
       details.append(title,el('small',`${c?.messages?.length||0} 条消息 · ${c?.attachments?.length||0} 个附件`));
       if(duplicate)details.append(el('small','来源已存在，将跳过。'));
+      for(const warning of Array.isArray(c?.conversion_warnings)?c.conversion_warnings:[])details.append(el('small',String(warning)));
       const issue=el('small',errors.length?errors.join('；')+'。未选中。':'','rikka-preview-error');issue.hidden=!errors.length;details.append(issue);
       label.append(checkbox,details);rows.append(label);checks.push({c,checkbox,issue,duplicate});
     }
@@ -141,7 +149,7 @@ export function pickRikkaHubPackage() {
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.json,application/json';
+    input.accept = '.zip,.json,application/zip,application/json';
     input.hidden = true;
     input.addEventListener('cancel', () => { input.remove(); resolve(null); }, { once: true });
     input.addEventListener('change', () => {

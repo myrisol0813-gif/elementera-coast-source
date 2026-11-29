@@ -50,6 +50,7 @@ const CORE = Object.freeze([
   '/public/features/chat/chat-render.js',
   '/public/features/chat/chat-request-context.js',
   '/public/features/chat/chat-rikkahub.js',
+  '/public/features/chat/rikkahub-zip.js',
   '/public/features/chat/chat-stream.js',
   '/public/features/chat/chat-stream-flow.js',
   '/public/features/chat/chat-tool-status.js',
