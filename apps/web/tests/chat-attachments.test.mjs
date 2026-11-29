@@ -119,6 +119,7 @@ const generatedPng=Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,8
 const savedImage=await saveGeneratedImageOriginal(db,{conversationId:conversation.id,turnId:generatedTurn,messageId:generatedMessage,generated:{bytes:generatedPng,mime:'image/png',provider:'openrouter',requested_model:'fixture/image:free',reported_model:'fixture/image:free',cost_usd:0,prompt:'draw a wolf'},visionSupported:true});
 const savedOriginal=await getChatAttachmentRecord(db,conversation.id,savedImage.attachment.id);
 assert.equal(savedOriginal.turn_id,generatedTurn);
+assert.equal(savedOriginal.integrity,'sha256_verified');
 assert.deepEqual(new Uint8Array(savedOriginal.data),generatedPng);
 assert.equal(savedImage.readback.receipt.status,'prepared');
 assert.equal(savedImage.attachment.image_generation.message_id,generatedMessage);
@@ -301,9 +302,12 @@ for(const vision of [true,false,null]){
   faultDb.database.prepare('UPDATE chat_attachment_chunks SET data=? WHERE attachment_id=?').run(payload.slice(0,3),short.id);
   await assert.rejects(()=>getChatAttachmentRecord(faultDb,cv.id,short.id),e=>e.type==='attachment_read_failed');
   const legacy=await upload();
+  faultDb.database.prepare('DELETE FROM chat_attachment_integrity WHERE attachment_id=?').run(legacy.id);
   faultDb.database.prepare('DELETE FROM chat_attachment_chunks WHERE attachment_id=?').run(legacy.id);
   faultDb.database.prepare('UPDATE chat_attachments SET data=? WHERE id=?').run(payload,legacy.id);
-  assert.deepEqual(new Uint8Array((await getChatAttachmentRecord(faultDb,cv.id,legacy.id)).data),payload);
+  const legacyRow=await getChatAttachmentRecord(faultDb,cv.id,legacy.id);
+  assert.deepEqual(new Uint8Array(legacyRow.data),payload);
+  assert.equal(legacyRow.integrity,'legacy_length_checked');
   faultDb.database.prepare('UPDATE chat_attachments SET data=? WHERE id=?').run(payload.slice(0,1),legacy.id);
   await assert.rejects(()=>getChatAttachmentRecord(faultDb,cv.id,legacy.id),e=>e.type==='attachment_read_failed');
   const count=()=>faultDb.database.prepare('SELECT count(*) AS n FROM chat_attachments').get().n;
@@ -332,5 +336,14 @@ for(const vision of [true,false,null]){
   assert.equal(count(),before,'same-length corruption is detected at upload readback');
   faultDb.batch=batch;
   const good=await upload();
-  assert.deepEqual(new Uint8Array((await getChatAttachmentRecord(faultDb,cv.id,good.id)).data),payload);
+  const goodRow=await getChatAttachmentRecord(faultDb,cv.id,good.id);
+  assert.deepEqual(new Uint8Array(goodRow.data),payload);
+  assert.equal(goodRow.integrity,'sha256_verified');
+  const fingerprint=faultDb.database.prepare('SELECT sha256,byte_length FROM chat_attachment_integrity WHERE attachment_id=?').get(good.id);
+  assert.match(fingerprint.sha256,/^[a-f0-9]{64}$/);
+  assert.equal(fingerprint.byte_length,payload.length);
+  faultDb.database.prepare('UPDATE chat_attachment_chunks SET data=? WHERE attachment_id=?').run(Uint8Array.from([6,5,4,3,2,1]),good.id);
+  await assert.rejects(()=>getChatAttachmentRecord(faultDb,cv.id,good.id),e=>e.type==='attachment_read_failed');
+  await deleteChatAttachment(faultDb,cv.id,good.id);
+  assert.equal(faultDb.database.prepare('SELECT count(*) AS n FROM chat_attachment_integrity WHERE attachment_id=?').get(good.id).n,0);
 }
