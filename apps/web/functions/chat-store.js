@@ -271,8 +271,7 @@ function normalizeVariant(value = {}, prefix = 'variant') {
 function normalizeTurn(value = {}) {
   const userVariants = (Array.isArray(value?.user?.variants) ? value.user.variants : [])
     .map((variant) => normalizeVariant(variant, 'user_variant'))
-    .filter(Boolean)
-    .slice(0, 20);
+    .filter(Boolean);
   const branchCount = Math.max(1, userVariants.length);
   const variantsByUserVariant = {};
   const activeByUserVariant = {};
@@ -284,8 +283,7 @@ function normalizeTurn(value = {}) {
       : [];
     variantsByUserVariant[key] = assistants
       .map((variant) => normalizeVariant(variant, 'assistant_variant'))
-      .filter(Boolean)
-      .slice(0, 20);
+      .filter(Boolean);
     activeByUserVariant[key] = clamp(
       value?.assistant?.activeByUserVariant?.[key],
       variantsByUserVariant[key].length || 1,
@@ -332,8 +330,7 @@ export function normalizeState(value = {}) {
   const raw = value?.history || value || {};
   const turns = (Array.isArray(raw.turns) ? raw.turns : [])
     .map(normalizeTurn)
-    .filter((turn) => turn.user.variants.length || Object.values(turn.assistant.variantsByUserVariant).some((list) => list.length))
-    .slice(-MAX_TURNS);
+    .filter((turn) => turn.user.variants.length || Object.values(turn.assistant.variantsByUserVariant).some((list) => list.length));
   keepCurrentDeskSlip(turns);
   return {
     version: 4,
@@ -855,7 +852,6 @@ export async function writeLandingExchange(db, id, value = {}) {
       }] },
     },
   }));
-  state.turns = state.turns.slice(-MAX_TURNS);
   keepCurrentDeskSlip(state.turns);
   state.updated_at = createdAt;
 
