@@ -544,7 +544,13 @@ async function writeStateRow(db, conversationId, state, timestamp = nowMs()) {
       updated_at = excluded.updated_at`, [conversationId, JSON.stringify(normalizeState(state)), timestamp]);
 }
 
-export async function readConversationState(db, id) {
+// Revision is an opaque digest of the exact authoritative stored snapshot.
+async function historyRevision(stateJson) {
+  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(stateJson));
+  return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+}
+
+export async function readConversationState(db, id, {withRevision=false}={}) {
   await ensureChatSchema(db);
   const conversationId = sanitizeId(id, 'conversation');
   const active=await requireActiveConversation(db, conversationId);
@@ -555,15 +561,17 @@ export async function readConversationState(db, id) {
     throw new ChatStoreError('conversation_state_missing', '聊天记录不存在，未创建替代数据。', 500);
   }
   try {
-    const state=normalizeState(JSON.parse(row.state_json));
+    let storedJson=row.state_json;
+    const state=normalizeState(JSON.parse(storedJson));
     // The group ledger, rather than the legacy image timer, owns its
     // active reservations. Otherwise a long active run could lose its slot.
     if(!await isReplyRunActive(db,conversationId)&&recoverImageTasks(state)){
       const stamp=nowMs();state.updated_at=iso(stamp);
-      const changed=await run(db,'UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=?',[JSON.stringify(normalizeState(state)),stamp,conversationId,row.state_json]);
-      if(changed.meta?.changes!==1)return readConversationState(db,conversationId);
+      storedJson=JSON.stringify(normalizeState(state));
+      const changed=await run(db,'UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=?',[storedJson,stamp,conversationId,row.state_json]);
+      if(changed.meta?.changes!==1)return readConversationState(db,conversationId,{withRevision});
     }
-    return state;
+    return withRevision?{state,revision:await historyRevision(storedJson)}:state;
   } catch {
     throw new ChatStoreError('conversation_state_corrupt', '聊天记录格式损坏，未覆盖原数据。', 500);
   }
@@ -694,13 +702,14 @@ export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()
   return {ok:true,record_id:mid,turn_id:tid};
 }
 
-export async function writeConversationState(db, id, value, {deleteRevision=null}={}) {
+export async function writeConversationState(db, id, value, {deleteRevision=null,baseRevision=null,withRevision=false}={}) {
   await ensureChatSchema(db);
   const conversationId = sanitizeId(id, 'conversation');
   await requireActiveConversation(db, conversationId);
   const state = normalizeState(value);
   const previous = await first(db,'SELECT state_json FROM conversation_states WHERE conversation_id=?',[conversationId]);
   if(!previous?.state_json)throw new ChatStoreError('conversation_state_missing','聊天记录不存在，未创建替代数据。',409);
+  if(baseRevision!==null && baseRevision!==await historyRevision(previous.state_json))throw new ChatStoreError('history_changed','聊天记录已经变化；未覆盖原记录。',409);
   const old=normalizeState(JSON.parse(previous.state_json));
   const allowDelete=deleteRevision!==null&&deleteRevision===old.updated_at;
   // Stale or older clients may not accidentally erase sent wake messages.
@@ -718,12 +727,13 @@ export async function writeConversationState(db, id, value, {deleteRevision=null
   await carryArchiveDeskSlips(db, conversationId, state);
   const timestamp = nowMs();
   state.updated_at=iso(timestamp);
-  const changed=await run(db,'UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=? AND EXISTS (SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status=\'running\')',[JSON.stringify(normalizeState(state)),timestamp,conversationId,previous.state_json,conversationId,conversationId]);
+  const nextJson=JSON.stringify(normalizeState(state));
+  const changed=await run(db,'UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=? AND EXISTS (SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status=\'running\')',[nextJson,timestamp,conversationId,previous.state_json,conversationId,conversationId]);
   if(changed.meta?.changes!==1)throw new ChatStoreError('history_changed','聊天在保存时发生变化，请刷新；未覆盖原记录。',409);
   await run(db, `UPDATE conversations SET updated_at = ?
     WHERE id = ? AND user_id = ? AND deleted_at IS NULL`, [timestamp, conversationId, USER_ID]);
   state.updated_at = iso(timestamp);
-  return state;
+  return withRevision?{state,revision:await historyRevision(nextJson)}:state;
 }
 
 async function listActiveMessages(db) {
