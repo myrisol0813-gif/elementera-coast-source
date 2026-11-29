@@ -161,6 +161,22 @@ class CoastApiClient(
             .post(jsonBody(json.encodeToString(manifest))).build()).jsonObject
     }
 
+    suspend fun archiveV2RestoreCapacity(manifest: com.elementeracoast.app.core.local.ArchiveV2Manifest,kind:String,id:String):JsonObject {
+        val payload=buildJsonObject { put("manifest",json.encodeToJsonElement(manifest));put("kind",kind);put("id",id) }
+        return jsonRequestElement(archiveV2Request("/restore-capacity").post(jsonBody(payload.toString())).build()).jsonObject
+    }
+    suspend fun archiveV2AcquireSession(manifest: com.elementeracoast.app.core.local.ArchiveV2Manifest):JsonObject {
+        val payload=buildJsonObject { put("manifest",json.encodeToJsonElement(manifest)) }
+        return jsonRequestElement(archiveV2Request("/sessions/acquire").post(jsonBody(payload.toString())).build()).jsonObject
+    }
+    suspend fun archiveV2Verification(id:String,manifest:com.elementeracoast.app.core.local.ArchiveV2Manifest,hashes:List<String>?=null):JsonObject {
+        val payload=buildJsonObject {
+            put("manifest",json.encodeToJsonElement(manifest))
+            hashes?.let { put("hashes",kotlinx.serialization.json.JsonArray(it.map { h->kotlinx.serialization.json.JsonPrimitive(h) })) }
+        }
+        return jsonRequestElement(archiveV2Request("/sessions/"+encodePath(id)+"/verification").post(jsonBody(payload.toString())).build()).jsonObject
+    }
+
     suspend fun archiveV2Capabilities(): JsonObject = jsonRequestElement(archiveV2Request("").get().build()).jsonObject
     suspend fun archiveV2CreateSession(): JsonObject = jsonRequestElement(archiveV2Request("/sessions").post(jsonBody("{}")).build()).jsonObject
     suspend fun archiveV2Sessions(): JsonObject = jsonRequestElement(archiveV2Request("/sessions").get().build()).jsonObject
