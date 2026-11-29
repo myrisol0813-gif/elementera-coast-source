@@ -1,3 +1,4 @@
+import { privateMediaResponse } from './private-media-response.js';
 import { LibraryError, LIBRARY_LIMITS, listLibraryBooks, createLibraryBook, getLibraryBook,
   readLibraryChapter, readFullLibraryChapter, updateLibraryProgress, listLibraryNotes, writeLibraryNote, editLibraryNote, deleteLibraryNote,
   deleteLibraryBook } from './tidal-library.js';
@@ -38,9 +39,7 @@ async function route(request,env,session) {
     const id=segments[1];
     if(request.method==='GET'){
       const {mime,bytes}=await getLibraryCover(db,id);
-      return new Response(bytes,{headers:{
-        'Content-Type':mime,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff',
-      }});
+      return privateMediaResponse(bytes,{mime,name:'book-cover'});
     }
     if(request.method==='PUT'){
       const mime=(request.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
