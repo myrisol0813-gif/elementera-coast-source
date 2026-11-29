@@ -46,6 +46,7 @@ sealed interface ChatProgress {
 interface ChatRepository {
     fun streamReplyRun(request:RemoteReplyRunRequest):Flow<ReplyRunEvent> = flow { throw CoastApiException(CoastApiErrorKind.Model,"reply_sequence_unavailable","当前模式尚未接通连续回复。") }
     fun pendingHistory(conversationId:String):List<PendingHistoryJournal.Entry> = emptyList()
+    fun clearPendingHistory(conversationId:String,tickets:Set<String>) {}
     fun cachedHistory(conversationId: String): RemoteHistory?
     suspend fun generateImage(conversationId:String,turnId:String,userId:String,messageId:String,prompt:String):RemoteHistory = error("Image generation unavailable")
     suspend fun loadHistory(conversationId: String): RemoteHistory
@@ -114,6 +115,7 @@ class DefaultChatRepository(
 
     override fun pendingHistory(conversationId:String):List<PendingHistoryJournal.Entry> =
         pendingJournal?.list(conversationId).orEmpty()
+    override fun clearPendingHistory(conversationId:String,tickets:Set<String>){pendingJournal?.clear(conversationId,tickets)}
 
     private suspend fun writeHistory(conversationId:String,history:RemoteHistory,deleteRevision:String?=null):RemoteHistory {
         // The journal is independent of the normal cache and the local authority.
