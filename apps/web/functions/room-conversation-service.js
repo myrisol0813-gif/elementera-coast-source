@@ -182,7 +182,6 @@ export async function appendRoomMessage(db, roomType, value = {}) {
     assistant: { activeByUserVariant: { 0: 0 }, variantsByUserVariant: { 0: [] } },
   };
   state.turns.push(turn);
-  state.turns = state.turns.slice(-100);
   state.updated_at = createdAt;
   const saved = await writeConversationState(db, conversation.id, state);
   return { conversation: await getConversation(db, conversation.id), state: saved, turn, idempotent: false };
