@@ -725,7 +725,7 @@ assert.equal(normalizeServerHistory(retryHistory).turns[0].assistant.variantsByU
   const {acquireSingleChatRun,releaseSingleChatRun}=await import('../functions/chat-single-run.js');
   const {beginHistoryShadow,stageHistoryShadowPart,verifyHistoryShadow}=await import('../functions/chat-history-shadow.js');
   const {beginHistoryMigrationRehearsal,stepHistoryMigrationRehearsal,beginHistoryMigrationVerification,stepHistoryMigrationVerification}=await import('../functions/chat-history-migration.js');
-  const {captureLegacyHistoryForRehearsal,inspectHistoryCutoverCandidate}=await import('../functions/chat-history-cutover.js');
+  const {captureLegacyHistoryForRehearsal,beginBoundHistoryCutoverRehearsal,inspectHistoryCutoverCandidate}=await import('../functions/chat-history-cutover.js');
   const db=new D1Database(),cv=await createConversation(db,'Legacy bridge fixture','main');
   const base=await readConversationState(db,cv.id,{withRevision:true});
   const turn={id:'bridge-turn',user:{active:0,variants:[{id:'bridge-user',content:'潮🌊'}]},assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:'bridge-assistant',content:'reply',finish_reason:'stop'}]}}};
@@ -735,10 +735,11 @@ assert.equal(normalizeServerHistory(retryHistory).turns[0].assistant.variantsByU
   const source=await captureLegacyHistoryForRehearsal(db,args);
   const rawBefore=db.database.prepare('SELECT state_json FROM conversation_states WHERE conversation_id=?').get(cv.id).state_json;
   assert.equal(source.raw,rawBefore);
-  const plan=await beginHistoryShadow(db,'bridge-shadow',source.raw);
-  for(const t of plan.turns)for(let i=0;i<t.parts;i++)await stageHistoryShadowPart(db,'bridge-shadow',source.raw,t.position,i);
-  await verifyHistoryShadow(db,'bridge-shadow',source.raw);
-  await beginHistoryMigrationRehearsal(db,{migrationId:args.migrationId,sourceId:'bridge-shadow',sourceRevision:source.revision});
+  const bound=await beginBoundHistoryCutoverRehearsal(db,args),plan=bound.plan;
+  assert.equal((await beginBoundHistoryCutoverRehearsal(db,args)).shadow_id,bound.shadow_id);
+  for(const t of plan.turns)for(let i=0;i<t.parts;i++)await stageHistoryShadowPart(db,bound.shadow_id,source.raw,t.position,i);
+  await verifyHistoryShadow(db,bound.shadow_id,source.raw);
+  await beginHistoryMigrationRehearsal(db,{migrationId:args.migrationId,sourceId:bound.shadow_id,sourceRevision:source.revision});
   await stepHistoryMigrationRehearsal(db,args.migrationId);await stepHistoryMigrationRehearsal(db,args.migrationId);
   await beginHistoryMigrationVerification(db,args.migrationId);
   await assert.rejects(()=>inspectHistoryCutoverCandidate(db,args),/migration_verification_incomplete/);
@@ -762,6 +763,16 @@ assert.equal(normalizeServerHistory(retryHistory).turns[0].assistant.variantsByU
   await assert.rejects(()=>acquireSingleChatRun(db,cv.id),/history_frozen_rehearsal/);
   await assert.rejects(()=>direct("INSERT INTO chat_reply_runs(sequence_id,conversation_id,turn_id,user_variant_id,status,max_messages,tool_budget,token_budget,updated_at) VALUES(?,?,?,?, 'running',1,1,1,0)",'freeze-reply',cv.id,'bridge-turn','bridge-user'),/history_frozen_rehearsal/);
   await assert.rejects(()=>direct("INSERT INTO dream_tide_runs(conversation_id,slot_key,local_day,kind,arm_revision,claim_id,model_id,status,started_at,updated_at) VALUES(?,?,?,'daily',?,?,'fixture','running',0,0)",cv.id,'slot','2026-01-01','arm','freeze-dream'),/history_frozen_rehearsal/);
+  // The candidate itself cannot be changed while it is frozen.
+  const {cancelHistoryMigrationRehearsal}=await import('../functions/chat-history-migration.js');
+  const {discardHistoryShadow}=await import('../functions/chat-history-shadow.js');
+  await assert.rejects(()=>cancelHistoryMigrationRehearsal(db,args.migrationId),/history_frozen_rehearsal/);
+  await assert.rejects(()=>beginHistoryMigrationVerification(db,args.migrationId,{restart:true}),/history_frozen_rehearsal/);
+  await assert.rejects(()=>discardHistoryShadow(db,freeze.shadow_id),/history_frozen_rehearsal/);
+  await assert.rejects(()=>direct('DELETE FROM coast_history_inc_parts WHERE conversation_id=?',freeze.target_id),/history_frozen_rehearsal/);
+  await assert.rejects(()=>direct('UPDATE coast_history_inc_heads SET revision=? WHERE conversation_id=?','wrong',freeze.target_id),/history_frozen_rehearsal/);
+  await assert.rejects(()=>direct('DELETE FROM coast_history_cutover_bindings WHERE migration_id=?',args.migrationId),/history_frozen_rehearsal/);
+  assert.equal((await inspectHistoryCutoverCandidate(db,args)).target_revision,freeze.target_revision);
   const unrelated=await createConversation(db,'Unfrozen fixture','main');
   const otherClaim=await acquireSingleChatRun(db,unrelated.id);assert.ok(otherClaim);await releaseSingleChatRun(db,otherClaim);
   await assert.rejects(()=>releaseHistoryFreezeRehearsal(db,cv.id,'wrong-token'),/cutover_freeze_not_owned/);
@@ -789,7 +800,11 @@ assert.equal(normalizeServerHistory(retryHistory).turns[0].assistant.variantsByU
   await releaseSingleChatRun(db,claim);
   const other=await createConversation(db,'Other fixture','main');
   const otherState=await readConversationState(db,other.id,{withRevision:true});
-  await assert.rejects(()=>inspectHistoryCutoverCandidate(db,{...args,conversationId:other.id,expectedRevision:otherState.revision}),/cutover_candidate_source_mismatch/);
+  await assert.rejects(()=>inspectHistoryCutoverCandidate(db,{...args,conversationId:other.id,expectedRevision:otherState.revision}),/cutover_binding_mismatch/);
+  // Even byte-identical V4 rows do not share migration authority.
+  await direct('UPDATE conversation_states SET state_json=? WHERE conversation_id=?',rawBefore,other.id);
+  await assert.rejects(()=>inspectHistoryCutoverCandidate(db,{...args,conversationId:other.id}),/cutover_binding_mismatch/);
+  await assert.rejects(()=>beginBoundHistoryCutoverRehearsal(db,{...args,conversationId:other.id}),/cutover_binding_mismatch/);
   const changed=structuredClone(saved.state);changed.turns[0].user.variants[0].content='new canonical text';
   await writeConversationState(db,cv.id,changed,{baseRevision:saved.revision});
   await assert.rejects(()=>inspectHistoryCutoverCandidate(db,args),/cutover_source_changed/);
