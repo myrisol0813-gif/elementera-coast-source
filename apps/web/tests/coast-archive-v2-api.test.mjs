@@ -59,3 +59,19 @@ test('creating a session reaps expired staging bytes but preserves active sessio
  assert.equal((await call('/sessions/'+active+'/objects/'+descriptor.object_sha256)).status,200);
  assert.equal(db.database.prepare('SELECT COUNT(*) AS n FROM coast_archive_chunks').get().n,1);
 });
+
+test('restore capacity reports known limits before any cloud staging',async()=>{
+ const {MODULES,encodeRecordObject}=await import('../functions/coast-archive-v2-manifest.js');
+ const db=new D1Database(),env={COAST_CHAT_DB:db},owner={v:3};
+ const root=await encodeRecordObject({kind:'chat',data:{fixture:true}});
+ const child=await encodeRecordObject({kind:'attachment',data:{fixture:true}});
+ const records=[{module:'chat',id:'fixture',record_object:root.descriptor.object_sha256,media_objects:[],dependencies:[]}];
+ for(let i=0;i<80;i++)records.push({module:'attachments',id:'fixture-'+i,record_object:child.descriptor.object_sha256,media_objects:[],dependencies:['chat/fixture']});
+ const manifest={format:'elementera-coast-archive',version:2,workspace:'backend',application_id:'com.elementeracoast.source',exported_at:'2026-01-01T00:00:00Z',modules:MODULES.map(module=>({module,coverage:records.some(r=>r.module===module)?'partial':'unavailable',count:records.filter(r=>r.module===module).length})),records,objects:[root.descriptor,child.descriptor]};
+ const call=()=>routeApi(new Request(origin+'/api/archive/v2/restore-capacity',{method:'POST',headers:{Origin:origin},body:JSON.stringify({manifest,kind:'chat',id:'fixture'})}),env,owner);
+ const blocked=await call();assert.equal(blocked.status,200);const report=await blocked.json();
+ assert.equal(report.records,81);assert.equal(report.within_known_limits,false);assert.deepEqual(report.blockers,[{code:'group_records',actual:81,maximum:80}]);
+ records.pop();manifest.modules.find(m=>m.module==='attachments').count--;
+ const accepted=await (await call()).json();assert.equal(accepted.within_known_limits,true);assert.equal(accepted.byte_verification_pending,true);assert.equal(accepted.statement_budget_pending,true);
+ assert.equal(db.database.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name='coast_archive_sessions'").get().n,0);
+});
