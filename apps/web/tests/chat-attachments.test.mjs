@@ -283,3 +283,54 @@ for(const vision of [true,false,null]){
   assert.ok(card.includes('download'));
   assert.ok(!card.includes('<img'));
 }
+
+
+{
+  const faultDb=new D1Database();
+  const cv=await createConversation(faultDb,'attachment integrity fixture','main');
+  const payload=Uint8Array.from([1,2,3,4,5,6]);
+  const file={name:'fixture.bin',type:'application/octet-stream',size:payload.length,arrayBuffer:async()=>payload.slice().buffer};
+  const upload=()=>uploadChatAttachment(faultDb,cv.id,file);
+  const missing=await upload();
+  faultDb.database.prepare('DELETE FROM chat_attachment_chunks WHERE attachment_id=?').run(missing.id);
+  await assert.rejects(()=>getChatAttachmentRecord(faultDb,cv.id,missing.id),e=>e.type==='attachment_read_failed');
+  const shifted=await upload();
+  faultDb.database.prepare('UPDATE chat_attachment_chunks SET chunk_index=1 WHERE attachment_id=?').run(shifted.id);
+  await assert.rejects(()=>getChatAttachmentRecord(faultDb,cv.id,shifted.id),e=>e.type==='attachment_read_failed');
+  const short=await upload();
+  faultDb.database.prepare('UPDATE chat_attachment_chunks SET data=? WHERE attachment_id=?').run(payload.slice(0,3),short.id);
+  await assert.rejects(()=>getChatAttachmentRecord(faultDb,cv.id,short.id),e=>e.type==='attachment_read_failed');
+  const legacy=await upload();
+  faultDb.database.prepare('DELETE FROM chat_attachment_chunks WHERE attachment_id=?').run(legacy.id);
+  faultDb.database.prepare('UPDATE chat_attachments SET data=? WHERE id=?').run(payload,legacy.id);
+  assert.deepEqual(new Uint8Array((await getChatAttachmentRecord(faultDb,cv.id,legacy.id)).data),payload);
+  faultDb.database.prepare('UPDATE chat_attachments SET data=? WHERE id=?').run(payload.slice(0,1),legacy.id);
+  await assert.rejects(()=>getChatAttachmentRecord(faultDb,cv.id,legacy.id),e=>e.type==='attachment_read_failed');
+  const count=()=>faultDb.database.prepare('SELECT count(*) AS n FROM chat_attachments').get().n;
+  const before=count();
+  const batch=faultDb.batch.bind(faultDb);
+  let injected=false;
+  faultDb.batch=async statements=>{
+    if(!injected&&statements[0]?.sql.includes('INSERT INTO chat_attachments')){
+      injected=true;
+      return batch([...statements,faultDb.prepare('INSERT INTO missing_fixture_table VALUES (1)').bind()]);
+    }
+    return batch(statements);
+  };
+  await assert.rejects(upload,e=>e.type==='attachment_save_failed');
+  assert.equal(injected,true);
+  assert.equal(count(),before,'failed batch rolls back attachment metadata');
+  faultDb.batch=async statements=>{
+    const result=await batch(statements);
+    if(statements[0]?.sql.includes('INSERT INTO chat_attachments')){
+      const id=statements[0].params[0];
+      faultDb.database.prepare('UPDATE chat_attachment_chunks SET data=? WHERE attachment_id=?').run(Uint8Array.from([6,5,4,3,2,1]),id);
+    }
+    return result;
+  };
+  await assert.rejects(upload,e=>e.type==='attachment_save_failed');
+  assert.equal(count(),before,'same-length corruption is detected at upload readback');
+  faultDb.batch=batch;
+  const good=await upload();
+  assert.deepEqual(new Uint8Array((await getChatAttachmentRecord(faultDb,cv.id,good.id)).data),payload);
+}
