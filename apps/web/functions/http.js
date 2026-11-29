@@ -121,29 +121,31 @@ export function sameOrigin(request, { allowMissingReferer = false } = {}) {
   }
 }
 
-export async function readText(request, limit = MAX_API_BODY_BYTES) {
-  const reader = request.body?.getReader();
-  if (!reader) return '';
-  const chunks = [];
-  let length = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    length += value.byteLength;
-    if (length > limit) {
-      const error = new Error('body_too_large');
-      error.status = 413;
-      throw error;
+export async function readBoundedBytes(request,limit=MAX_API_BODY_BYTES){
+  const declared=request.headers.get('content-length');
+  if(declared!==null&&(!/^\d+$/.test(declared)||!Number.isSafeInteger(Number(declared))))throw new Error('invalid_content_length');
+  const tooLarge=()=>Object.assign(new Error('body_too_large'),{status:413});
+  if(declared!==null&&Number(declared)>limit){
+    try{await request.body?.cancel();}catch{}
+    throw tooLarge();
+  }
+  const reader=request.body?.getReader();
+  if(!reader)return new Uint8Array();
+  const parts=[];let size=0;
+  try{
+    for(;;){
+      const {done,value}=await reader.read();if(done)break;
+      size+=value.byteLength;
+      if(size>limit){try{await reader.cancel();}catch{}throw tooLarge();}
+      parts.push(value);
     }
-    chunks.push(value);
-  }
-  const body = new Uint8Array(length);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(body);
+  }finally{reader.releaseLock();}
+  const bytes=new Uint8Array(size);let offset=0;
+  for(const part of parts){bytes.set(part,offset);offset+=part.byteLength;}
+  return bytes;
+}
+export async function readText(request,limit=MAX_API_BODY_BYTES){
+  return new TextDecoder().decode(await readBoundedBytes(request,limit));
 }
 
 export async function readJson(request, limit = MAX_API_BODY_BYTES) {
