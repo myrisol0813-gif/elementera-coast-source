@@ -119,7 +119,7 @@ export function previewRikkaHubImport(conversations, partitions, existingIds=new
       }
       sync();
     };
-    const selectAll=el('button','全选');selectAll.type='button';selectAll.onclick=()=>{const selectable=checks.filter(x=>!x.checkbox.disabled);const all=selectable.every(x=>x.checkbox.checked);for(const item of selectable)item.checkbox.checked=!all;sync();};
+    const selectAll=el('button','全选');selectAll.type='button';selectAll.addEventListener('click',()=>{const selectable=checks.filter(x=>!x.checkbox.disabled);const all=selectable.every(x=>x.checkbox.checked);for(const item of selectable)item.checkbox.checked=!all;sync();});
     timezone.addEventListener('change',refreshTimes);
     const done=value=>{dlg.close();dlg.remove();resolve(value);};
     target.addEventListener('change',sync);name.addEventListener('input',sync);rows.addEventListener('change',sync);
