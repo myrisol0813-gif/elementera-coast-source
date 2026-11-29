@@ -1,3 +1,4 @@
+import {hasImportTombstone} from './coast-archive-v2-layout.js';
 import {
   ChatStoreError,
   normalizeState,
@@ -169,6 +170,7 @@ export async function importRikkaHubConversation(db, value = {}) {
   if(!strictId(sourceWindowId))fail('invalid_rikkahub_import','来源 ID 缺失或无效。');
   const existing=await importedConversation(db,sourceWindowId);
   if(existing)return {status:'skipped',reason:existing.deleted_at?'source_deleted':'source_exists',source_window_id:sourceWindowId,message_count:0,attachment_count:0};
+  if(await hasImportTombstone(db,sourceWindowId))return {status:'skipped',reason:'source_deleted',source_window_id:sourceWindowId,message_count:0,attachment_count:0};
   if(!Array.isArray(value.messages)||!value.messages.length||value.messages.length>MAX_MESSAGES)fail('rikkahub_import_limit','窗口须包含 1–1200 条消息。',413);
   const seen=new Set(), referenced=new Map();
   const messages=value.messages.map((m,i)=>{

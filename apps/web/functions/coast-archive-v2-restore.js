@@ -1,3 +1,5 @@
+import {ensureChatPartitions} from './chat-partitions.js';
+import {hasImportTombstone} from './coast-archive-v2-layout.js';
 import {prepareDreamArchive,validateDreamMediaOrigin} from './dream-tide-archive.js';
 import { validatedChat } from './coast-transfer-store.js';
 import { prepareArchiveVoice,prepareArchiveSoil } from './coast-archive-v2-restore-extra.js';
@@ -61,7 +63,8 @@ export async function prepareArchiveChatGroup(db,sessionId,manifest,conversation
       if(v.dogtalk_snapshot_id){check(id(v.dogtalk_snapshot_id),'invalid snapshot reference');const old=snapshotRefs.get(v.dogtalk_snapshot_id);check(!old||old===t.id,'snapshot references different turns');snapshotRefs.set(v.dogtalk_snapshot_id,t.id);}
     }
   }
-  await ensureChatSchema(db);
+  await ensureChatPartitions(db);
+  if(c.source==='rikkahub'&&c.source_window_id)check(!await hasImportTombstone(db,c.source_window_id),'import source was deleted; never revive');
   check(!await db.prepare('SELECT id FROM conversations WHERE id=?').bind(c.id).first(),'window already exists; never overwrite');
   const statements=[
     db.prepare("INSERT INTO conversations (id,user_id,title,created_at,updated_at,deleted_at,title_manual,title_generated_at,title_model_id,conversation_kind,room_type,source,source_window_id) VALUES (?,'owner',?,?,?,NULL,?,?,?,'chat',?,?,?)").bind(c.id,c.title,c.created_at,c.updated_at,c.title_manual,c.title_generated_at??null,c.title_model_id??null,c.room_type,c.source,c.source_window_id??null),

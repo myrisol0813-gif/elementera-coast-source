@@ -1,6 +1,6 @@
 import { validateObjectDescriptor, digestBytes, describeObject, ARCHIVE_CHUNK_BYTES } from './coast-archive-v2-chunks.js';
 export const ARCHIVE_V2_FORMAT='elementera-coast-archive';
-export const MODULES=Object.freeze(['chat','attachments','dogtalk_records','dogtalk_snapshots','voice','memory_entries','memory_pockets','thinking_soil','thinking_soil_history','calendar','daily','model_profile','user_portrait','self_portrait','worldbook','custom_instructions','vault','library','appearance','tools']);
+export const MODULES=Object.freeze(['chat','attachments','dogtalk_records','dogtalk_snapshots','voice','memory_entries','memory_pockets','thinking_soil','thinking_soil_history','calendar','daily','model_profile','user_portrait','self_portrait','worldbook','custom_instructions','vault','library','appearance','tools','chat_layout']);
 const id=/^[A-Za-z0-9_.:-]{1,200}$/;
 const hash=/^[a-f0-9]{64}$/;
 const check=(ok,msg)=>{if(!ok)throw Object.assign(Error(msg),{status:400});};
@@ -16,12 +16,13 @@ export async function encodeRecordObject(record){
 export async function validateArchiveManifest(m,{maxBytes=3*1024**3,maxObjects=8192,maxRecords=100000}={}){
   check(exact(m,['format','version','workspace','application_id','exported_at','modules','records','objects'])&&m.format===ARCHIVE_V2_FORMAT&&m.version===2,'invalid archive manifest version');
   check(['local','backend'].includes(m.workspace)&&['com.elementeracoast.app','com.elementeracoast.source'].includes(m.application_id)&&typeof m.exported_at==='string'&&Number.isFinite(Date.parse(m.exported_at)),'invalid archive origin');
-  check(Array.isArray(m.modules)&&m.modules.length===MODULES.length,'module coverage missing');
+  check(Array.isArray(m.modules)&&(m.modules.length===MODULES.length||m.modules.length===MODULES.length-1&&!m.modules.some(x=>x.module==='chat_layout')),'module coverage missing');
   const coverage=new Map();
   for(const x of m.modules){
     check(exact(x,['module','coverage','count'])&&MODULES.includes(x.module)&&!coverage.has(x.module)&&['complete','partial','unavailable'].includes(x.coverage)&&Number.isSafeInteger(x.count)&&x.count>=0,'invalid module coverage');
     coverage.set(x.module,x);
   }
+  check(MODULES.filter(x=>x!=='chat_layout').every(x=>coverage.has(x)),'module coverage missing');
   check(Array.isArray(m.objects)&&m.objects.length<=maxObjects&&Array.isArray(m.records)&&m.records.length<=maxRecords,'archive manifest exceeds limits');
   const objects=new Map();let bytes=0;
   for(const o of m.objects){
@@ -43,5 +44,5 @@ export async function validateArchiveManifest(m,{maxBytes=3*1024**3,maxObjects=8
   for(const r of records.values())check(r.dependencies.every(k=>k!==key(r)&&records.has(k)),'missing record dependency');
   check(used.size===objects.size,'unreferenced archive object');
   // Completeness is a declaration, not proof of live storage coverage.
-  return {bytes,records:records.size,objects:objects.size,declaredComplete:[...coverage.values()].every(x=>x.coverage==='complete')};
+  return {bytes,records:records.size,objects:objects.size,declaredComplete:coverage.has('chat_layout')&&[...coverage.values()].every(x=>x.coverage==='complete')};
 }

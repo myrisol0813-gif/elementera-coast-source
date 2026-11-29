@@ -1,6 +1,7 @@
 import {readDreamArchive,validateDreamMediaOrigin,validateDreamCandidateOrigin} from './dream-tide-archive.js';
 import { safeToolPage } from './coast-archive-v2-tool-audit.js';
 import { ensureChatSchema } from './chat-store.js';
+import {readChatLayout} from './coast-archive-v2-layout.js';
 import {recoverStaleReplyRuns} from './chat-reply-run.js';
 import { ensureMemorySchema } from './memory-store/memory-schema.js';
 import { MEMORY_OWNER_ID } from './memory-store/memory-normalize.js';
@@ -21,9 +22,10 @@ const modules={
   model_profile:{ensure:ensureChatSchema,sql:"SELECT user_id AS id,assistant_avatar_dataurl,current_chat_model,current_image_model,model_box_json,updated_at FROM chat_profiles WHERE user_id='owner'",key:"user_id"},
   voice:{ensure:ensureVoiceSchema,sql:"SELECT v.id,v.conversation_id,v.turn_id,v.message_id,v.source,v.model_label,v.voice_id,v.text,v.audio_bytes,v.created_at FROM coast_voice_clips v WHERE v.conversation_id IN ("+active+")"}
 };
-export const RECORD_MODULES=Object.freeze([...Object.keys(modules),'tools']);
+export const RECORD_MODULES=Object.freeze([...Object.keys(modules),'tools','chat_layout']);
 export async function archiveRecordPage(db,module,{cursor='',limit=20}={}){
   if(module==='tools')return safeToolPage(db,{cursor,limit});
+  if(module==='chat_layout'){check(cursor===''||cursor==='owner','invalid layout cursor');return {items:cursor?[]:[await readChatLayout(db)],next_cursor:null};}
   check(Object.hasOwn(modules,module),'unsupported record module');
   check(cursor===''||id.test(cursor),'invalid archive cursor');
   check(Number.isInteger(limit)&&limit>=1&&limit<=100,'invalid archive page size');
