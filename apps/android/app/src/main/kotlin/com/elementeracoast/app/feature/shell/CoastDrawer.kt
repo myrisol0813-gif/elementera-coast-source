@@ -82,6 +82,7 @@ internal fun CoastDrawer(
     state: CoastShellState,
     drawerOpen: Boolean,
     onSnackbar: (String) -> Unit,
+    onRefresh: () -> Unit,
     onClose: () -> Unit,
     onOpenRoomType: (RoomType) -> Unit,
     onSelectConversation: (String) -> Unit,
@@ -336,6 +337,7 @@ internal fun CoastDrawer(
                     }
                 }
                 item { DrawerSectionLabel("聊天窗口") }
+                item { RikkaImportEntry(repository,onRefresh,onSnackbar,enabled=!state.isStreaming) }
                 item {
                     PartitionConversationList(
                         repository = repository,
