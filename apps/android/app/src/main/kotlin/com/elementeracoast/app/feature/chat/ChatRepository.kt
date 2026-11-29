@@ -86,27 +86,33 @@ class DefaultChatRepository(
     private val metadataRemote: ModelMetadataRemoteDataSource? = null,
     private val json: Json = Json { ignoreUnknownKeys = true; explicitNulls = false },
     private val reasoningStore: ReasoningEffortStore? = null,
-    private val toolLimit: () -> Int = { com.elementeracoast.app.core.network.TurnToolPolicy.DEFAULT_CALLS }
+    private val toolLimit: () -> Int = { com.elementeracoast.app.core.network.TurnToolPolicy.DEFAULT_CALLS },
+    private val localAuthority: Boolean = false
 ) : ChatRepository {
     override fun streamReplyRun(request:RemoteReplyRunRequest):Flow<ReplyRunEvent> = flow {
         api.streamReplyRun(request).collect { event ->
-            if(event is ReplyRunEvent.Committed)cache.putHistory(request.conversationId,event.history)
-            if(event is ReplyRunEvent.End)event.history?.let{cache.putHistory(request.conversationId,it)}
+            if(event is ReplyRunEvent.Committed)cacheReadback(request.conversationId,event.history)
+            if(event is ReplyRunEvent.End)event.history?.let{cacheReadback(request.conversationId,it)}
             emit(event)
         }
     }
-    override fun cachedHistory(conversationId: String): RemoteHistory? = cache.history(conversationId)
+    // Local mode shares this store with the authoritative transport. Never write
+    // optimistic UI snapshots or stale readbacks through the cache facade.
+    private fun cacheReadback(id:String,value:RemoteHistory) { if(!localAuthority)cache.putHistory(id,value) }
+    override fun cachedHistory(conversationId: String): RemoteHistory? = cache.history(conversationId)?.let {
+        if(localAuthority)com.elementeracoast.app.core.local.LocalHistoryRevision.receipt(it) else it
+    }
 
     override suspend fun generateImage(conversationId:String,turnId:String,userId:String,messageId:String,prompt:String):RemoteHistory =
-        api.generateChatImage(conversationId,turnId,userId,messageId,prompt).also { cache.putHistory(conversationId,it) }
+        api.generateChatImage(conversationId,turnId,userId,messageId,prompt).also { cacheReadback(conversationId,it) }
 
     override suspend fun loadHistory(conversationId: String): RemoteHistory =
-        api.getHistory(conversationId).also { cache.putHistory(conversationId, it) }
+        api.getHistory(conversationId).also { cacheReadback(conversationId, it) }
 
     override suspend fun persistHistory(conversationId: String, history: RemoteHistory): RemoteHistory =
-        api.putHistory(conversationId, history).also { cache.putHistory(conversationId, it) }
+        api.putHistory(conversationId, history).also { cacheReadback(conversationId, it) }
 
-    override suspend fun deleteFromHistory(conversationId:String,history:RemoteHistory,revision:String):RemoteHistory=api.putHistory(conversationId,history,revision).also{cache.putHistory(conversationId,it)}
+    override suspend fun deleteFromHistory(conversationId:String,history:RemoteHistory,revision:String):RemoteHistory=api.putHistory(conversationId,history,revision).also{cacheReadback(conversationId,it)}
 
     override suspend fun uploadAttachment(conversationId: String, name: String, mime: String, bytes: ByteArray): RemoteAttachment =
         api.uploadChatAttachment(conversationId, name, mime, bytes)
@@ -277,7 +283,7 @@ class DefaultChatRepository(
     override fun clearFailure(history: RemoteHistory, turnId: String): RemoteHistory =
         ChatSyncMapper.clearUserFailure(history, turnId)
 
-    override fun cacheHistory(conversationId: String, history: RemoteHistory) = cache.putHistory(conversationId, history)
+    override fun cacheHistory(conversationId: String, history: RemoteHistory) = cacheReadback(conversationId, history)
 }
 
 internal fun CrossWindowRequest.toRemote(): RemoteCrossWindowRequest? {
