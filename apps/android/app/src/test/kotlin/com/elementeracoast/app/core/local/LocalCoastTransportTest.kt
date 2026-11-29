@@ -334,4 +334,31 @@ class LocalCoastTransportTest {
         assertEquals(listOf(other),reopened.list("c2"))
         assertTrue(runCatching{journal.stage("c2",base)}.isFailure)
     }
+
+    @Test fun repositoryRetainsRejectedWriteAndBlocksAutomaticReplay()=kotlinx.coroutines.runBlocking{
+        val store=MemoryLocalPersistence()
+        val pending=MemoryLocalPersistence()
+        val transport=LocalCoastTransport(store)
+        val api=com.elementeracoast.app.core.network.CoastApiClient(
+            com.elementeracoast.app.core.network.CoastApiConfig("https://"+LocalCoastTransport.HOST,transport),client(store))
+        val cid=api.createConversation("pending write","main").id
+        val cache=com.elementeracoast.app.core.remote.RemoteCacheStore(store,strictReads=true)
+        val journal=PendingHistoryJournal(pending)
+        val repo=com.elementeracoast.app.feature.chat.DefaultChatRepository(api,cache,localAuthority=true,pendingJournal=journal)
+        val base=repo.loadHistory(cid)
+        val first=com.elementeracoast.app.feature.chat.ChatSyncMapper.appendUser(base,"saved first").history
+        val saved=repo.persistHistory(cid,first)
+        assertTrue(journal.list(cid).isEmpty())
+        val stale=com.elementeracoast.app.feature.chat.ChatSyncMapper.appendUser(base,"retain this text").history
+        val failure=runCatching{repo.persistHistory(cid,stale)}.exceptionOrNull() as com.elementeracoast.app.core.network.CoastApiException
+        assertEquals("history_changed",failure.type)
+        val reopened=PendingHistoryJournal(pending)
+        val entry=reopened.list(cid).single()
+        assertEquals(stale,entry.history)
+        assertEquals(saved,repo.loadHistory(cid))
+        val retry=runCatching{repo.persistHistory(cid,saved)}.exceptionOrNull() as com.elementeracoast.app.core.network.CoastApiException
+        assertEquals("history_recovery_pending",retry.type)
+        assertEquals(listOf(entry),reopened.list(cid))
+        assertEquals(saved,repo.loadHistory(cid))
+    }
 }
