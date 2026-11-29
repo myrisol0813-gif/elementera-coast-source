@@ -320,7 +320,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
   const projectRouteOpen=()=>['chat-projects','chat-project-detail'].includes(router?.current()?.name);
   const refreshProjectRoute=async()=>{if(projectRouteOpen())await router.refresh();};
   function projectButton(action,id,label,glyph){return `<button class="organization-icon" type="button" data-action="chat:${action}" ${id?`data-id="${escapeAttribute(id)}"`:''} aria-label="${escapeAttribute(label)}" title="${escapeAttribute(label)}">${icon(glyph)}</button>`;}
-  router?.register('chat-projects',()=>({title:'项目',className:'chat-project-page',headerAction:runtime.projectError?'':projectButton('project-create',null,'新建项目','plus'),body:runtime.projectError?'<p class="sidebar-empty">项目同步失败，请刷新。</p>':`<div class="project-directory">${(runtime.projectCatalog?.projects||[]).map(p=>{const id=escapeAttribute(p.id);return `<section class="project-directory-row"><div class="chat-partition-head"><button class="project-directory-title" type="button" data-action="chat:project-detail" data-id="${id}">${icon('folder')}<span>${escapeHtml(p.name)}</span></button>${projectButton('project-menu',p.id,'项目操作','more')}</div>${runtime.projectMenuId===p.id?`<div class="organization-menu"><button type="button" data-action="chat:project-rename" data-id="${id}">改名</button><button class="danger" type="button" data-action="chat:project-delete" data-id="${id}">移除</button></div>`:''}${runtime.projectPendingDelete===p.id?`<div class="chat-partition-confirm">移除项目？其中的窗口回到普通聊天，正文不会删除。<button type="button" data-action="chat:project-delete-confirm" data-id="${id}">确认</button><button type="button" data-action="chat:project-delete-cancel">取消</button></div>`:''}</section>`;}).join('')||'<p class="sidebar-empty">还没有项目，点击右上角加号新建。</p>'}</div>`}));
+  router?.register('chat-projects',()=>({title:'项目',className:'chat-project-page',headerAction:runtime.projectError?'':projectButton('project-create',null,'新建项目','plus'),body:runtime.projectError?'<p class="sidebar-empty">项目同步失败，请刷新。</p>':`<div class="project-directory">${(runtime.projectCatalog?.projects||[]).map(p=>{const id=escapeAttribute(p.id);return `<section class="project-directory-row"><div class="chat-partition-head"><button class="project-directory-title" type="button" data-action="chat:project-detail" data-id="${id}">${icon('folder')}<span>${escapeHtml(p.name)}</span></button>${projectButton('project-menu',p.id,'项目操作','more')}</div>${runtime.projectMenuId===p.id?`<div class="organization-menu"><button type="button" data-action="chat:project-rename" data-id="${id}">改名</button><button class="danger" type="button" data-action="chat:project-delete" data-id="${id}">移除</button></div>`:''}</section>`;}).join('')||'<p class="sidebar-empty">还没有项目，点击右上角加号新建。</p>'}</div>`}));
   router?.register('chat-project-detail',({id})=>{const p=runtime.projectCatalog?.projects.find(x=>x.id===id);if(!p)return {title:'项目',body:'<p class="sidebar-empty">项目不存在或暂不可用。</p>'};const members=new Set(runtime.projectCatalog.memberships.filter(m=>m.project_id===id).map(m=>m.conversation_id));return {title:p.name,className:'chat-project-page',headerAction:`<div class="project-header-actions">${projectButton('project-new-chat',p.id,'新建聊天','new-chat')}${projectButton('project-settings',p.id,'项目设置','settings')}</div>`,body:`<div id="chatProjectList">${runtime.conversations.filter(c=>members.has(c.id)).map(c=>conversationRow(c,runtime,ROOM_TYPE_LABELS)).join('')}</div>`};});
   async function organizationName(label, initial=''){return new Promise(resolve=>{const d=document.createElement('dialog');d.className='rikka-import-preview';d.setAttribute('aria-label',label);const title=document.createElement('h3');title.textContent=label;const input=document.createElement('input');input.type='text';input.maxLength=80;input.placeholder='名称（1–80 字符）';input.value=initial;const actions=document.createElement('div');actions.className='rikka-preview-actions';const cancel=document.createElement('button'),save=document.createElement('button');cancel.textContent='取消';save.textContent='保存';actions.append(cancel,save);const done=value=>{d.close();d.remove();resolve(value);};const sync=()=>{save.disabled=!input.value.trim()||/[\r\n\t]/.test(input.value);};cancel.addEventListener('click',()=>done(null));save.addEventListener('click',()=>done(input.value.trim()));d.addEventListener('cancel',e=>{e.preventDefault();done(null);});input.addEventListener('input',sync);d.append(title,input,actions);document.body.append(d);sync();d.showModal();input.focus();});}
   async function projectAction(action,target) {
@@ -328,9 +328,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
     if(action==='project-open'){if(router)await router.open('chat-projects');return;}
     if(action==='project-detail'){if(router)await router.open('chat-project-detail',{id});return;}
     if(action==='project-menu'){runtime.projectMenuId=runtime.projectMenuId===id?null:id;await refreshProjectRoute();return;}
-    if(action==='project-delete-cancel'){runtime.projectPendingDelete=null;await refreshProjectRoute();return;}
     if(!catalog||runtime.projectError)return toast('项目服务暂不可用，请刷新。');
-    if(action==='project-delete'){runtime.projectMenuId=null;runtime.projectPendingDelete=id;await refreshProjectRoute();return;}
     try {
       if(action==='project-settings'){await editProjectSettings(id);return;}
       if(action==='project-create'||action==='project-rename'){
@@ -341,8 +339,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
         const create=action==='project-create';
         const data=await requestJson(create?base:base+'/'+encodeURIComponent(id),{method:create?'POST':'PATCH',body:JSON.stringify({name:name.trim()})});
         if(data.project?.id)runtime.projectExpanded.set(data.project.id,true);
-      }else if(action==='project-delete-confirm'){
-        if(runtime.projectPendingDelete!==id)return;
+      }else if(action==='project-delete'){
         await requestJson(base+'/'+encodeURIComponent(id),{method:'DELETE'});
         runtime.projectExpanded.delete(id);runtime.projectPendingDelete=null;
       }else if(action==='project-move'){
@@ -385,13 +382,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
       runtime.partitionExpanded.set(id, target.getAttribute('aria-expanded') !== 'true');savePartitionLayout();
       renderConversationList(); return;
     }
-    if (action === 'partition-delete-cancel') {
-      runtime.partitionPendingDelete = null; renderConversationList(); return;
-    }
     if (runtime.partitionError) return toast('分区同步失败，请刷新后重试。');
-    if (action === 'partition-delete') {
-      runtime.partitionMenuId=null;runtime.partitionPendingDelete = id; renderConversationList(); return;
-    }
     try {
       if (action === 'partition-create' || action === 'partition-rename') {
         const current = catalog.partitions.find(p => p.id === id);
@@ -401,8 +392,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
         const create = action === 'partition-create';
         const data = await requestJson(create ? base : `${base}/${encodeURIComponent(id)}`, { method: create ? 'POST' : 'PATCH', body: JSON.stringify({ name: name.trim() }) });
         if (data.partition?.id) runtime.partitionExpanded.set(data.partition.id, true);
-      } else if (action === 'partition-delete-confirm') {
-        if (runtime.partitionPendingDelete !== id) return;
+      } else if (action === 'partition-delete') {
         await requestJson(`${base}/${encodeURIComponent(id)}`, { method: 'DELETE' });
         runtime.partitionExpanded.delete(id);runtime.partitionOrder=runtime.partitionOrder.filter(x=>x!==id);
         runtime.partitionPendingDelete = null;
