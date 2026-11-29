@@ -261,3 +261,35 @@ console.log('chat-owner: ok');
     assert.equal(runtime.histories.get(cid).turns.at(-1).user.variants[0].content,'unsaved fourth');
   }finally{globalThis.fetch=originalFetch;}
 }
+
+
+ // Pending history recovery: isolation, persistence across reconstruction,
+ // and clearing only the exact acknowledged revision.
+{
+  const {createHistoryRecovery}=await import('../elementera-mcp/deploy-pages/public/features/chat/history-recovery.js');
+  const slots=new Map();
+  const storage={get length(){return slots.size;},key:i=>[...slots.keys()][i]??null,getItem:k=>slots.get(k)??null,setItem:(k,v)=>slots.set(k,v),removeItem:k=>slots.delete(k)};
+  const one=createHistoryRecovery(storage,'tab-a'),two=createHistoryRecovery(storage,'tab-b');
+  const snapshot=text=>({turns:[{user:{variants:[{content:text}]}}]});
+  const first=one.stage('cv',snapshot('first'));
+  const newer=one.stage('cv',snapshot('newer'));
+  one.confirm('cv',first);
+  assert.equal(one.list('cv')[0].entry.history.turns[0].user.variants[0].content,'newer');
+  const other=two.stage('cv',snapshot('other tab'));
+  two.stage('cv.other',snapshot('different window'));
+  const reopened=createHistoryRecovery(storage,'reopened');
+  assert.equal(reopened.list('cv').length,2);
+  assert.equal(reopened.list('cv.other').length,1);
+  const observed=reopened.list('cv');
+  const newest=one.stage('cv',snapshot('new change after review'));
+  reopened.discard('cv',observed);
+  assert.equal(reopened.list('cv').length,1);
+  assert.equal(reopened.list('cv')[0].entry.ticket,newest);
+  assert.equal(reopened.list('cv.other').length,1);
+  one.confirm('cv',newer);
+  assert.equal(reopened.list('cv').length,1);
+  one.confirm('cv',newest);
+  assert.equal(reopened.list('cv').length,0);
+  assert.equal(reopened.list('cv.other').length,1);
+  assert.throws(()=>createHistoryRecovery({...storage,setItem(){throw Error('quota');}},'full').stage('cv',snapshot('unsaved')),/quota/);
+}
