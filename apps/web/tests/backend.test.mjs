@@ -541,3 +541,23 @@ console.log('backend: ok');
   assert.equal(await verifySession(request(second),authEnv),null,'observed password rotation cannot restore a prior epoch');
   assert.equal(await verifySession(request(third),authEnv),null);
 }
+
+{
+  const authEnv={...env,COAST_CHAT_DB:new D1Database()};
+  const login=async()=>{const r=await handleLogin(new Request('https://coast.test/login',{method:'POST',headers:{Origin:'https://coast.test'},body:new URLSearchParams({password:'coast-password'})}),authEnv);assert.equal(r.status,302);return r.headers.get('set-cookie').split(';')[0];};
+  const post=(path,cookie,body,origin='https://coast.test')=>onRequest({request:new Request('https://coast.test'+path,{method:'POST',headers:{Cookie:cookie,Origin:origin,Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify(body)}),env:authEnv,next:async()=>{throw Error('unexpected route');}});
+  const check=cookie=>verifySession(new Request('https://coast.test/',{headers:{Cookie:cookie}}),authEnv);
+  const a=await login(),b=await login();
+  const one=await post('/logout',a,{});
+  assert.equal(one.status,200);assert.equal((await one.json()).logged_out,true);assert.match(one.headers.get('set-cookie'),/Max-Age=0/);
+  assert.equal(await check(a),null);assert.ok(await check(b));
+  const c=await login();
+  assert.equal((await post('/api/session/revoke-all',b,{confirm:true,password:'wrong'})).status,403);
+  assert.equal((await post('/api/session/revoke-all',b,{confirm:false,password:'coast-password'})).status,400);
+  assert.equal((await post('/api/session/revoke-all',b,{confirm:true,password:'coast-password'},'https://evil.test')).status,403);
+  assert.ok(await check(b));assert.ok(await check(c));
+  const all=await post('/api/session/revoke-all',b,{confirm:true,password:'coast-password'});
+  assert.equal(all.status,200);assert.equal((await all.json()).all_devices,true);assert.match(all.headers.get('set-cookie'),/Max-Age=0/);
+  assert.equal(await check(b),null);assert.equal(await check(c),null);
+  assert.ok(await check(await login()));
+}
