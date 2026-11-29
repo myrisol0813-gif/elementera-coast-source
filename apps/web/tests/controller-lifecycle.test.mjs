@@ -334,3 +334,16 @@ assert.match(mailbox, /q\('#mailboxApp'\)\?\.addEventListener\('click'/);
 assert.match(serviceWorker, /const CACHE_NAME = 'elementera-coast-source-app-[0-9]+';/);
 
 console.log('controller-lifecycle: ok');
+
+{
+  const {readFile}=await import('node:fs/promises');
+  const app=await readFile('elementera-mcp/deploy-pages/public/app.js','utf8');
+  const worker=await readFile('elementera-mcp/deploy-pages/service-worker.js','utf8');
+  const registration=app.slice(app.indexOf('function registerServiceWorker()'),app.indexOf('\n}\n',app.indexOf('function registerServiceWorker()')));
+  assert.doesNotMatch(registration,/location\.reload\s*\(|skipWaiting\s*\(/);
+  assert.match(registration,/registration\.waiting/);
+  assert.match(registration,/updatefound/);
+  assert.match(registration,/完成并保存当前工作/);
+  assert.doesNotMatch(worker,/self\.skipWaiting\s*\(|self\.clients\.claim\s*\(/);
+  assert.match(worker,/key\.startsWith\(/);
+}
