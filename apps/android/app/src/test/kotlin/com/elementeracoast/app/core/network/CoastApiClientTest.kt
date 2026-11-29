@@ -38,6 +38,35 @@ class CoastApiClientTest {
     @After fun tearDown() { server.shutdown() }
 
     @Test
+    fun archiveResumeUsesCapacityThenExactManifestAndVerificationReceipts() = runBlocking {
+        val manifest=com.elementeracoast.app.core.local.ArchiveV2Manifest(
+            "elementera-coast-archive",2,"backend","com.elementeracoast.source","2026-01-01T00:00:00Z",
+            com.elementeracoast.app.core.local.ArchiveV2Manifests.modules.map {
+                com.elementeracoast.app.core.local.ArchiveV2Coverage(it,"unavailable",0)
+            },emptyList(),emptyList())
+        server.enqueue(jsonResponse("""{"ok":true,"within_known_limits":true}"""))
+        server.enqueue(jsonResponse("""{"ok":true,"session":{"id":"resume-fixture","resumed":true}}"""))
+        server.enqueue(jsonResponse("""{"ok":true,"verified_objects":0,"all_objects_verified":false}"""))
+        server.enqueue(jsonResponse("""{"ok":true,"verified_objects":1,"all_objects_verified":true,"publication_pending":true}"""))
+        assertTrue(api.archiveV2RestoreCapacity(manifest,"chat","fixture")["within_known_limits"].toString()=="true")
+        assertTrue(api.archiveV2AcquireSession(manifest)["session"].toString().contains("resume-fixture"))
+        api.archiveV2Verification("resume-fixture",manifest)
+        val hash="a".repeat(64)
+        assertTrue(api.archiveV2Verification("resume-fixture",manifest,listOf(hash))["publication_pending"].toString()=="true")
+        val paths=listOf("/api/archive/v2/restore-capacity","/api/archive/v2/sessions/acquire","/api/archive/v2/sessions/resume-fixture/verification","/api/archive/v2/sessions/resume-fixture/verification")
+        for((index,path) in paths.withIndex()){
+            val request=server.takeRequest()
+            assertEquals(path,request.path)
+            assertEquals("POST",request.method)
+            assertEquals(config.origin,request.getHeader("Origin"))
+            val body=request.body.readUtf8()
+            assertTrue(body.contains("\"manifest\""))
+            assertEquals(index==3,body.contains("\"hashes\""))
+            assertTrue(!body.contains("\"confirm\""))
+        }
+    }
+
+    @Test
     fun requestBudgetsKeepStreamingSeparateFromOrdinaryRequests() {
         assertEquals(CoastRequestBudget.Ordinary, CoastRequestBudget.forPath("/api/session"))
         assertEquals(CoastRequestBudget.Ordinary, CoastRequestBudget.forPath("/api/chat/history"))
