@@ -3,6 +3,7 @@ import {
   json,
   methodNotAllowed,
   readJson,
+  sameOrigin,
   requestBodyError,
   unexpectedApiError,
 } from './http.js';
@@ -34,7 +35,8 @@ function attachmentResponse(value) {
     headers: {
       'Content-Type': value.mime_type || 'application/octet-stream',
       'Content-Length': String(value.byte_length || value.bytes.byteLength || 0),
-      'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(value.filename || 'attachment')}`,
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Content-Disposition': `${['image/png','image/jpeg','image/webp','image/gif'].includes(value.mime_type) ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(value.filename || 'attachment')}`,
       'Cache-Control': 'private, max-age=3600',
       'X-Content-Type-Options': 'nosniff',
     },
@@ -51,8 +53,9 @@ export async function routeRikkaHubApi(request, env) {
   try {
     if (pathname === `${ROOT}/import`) {
       if (request.method !== 'POST') return methodNotAllowed('POST');
+      if (!sameOrigin(request)) return apiError('forbidden','Forbidden.',403);
       const result = await importRikkaHubConversation(env.COAST_CHAT_DB, await body(request));
-      return json({ ok: true, import: result }, 201);
+      return json({ ok: true, import: result }, result.status === 'skipped' ? 200 : 201);
     }
 
     if (pathname === `${ROOT}/attachments`) {

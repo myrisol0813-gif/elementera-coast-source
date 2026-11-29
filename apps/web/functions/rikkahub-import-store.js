@@ -1,11 +1,11 @@
 import {
   ChatStoreError,
-  createConversation,
+  normalizeState,
   ensureChatSchema,
   sanitizeId,
   sanitizeTitle,
-  writeConversationState,
 } from './chat-store.js';
+import { ensureChatPartitions } from './chat-partitions.js';
 
 const USER_ID = 'owner';
 const IMPORT_SOURCE = 'rikkahub';
@@ -148,7 +148,7 @@ function messagesToCanonicalState(messages) {
   for (const message of messages) {
     if (message.role === 'user') {
       current = {
-        id: sanitizeId(`rikka_turn_${message.id}`, 'rikka_turn'),
+        id: crypto.randomUUID(),
         user: { active: 0, variants: [importedVariant(message)] },
         assistant: { activeByUserVariant: { 0: 0 }, variantsByUserVariant: { 0: [] } },
       };
@@ -157,7 +157,7 @@ function messagesToCanonicalState(messages) {
     }
     if (!current || current.assistant.variantsByUserVariant['0'].length) {
       current = {
-        id: sanitizeId(`rikka_turn_${message.id}`, 'rikka_turn'),
+        id: crypto.randomUUID(),
         user: { active: 0, variants: [] },
         assistant: { activeByUserVariant: { 0: 0 }, variantsByUserVariant: { 0: [] } },
       };
@@ -202,92 +202,75 @@ export async function listRikkaHubAttachments(db, conversationId) {
   }));
 }
 
+// Fresh imports only. Never overwrite a live or deleted source identity.
 export async function importRikkaHubConversation(db, value = {}) {
   await ensureRikkaHubImportSchema(db);
-  const rawSourceWindowId = value.source_window_id || value.sourceWindowId || '';
-  if (!String(rawSourceWindowId).trim()) {
-    throw new ChatStoreError('invalid_rikkahub_import', 'RikkaHub 窗口缺少来源 ID。', 400);
+  await ensureChatPartitions(db);
+  const fail=(type,message,status=400)=>{throw new ChatStoreError(type,message,status);};
+  const strictId=(v)=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(v);
+  const sourceWindowId=value.source_window_id??value.sourceWindowId;
+  if(!strictId(sourceWindowId))fail('invalid_rikkahub_import','来源 ID 缺失或无效。');
+  const existing=await importedConversation(db,sourceWindowId);
+  if(existing)return {status:'skipped',reason:existing.deleted_at?'source_deleted':'source_exists',source_window_id:sourceWindowId,message_count:0,attachment_count:0};
+  if(!Array.isArray(value.messages)||!value.messages.length||value.messages.length>MAX_MESSAGES)fail('rikkahub_import_limit','窗口须包含 1–1200 条消息。',413);
+  const seen=new Set(), referenced=new Map();
+  const messages=value.messages.map((m,i)=>{
+    if(!m||!strictId(m.id)||seen.has(m.id)||!['user','assistant'].includes(m.role)||typeof m.content!=='string')fail('invalid_rikkahub_message','第 '+(i+1)+' 条消息 ID、角色或正文无效。');
+    seen.add(m.id);
+    if(m.content.length>MAX_MESSAGE_CONTENT)fail('rikkahub_message_limit','第 '+(i+1)+' 条正文超过 12000 字符；未截断、未导入。',413);
+    const when=m.created_at??m.createdAt;
+    if(typeof when!=='string'||!(/T.*(?:Z|[+-]\d{2}:\d{2})$/.test(when))||!Number.isFinite(Date.parse(when)))fail('invalid_rikkahub_timestamp','第 '+(i+1)+' 条时间缺失或无时区，请先校正。');
+    const refs=m.attachments??[];
+    if(!Array.isArray(refs)||refs.length>12||refs.some(a=>!strictId(a?.id)))fail('invalid_rikkahub_attachment','每条消息最多 12 个有效附件引用。');
+    if(!m.content.trim()&&!refs.length)fail('empty_rikkahub_message','存在空消息，请先校正。');
+    for(const a of refs){const list=referenced.get(a.id)||[];if(list.includes(m.id))fail('duplicate_rikkahub_ref','同条消息重复引用附件。');list.push(m.id);referenced.set(a.id,list);}
+    const model=m.model_id??m.modelId??'';
+    if(typeof model!=='string'||model.length>180)fail('invalid_rikkahub_model','模型标识无效或超过 180 字符。');
+    return {...m,created_at:new Date(when).toISOString(),model_id:model};
+  });
+  const originals=value.attachments??[];
+  if(!Array.isArray(originals)||originals.length>MAX_ATTACHMENTS)fail('rikkahub_attachment_limit','窗口最多 40 个附件原件。',413);
+  const available=new Map();
+  for(const a of originals){
+    if(!a||!strictId(a.id)||available.has(a.id)||!referenced.has(a.id))fail('invalid_rikkahub_attachment','附件 ID 重复、无效或无消息归属。');
+    const data=a.data_base64??a.dataBase64;
+    if(typeof data!=='string'||!data.length||data.length%4||data.length>MAX_ATTACHMENT_BASE64||!/^[A-Za-z0-9+/]*={0,2}$/.test(data))fail('invalid_rikkahub_attachment','附件 Base64 无效或过大。');
+    let bytes;try{bytes=decodeBase64(data);}catch{fail('invalid_rikkahub_attachment','附件 Base64 无效。');}
+    const length=a.byte_length??a.byteLength;
+    if(length!=null&&length!==bytes.length)fail('rikkahub_attachment_length','附件长度校验失败。');
+    const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(v=>v.toString(16).padStart(2,'0')).join('');
+    if(a.sha256&&String(a.sha256).toLowerCase()!==hash)fail('rikkahub_attachment_hash','附件 SHA-256 校验失败。');
+    const name=a.name??a.filename??'附件',mime=a.mime_type??a.mimeType??'application/octet-stream';
+    if(typeof name!=='string'||name.length>180||/[\r\n\x00]/.test(name)||typeof mime!=='string'||mime.length>120||!/^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/.test(mime))fail('invalid_rikkahub_attachment','附件名称或类型无效。');
+    available.set(a.id,{name,mime,bytes:bytes.length,hash,data});
   }
-  const sourceWindowId = sanitizeId(rawSourceWindowId, 'rikka_window');
-  const messages = (Array.isArray(value.messages) ? value.messages : [])
-    .slice(0, MAX_MESSAGES)
-    .map(normalizeMessage)
-    .filter(Boolean);
-  if (!messages.length) {
-    throw new ChatStoreError('empty_rikkahub_import', '这个 RikkaHub 窗口没有可导入的用户/助手正文。', 400);
-  }
-
-  const referenced = new Map();
-  for (const message of messages) {
-    for (const attachment of message.attachments || []) {
-      if (!referenced.has(attachment.id)) referenced.set(attachment.id, message.id);
-    }
-  }
-  const attachments = (Array.isArray(value.attachments) ? value.attachments : [])
-    .slice(0, MAX_ATTACHMENTS)
-    .map(normalizeAttachment)
-    .filter((attachment) => attachment && referenced.has(attachment.id));
-  const availableIds = new Set(attachments.map((attachment) => attachment.id));
-  const safeMessages = messages.map((message) => ({
-    ...message,
-    ...(message.attachments?.length
-      ? { attachments: message.attachments.filter((attachment) => availableIds.has(attachment.id)) }
-      : {}),
-  })).filter((message) => message.content.trim() || message.attachments?.length);
-
-  let existing = await importedConversation(db, sourceWindowId);
-  let conversationId;
-  if (existing?.id) {
-    conversationId = existing.id;
-  } else {
-    conversationId = (await createConversation(db, prefixedTitle(value.title), 'main')).id;
-  }
-
-  const state = messagesToCanonicalState(safeMessages);
-  const firstMessageAt = Date.parse(safeMessages[0]?.created_at || '');
-  const lastMessageAt = Date.parse(safeMessages[safeMessages.length - 1]?.created_at || '');
-  const createdAt = Number.isFinite(firstMessageAt) ? firstMessageAt : Date.now();
-  const updatedAt = Number.isFinite(lastMessageAt) ? lastMessageAt : createdAt;
-
-  await run(db, `UPDATE conversations
-    SET title = ?, room_type = 'main', source = ?, source_window_id = ?, deleted_at = NULL,
-        title_manual = 0, title_generated_at = NULL, title_model_id = NULL
-    WHERE id = ? AND user_id = ?`, [
-    prefixedTitle(value.title), IMPORT_SOURCE, sourceWindowId, conversationId, USER_ID,
-  ]);
-  const written = await writeConversationState(db, conversationId, state);
-  await run(db, `UPDATE conversations SET created_at = ?, updated_at = ?
-    WHERE id = ? AND user_id = ?`, [createdAt, updatedAt, conversationId, USER_ID]);
-
-  await clearAttachments(db, conversationId);
-  const storedAt = Date.now();
-  for (const attachment of attachments) {
-    await run(db, `INSERT INTO rikkahub_import_attachments (
-      id, conversation_id, message_id, filename, mime_type, byte_length, sha256, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [
-      attachment.id,
-      conversationId,
-      referenced.get(attachment.id),
-      attachment.name,
-      attachment.mime_type,
-      attachment.byte_length,
-      attachment.sha256 || null,
-      storedAt,
-    ]);
-    for (let offset = 0, index = 0; offset < attachment.data_base64.length; offset += CHUNK_CHARS, index += 1) {
-      await run(db, `INSERT INTO rikkahub_import_attachment_chunks (attachment_id, chunk_index, data_base64)
-        VALUES (?, ?, ?)`, [attachment.id, index, attachment.data_base64.slice(offset, offset + CHUNK_CHARS)]);
-    }
-  }
-
-  return {
-    conversation_id: conversationId,
-    source: IMPORT_SOURCE,
-    source_window_id: sourceWindowId,
-    message_count: safeMessages.length,
-    turn_count: written.turns.length,
-    attachment_count: attachments.length,
-  };
+  if([...referenced.keys()].some(id=>!available.has(id)))fail('rikkahub_attachment_missing','存在缺失附件，未导入。');
+  const count=[...referenced.values()].reduce((n,x)=>n+x.length,0);
+  if(count>MAX_ATTACHMENTS)fail('rikkahub_attachment_limit','附件引用总数超过 40。',413);
+  const raw=messagesToCanonicalState(messages);
+  if(raw.turns.length>=400)fail('rikkahub_turn_limit','当前窗口上限 400 轮；导入必须少于 400 轮，为续聊保留空间。',413);
+  const state=normalizeState(raw), encoded=JSON.stringify(state);
+  if(new TextEncoder().encode(encoded).length>1500000)fail('rikkahub_state_limit','窗口状态超过 1500000 UTF-8 字节，未导入。',413);
+  const title=value.title??'未命名窗口';
+  if(typeof title!=='string'||title.length>200||/[\r\n\x00]/.test(title))fail('invalid_rikkahub_title','窗口标题无效或超过 200 字符。');
+  const target=value.partition_id??null;
+  if(target!==null&&(!strictId(target)||!await first(db,'SELECT id FROM chat_partitions WHERE id=? AND user_id=?',[target,USER_ID])))fail('partition_not_found','目标分区不存在。',409);
+  const cid=crypto.randomUUID(), created=Date.parse(messages[0].created_at), updated=Date.parse(messages.at(-1).created_at);
+  const stmt=(sql,...args)=>db.prepare(sql).bind(...args);
+  const writes=[
+    stmt("INSERT INTO conversations (id,user_id,title,room_type,source,source_window_id,created_at,updated_at,conversation_kind,title_manual) VALUES (?,?,?,'main',?,?,?,?,'chat',1)",cid,USER_ID,title||'未命名窗口',IMPORT_SOURCE,sourceWindowId,created,updated),
+    stmt('INSERT INTO conversation_states (conversation_id,state_json,updated_at) VALUES (?,?,?)',cid,encoded,updated)
+  ];
+  // A disappeared target makes the NOT NULL membership insert fail atomically.
+  if(target!==null)writes.push(stmt('INSERT INTO chat_partition_memberships (conversation_id,partition_id) VALUES (?,(SELECT id FROM chat_partitions WHERE id=? AND user_id=?))',cid,target,USER_ID));
+  for(const [id,refs] of referenced){const a=available.get(id);for(const mid of refs){
+    const aid=crypto.randomUUID();
+    writes.push(stmt('INSERT INTO rikkahub_import_attachments (id,conversation_id,message_id,filename,mime_type,byte_length,sha256,created_at) VALUES (?,?,?,?,?,?,?,?)',aid,cid,mid,a.name,a.mime,a.bytes,a.hash,Date.now()));
+    for(let offset=0,index=0;offset<a.data.length;offset+=CHUNK_CHARS,index++)writes.push(stmt('INSERT INTO rikkahub_import_attachment_chunks (attachment_id,chunk_index,data_base64) VALUES (?,?,?)',aid,index,a.data.slice(offset,offset+CHUNK_CHARS)));
+  }}
+  if(writes.length>100||[...referenced].reduce((n,[id,refs])=>n+available.get(id).data.length*refs.length,0)>14*1024*1024)fail('rikkahub_import_limit','整窗附件写入超过安全批次上限，未导入。',413);
+  try{await db.batch(writes);}catch(error){const raced=await importedConversation(db,sourceWindowId);if(raced)return {status:'skipped',reason:raced.deleted_at?'source_deleted':'source_exists',source_window_id:sourceWindowId,message_count:0,attachment_count:0};throw error;}
+  return {status:'imported',conversation_id:cid,source:IMPORT_SOURCE,source_window_id:sourceWindowId,message_count:messages.length,turn_count:state.turns.length,attachment_count:count,partition_id:target};
 }
 
 function decodeBase64(base64) {
