@@ -60,6 +60,7 @@ import {
   normalizeProfile,
   readLandingStatus,
   readConversationState,
+  readVersionedHistory,
   readProfile,
   renameConversation,
   sanitizeId,
@@ -587,7 +588,7 @@ async function replySequenceChat(request,env){
               desk_slip:desk},receipt};
           }
         });
-        emit('reply_group_end',{...result,...(!['completed','limit_reached'].includes(result.status)?{history:await readConversationState(db,identity.conversationId)}:{})});
+        emit('reply_group_end',{...result,...(!['completed','limit_reached'].includes(result.status)?{history:await readVersionedHistory(db,identity.conversationId)}:{})});
       }catch(error){emit('reply_group_error',safeStreamError(error));}
       finally{request.signal?.removeEventListener('abort',abort);try{output.close();}catch{}}
     },
@@ -857,7 +858,8 @@ async function landingLetter(request, env) {
     ok: true,
     assistant: saved.assistant,
     conversation: await getConversation(env.COAST_CHAT_DB, targetConversationId),
-    history: { ...saved.state, conversation_id: targetConversationId },
+    history: { ...saved.state, conversation_id: targetConversationId, history_revision:saved.revision },
+    history_revision:saved.revision,
     landing: saved.landing,
     model: generated.model || modelId,
     usage: generated.usage || null,
