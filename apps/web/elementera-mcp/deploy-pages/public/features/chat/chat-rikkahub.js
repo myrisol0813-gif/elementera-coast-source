@@ -40,7 +40,9 @@ export function inspectRikkaHubConversation(c){
     seen.add(m.id);
     if(m.role==='user'){turns++;userPending=true;}else{if(!userPending)turns++;userPending=false;}
     const when=m.created_at??m.createdAt;
-    if(typeof when!=='string'||!(/T.*(?:Z|[+-]\d{2}:\d{2})$/.test(when))||!Number.isFinite(Date.parse(when)))errors.push('有无效或缺失时区的消息时间');
+    if(typeof when!=='string'||!when.trim())errors.push('有缺失的消息时间');
+    else if(LOCAL_TIME.test(when)&&Number.isFinite(Date.parse(when+'Z')))errors.push('部分消息缺少时区，请先确认原始时区');
+    else if(!(/T.*(?:Z|[+-]\d{2}:\d{2})$/.test(when))||!Number.isFinite(Date.parse(when)))errors.push('有无法解析的消息时间');
     const attachments=m.attachments??[];
     if(!Array.isArray(attachments)||attachments.length>12||attachments.some(a=>!id(a?.id)))errors.push('消息附件引用无效或超过 12');
     else attachments.forEach(a=>refs.add(a.id));
@@ -73,29 +75,34 @@ export async function readRikkaHubPackage(file){
   return parsed.conversations;
 }
 function el(tag,text,cls){const node=document.createElement(tag);if(text!=null)node.textContent=text;if(cls)node.className=cls;return node;}
-export function previewRikkaHubImport(conversations, partitions, existingIds=new Set()){
+export function previewRikkaHubImport(conversations, partitions, existingIds=new Set(),{defaultPartition=null,preferExternal=false,fileName='RikkaHub 备份'}={}){
   return new Promise(resolve=>{
-    const dlg=el('dialog',null,'rikka-import-preview');
+    const dlg=el('dialog',null,'rikka-import-preview rikka-import-fullscreen');
     dlg.setAttribute('aria-label','RikkaHub 导入预览');
     const heading=el('h3','迁入聊天记录');
-    const info=el('p','选择窗口及归属。只导入兼容包内已提供的正文、身份、时间与附件；不补造思维壤或其他缺失资料。重复来源默认跳过，不覆盖历史。单附件 8 MiB、每窗 40 个引用、单窗请求 14 MiB。');
+    const info=el('details',null,'rikka-preview-info');info.append(el('summary','兼容说明与限制'),el('p','仅迁入已提供的正文、身份、时间与附件；不补造思维壤。重复来源跳过，不覆盖历史。单附件 8 MiB、每窗 40 个引用、单窗请求 14 MiB。'));
+    const summary=el('div',null,'rikka-preview-summary');summary.append(el('strong',fileName),el('p',conversations.length+' 个窗口 · '+conversations.reduce((n,c)=>n+(c?.messages?.length||0),0)+' 条消息'));
     const target=el('select');target.setAttribute('aria-label','迁入分区');
     const option=(value,label)=>{const n=el('option',label);n.value=value;target.append(n);};
-    option('','主分区');for(const p of partitions)option(p.id,p.name);option('__new__','＋ 新建分区');
+    option('','普通聊天');for(const p of partitions)option(p.id,p.name);option('__new__','＋ 新建分区');target.value=partitions.some(p=>p.id===defaultPartition)?defaultPartition:preferExternal?(partitions[0]?.id||'__new__'):'';
     const name=el('input');name.type='text';name.maxLength=80;name.placeholder='新分区名称（1–80 字符）';name.hidden=true;
-    const timezone=el('input');timezone.type='text';timezone.maxLength=6;timezone.placeholder='例如 +08:00 或 Z';timezone.setAttribute('aria-label','无时区消息的原始时区');
+    const timezone=el('select');timezone.setAttribute('aria-label','无时区消息的原始时区');
+    const tzOption=(value,label)=>{const n=el('option',label);n.value=value;timezone.append(n);};tzOption('','请选择原始记录时区');
+    const minutes=-new Date().getTimezoneOffset();const offset=n=>(n<0?'-':'+')+String(Math.floor(Math.abs(n)/60)).padStart(2,'0')+':'+String(Math.abs(n)%60).padStart(2,'0');
+    tzOption(offset(minutes),'设备当前时区 UTC'+offset(minutes)+'（请确认历史记录适用）');tzOption('+08:00','UTC+08:00');tzOption('Z','UTC+00:00');
+    for(let n=-12*60;n<=14*60;n+=15)if(n!==480&&n!==0&&n!==minutes)tzOption(offset(n),'UTC'+offset(n));
     const needsZone=conversations.some(c=>Array.isArray(c?.messages)&&c.messages.some(m=>LOCAL_TIME.test(m?.created_at??m?.createdAt??'')));
-    const zoneLabel=el('label','原始时间没有时区时，请填写备份当时的 UTC 偏移；已有时区的时间不会改变。');zoneLabel.hidden=timezone.hidden=!needsZone;
+    const zoneLabel=el('label','原始记录时区（仅补全缺少时区的时间，已有时区保持不变）');zoneLabel.hidden=timezone.hidden=!needsZone;
     const rows=el('div',null,'rikka-preview-rows');
     const checks=[];
     for(const c of conversations){
       const errors=inspectRikkaHubConversation(c);
       const duplicate=existingIds.has(c?.source_window_id??c?.sourceWindowId);
-      const label=el('label',null,'rikka-preview-row'),checkbox=el('input');checkbox.type='checkbox';checkbox.disabled=Boolean(errors.length||duplicate);checkbox.checked=!checkbox.disabled;
+      const label=el('div',null,'rikka-preview-row'),checkbox=el('input');checkbox.type='checkbox';checkbox.disabled=Boolean(errors.length||duplicate);checkbox.checked=!checkbox.disabled;
       const details=el('span'),title=el('strong',typeof c?.title==='string'?c.title:'未命名窗口');
-      details.append(title,el('small',`${c?.messages?.length||0} 条消息 · ${c?.attachments?.length||0} 个附件`));
+      checkbox.setAttribute('aria-label',title.textContent);details.append(title,el('small',`${c?.messages?.length||0} 条消息 · ${c?.attachments?.length||0} 个附件`));
       if(duplicate)details.append(el('small','来源已存在，将跳过。'));
-      for(const warning of Array.isArray(c?.conversion_warnings)?c.conversion_warnings:[])details.append(el('small',String(warning)));
+      const warnings=Array.isArray(c?.conversion_warnings)?c.conversion_warnings:[];if(warnings.length){const fold=el('details');fold.append(el('summary','兼容提示（'+warnings.length+'）'));for(const warning of warnings)fold.append(el('small',String(warning)));details.append(fold);}
       const issue=el('small',errors.length?errors.join('；')+'。未选中。':'','rikka-preview-error');issue.hidden=!errors.length;details.append(issue);
       label.append(checkbox,details);rows.append(label);checks.push({c,checkbox,issue,duplicate});
     }
@@ -112,12 +119,13 @@ export function previewRikkaHubImport(conversations, partitions, existingIds=new
       }
       sync();
     };
-    timezone.addEventListener('input',refreshTimes);
+    const selectAll=el('button','全选');selectAll.type='button';selectAll.onclick=()=>{const selectable=checks.filter(x=>!x.checkbox.disabled);const all=selectable.every(x=>x.checkbox.checked);for(const item of selectable)item.checkbox.checked=!all;sync();};
+    timezone.addEventListener('change',refreshTimes);
     const done=value=>{dlg.close();dlg.remove();resolve(value);};
     target.addEventListener('change',sync);name.addEventListener('input',sync);rows.addEventListener('change',sync);
     cancel.addEventListener('click',()=>done(null));dlg.addEventListener('cancel',e=>{e.preventDefault();done(null);});
     submit.addEventListener('click',()=>done({conversations:checks.filter(x=>x.checkbox.checked&&!x.checkbox.disabled).map(x=>resolveRikkaHubTimes(x.c,timezone.value.trim())),partitionId:target.value==='__new__'?null:target.value||null,newPartitionName:target.value==='__new__'?name.value.trim():null}));
-    dlg.append(heading,info,el('label','迁入位置'),target,name,zoneLabel,timezone,rows,count,actions);document.body.append(dlg);sync();dlg.showModal();
+    const content=el('div',null,'rikka-preview-content'),footer=el('div',null,'rikka-preview-footer');content.append(heading,summary,el('label','迁入位置'),target,name,zoneLabel,timezone,el('h4','选择窗口'),selectAll,rows,info);footer.append(count,actions);dlg.append(content,footer);document.body.append(dlg);sync();dlg.showModal();
   });
 }
 export async function importRikkaHubPackage(selection, onProgress=()=>{}){
