@@ -44,7 +44,6 @@
         </section>
 
         <section id="mainRooms" class="sidebar-section">
-          <h2>聊天入口</h2>
           <button class="history-item" type="button" data-action="chat:open-type" data-kind="main"><span data-icon="new-chat"></span>主聊天</button>
           <button id="sideRoomsToggle" class="history-item side-rooms-toggle" type="button" data-action="shell:toggle-side-rooms" aria-controls="sideRoomsList" aria-expanded="false"><span data-icon="radio"></span><span>多功能副聊天室</span><span class="side-rooms-chevron" aria-hidden="true"></span></button>
           <div id="sideRoomsList" class="side-rooms-list" hidden>
@@ -53,15 +52,10 @@
           </div>
           <button class="history-item" type="button" data-action="memory:open"><span data-icon="memory"></span>记忆</button>
           <button class="history-item" type="button" data-action="daily:home"><span data-icon="daily"></span>小组件</button>
+          <button id="chatProjectSection" class="history-item" type="button" data-action="chat:project-open"><span data-icon="book"></span>项目</button>
         </section>
 
-        <section id="chatProjectSection" class="sidebar-section" data-owner="chat-conversations">
-          <h2>项目</h2>
-          <div id="chatProjectList"><p class="sidebar-empty">正在载入…</p></div>
-        </section>
-
-        <section id="chatConversationSection" class="sidebar-section" data-owner="chat-conversations">
-          <h2>聊天窗口</h2>
+        <section id="chatConversationSection" class="sidebar-section chat-flat-list" data-owner="chat-conversations">
           <div id="chatConversationList"><p class="sidebar-empty">正在载入…</p></div>
         </section>
       </nav>
