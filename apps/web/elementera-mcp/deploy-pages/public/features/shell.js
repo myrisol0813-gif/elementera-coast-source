@@ -89,7 +89,7 @@ export function createShell({ storage }) {
   function filterSidebar(value) {
     const needle = String(value || '').trim().toLocaleLowerCase('zh-CN');
     qa(`${ROOTS.conversations} .conversation-row`).forEach((item) => {
-      item.hidden = Boolean(needle) && !item.textContent.toLocaleLowerCase('zh-CN').includes(needle);
+      item.hidden = Boolean(needle) && !(item.querySelector('.conversation-title')?.textContent || item.textContent).toLocaleLowerCase('zh-CN').includes(needle);
     });
   }
 

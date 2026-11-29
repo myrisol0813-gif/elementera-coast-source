@@ -88,6 +88,7 @@ export function createSidebarSearch({ chat, shell }) {
 
   function onQuery(value) {
     currentQuery = String(value || '').trim().slice(0, 100);
+    chat.renderConversationList?.(); // Expand matching partition rows while searching; restore manual folds on clear.
     shell.filterSidebar(currentQuery);
     requestSequence += 1;
     if (timer != null) clearTimeout(timer);

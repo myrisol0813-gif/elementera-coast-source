@@ -40,7 +40,7 @@ export function createChat({ storage, toast, dogtalk }) {
     rikkahubExpanded: false,
     partitionCatalog: null,
     partitionError: false,
-    partitionExpanded: new Set(),
+    partitionExpanded: new Map(),
     partitionPendingDelete: null,
     currentId: '',
     composerReady: false,
@@ -282,8 +282,7 @@ export function createChat({ storage, toast, dogtalk }) {
     const catalog = runtime.partitionCatalog;
     if (!catalog) return;
     if (action === 'partition-toggle') {
-      if (runtime.partitionExpanded.has(id)) runtime.partitionExpanded.delete(id);
-      else runtime.partitionExpanded.add(id);
+      runtime.partitionExpanded.set(id, target.getAttribute('aria-expanded') !== 'true');
       renderConversationList(); return;
     }
     if (action === 'partition-delete-cancel') {
@@ -301,7 +300,7 @@ export function createChat({ storage, toast, dogtalk }) {
         if (!name.trim() || name.trim().length > 80) return toast('分区名称须为 1–80 字符。');
         const create = action === 'partition-create';
         const data = await requestJson(create ? base : `${base}/${encodeURIComponent(id)}`, { method: create ? 'POST' : 'PATCH', body: JSON.stringify({ name: name.trim() }) });
-        if (data.partition?.id) runtime.partitionExpanded.add(data.partition.id);
+        if (data.partition?.id) runtime.partitionExpanded.set(data.partition.id, true);
       } else if (action === 'partition-delete-confirm') {
         if (runtime.partitionPendingDelete !== id) return;
         await requestJson(`${base}/${encodeURIComponent(id)}`, { method: 'DELETE' });
@@ -310,7 +309,7 @@ export function createChat({ storage, toast, dogtalk }) {
       } else if (action === 'partition-move') {
         const destination = target.value || null;
         await requestJson(base + '/membership', { method: 'PUT', body: JSON.stringify({ conversation_id: id, partition_id: destination }) });
-        if (destination) runtime.partitionExpanded.add(destination);
+        if (destination) runtime.partitionExpanded.set(destination, true);
       } else return;
       await fetchConversations();
       renderConversationList();
