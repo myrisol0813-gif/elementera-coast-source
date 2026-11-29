@@ -293,17 +293,19 @@ export async function bindChatAttachmentsToTurn(db, conversationId, turnId, ids 
   const targetConversationId = sanitizeId(conversationId || '', 'conversation');
   const targetTurnId = sanitizeId(turnId || '', 'turn');
   const cleanIds = normalizeAttachmentIds(ids);
-  const statements=[];
+  if(!cleanIds.length)return;
   for (const id of cleanIds) {
     if(id.startsWith('att_dream_'))throw new ChatAttachmentError('independent_origin','自主活动原件不能改绑聊天轮次。',409);
     const row=await getChatAttachmentRecord(db,targetConversationId,id);
     if(row.turn_id&&row.turn_id!==targetTurnId)throw new ChatAttachmentError('attachment_already_sent','附件已属于另一个聊天轮次。',409);
-    statements.push(db.prepare(`UPDATE chat_attachments SET turn_id=?,updated_at=? WHERE id=? AND conversation_id=? AND (turn_id IS NULL OR turn_id=?) AND NOT EXISTS(SELECT 1 FROM chat_attachment_integrity WHERE attachment_id=? AND state<>'ready')`).bind(targetTurnId,nowMs(),id,targetConversationId,targetTurnId,id));
   }
-  if(statements.length){
-    const results=await db.batch(statements);
-    if(results.some(result=>result.meta?.changes!==1))throw new ChatAttachmentError('attachment_state_changed','附件状态发生变化，未确认绑定。',409);
-  }
+  // One statement, with a count guard for the entire set. A disappearing
+  // attachment cannot leave only half of this selection bound to the turn.
+  const placeholders=cleanIds.map(()=>'?').join(',');
+  const predicate=`conversation_id=? AND id IN (${placeholders}) AND (turn_id IS NULL OR turn_id=?) AND NOT EXISTS(SELECT 1 FROM chat_attachment_integrity i WHERE i.attachment_id=chat_attachments.id AND i.state<>'ready')`;
+  const args=[targetConversationId,...cleanIds,targetTurnId];
+  const result=await run(db,`UPDATE chat_attachments SET turn_id=?,updated_at=? WHERE ${predicate} AND (SELECT count(*) FROM chat_attachments WHERE ${predicate})=?`,[targetTurnId,nowMs(),...args,...args,cleanIds.length]);
+  if(result.meta?.changes!==cleanIds.length)throw new ChatAttachmentError('attachment_state_changed','附件状态发生变化，未确认绑定。',409);
 }
 
 export async function deleteChatAttachment(db, conversationId, attachmentId) {
