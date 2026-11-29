@@ -68,7 +68,10 @@ data class CoastBackendGraph(
             val titleRemote = ConversationTitleRemoteDataSource(config, http)
             val reasoning = ReasoningEffortStore.production(context)
             val toolLimit = { com.elementeracoast.app.core.network.TurnToolPolicy.stored(persistence) }
-            val chatRepository = DefaultChatRepository(api, cache, metadataRemote, reasoningStore = reasoning,toolLimit=toolLimit,localAuthority=config.localTransport!=null)
+            val recoveryScope=if(config.localTransport!=null)"local" else "online-"+java.security.MessageDigest.getInstance("SHA-256").digest(config.origin.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
+            val recovery=com.elementeracoast.app.core.local.PendingHistoryJournal(
+                com.elementeracoast.app.core.local.FileLocalPersistence(java.io.File(context.noBackupFilesDir,"coast-pending-history-v1/"+recoveryScope)))
+            val chatRepository = DefaultChatRepository(api, cache, metadataRemote, reasoningStore = reasoning,toolLimit=toolLimit,localAuthority=config.localTransport!=null,pendingJournal=recovery)
             val localSoil=if(config.localTransport!=null)LocalSoilOrganizer(persistence,LocalProviderStore(context),chatGptPlan)else null
             return CoastBackendGraph(
                 auth = DefaultAuthRepository(authStore, api),
