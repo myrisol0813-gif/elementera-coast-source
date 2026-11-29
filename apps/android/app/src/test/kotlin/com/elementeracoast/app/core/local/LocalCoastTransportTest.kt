@@ -290,4 +290,27 @@ class LocalCoastTransportTest {
         assertEquals(200,put(second,fresh,"explicit new edit"))
         assertTrue(call(first,path).second.toString().contains("explicit new edit"))
     }
+
+    @Test fun localRepositoryCacheCannotOverwriteCanonicalHistory()=kotlinx.coroutines.runBlocking{
+        val store=MemoryLocalPersistence()
+        val transport=LocalCoastTransport(store)
+        val api=com.elementeracoast.app.core.network.CoastApiClient(
+            com.elementeracoast.app.core.network.CoastApiConfig("https://"+LocalCoastTransport.HOST,transport),client(store))
+        val cid=api.createConversation("cache fence","main").id
+        val cache=com.elementeracoast.app.core.remote.RemoteCacheStore(store,strictReads=true)
+        val repository=com.elementeracoast.app.feature.chat.DefaultChatRepository(api,cache,localAuthority=true)
+        val base=repository.loadHistory(cid)
+        val edit=com.elementeracoast.app.feature.chat.ChatSyncMapper.appendUser(base,"new local record",emptyList()).history
+        repository.cacheHistory(cid,edit)
+        assertEquals(base,repository.cachedHistory(cid))
+        assertTrue(cache.history(cid)!!.turns.isEmpty())
+        val saved=repository.persistHistory(cid,edit)
+        assertEquals("new local record",saved.turns.single().user.variants.single().content)
+        assertEquals(saved,repository.cachedHistory(cid))
+        repository.cacheHistory(cid,base)
+        assertEquals(saved,repository.cachedHistory(cid))
+        val rejected=runCatching{repository.persistHistory(cid,base)}.exceptionOrNull()
+        assertEquals("history_changed",(rejected as com.elementeracoast.app.core.network.CoastApiException).type)
+        assertEquals(saved,repository.cachedHistory(cid))
+    }
 }
