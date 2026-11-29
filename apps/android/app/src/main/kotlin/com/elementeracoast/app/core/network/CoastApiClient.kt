@@ -44,6 +44,11 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.util.concurrent.TimeUnit
+import java.io.InterruptedIOException
+import okhttp3.Call
+import okhttp3.Callback
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -84,6 +89,16 @@ class CoastApiClient(
     }
 ) {
     private val historyJson = Json(json) { encodeDefaults = true }
+    private val budgetClients by lazy {
+        CoastRequestBudget.entries.associateWith { budget ->
+            client.newBuilder().readTimeout(budget.idleSeconds, TimeUnit.SECONDS)
+                .callTimeout(budget.totalSeconds, TimeUnit.SECONDS).build()
+        }
+    }
+
+    private fun budgetedCall(request: Request, streaming: Boolean = false): Call =
+        if (config.localTransport != null) client.newCall(request)
+        else budgetClients.getValue(CoastRequestBudget.forPath(request.url.encodedPath, streaming)).newCall(request)
 
     suspend fun login(password: String): AuthSession {
         val request = Request.Builder().url(config.url("/login")).post(FormBody.Builder().add("password", password).build()).build()
@@ -622,7 +637,7 @@ class CoastApiClient(
     fun streamChat(payload: RemoteChatRequest): Flow<ApiStreamEvent> = callbackFlow {
         val body = json.encodeToString(RemoteChatRequest.serializer(), payload)
         val request = Request.Builder().url(config.url("/api/chat")).post(jsonBody(body)).header("Accept", "text/event-stream").build()
-        val call = client.newCall(request)
+        val call = budgetedCall(request, streaming = true)
         val readerJob = launch(Dispatchers.IO) {
             try {
                 call.execute().use { response ->
@@ -658,7 +673,7 @@ class CoastApiClient(
     fun streamReplyRun(payload:RemoteReplyRunRequest):Flow<ReplyRunEvent> = callbackFlow {
         val body=json.encodeToString(RemoteReplyRunRequest.serializer(),payload)
         val request=Request.Builder().url(config.url("/api/chat/reply-sequence")).post(jsonBody(body)).header("Accept","text/event-stream").build()
-        val call=client.newCall(request)
+        val call=budgetedCall(request, streaming = true)
         val readerJob=launch(Dispatchers.IO){
             try{
                 call.execute().use { response ->
@@ -718,10 +733,32 @@ class CoastApiClient(
         catch (cause: Throwable) { throw CoastApiException(CoastApiErrorKind.Decode, "invalid_json", "后端返回的数据格式无法读取。", response.code, cause) }
     }
 
-    private suspend fun <T> execute(request: Request, block: (Response) -> T): T = kotlinx.coroutines.withContext(Dispatchers.IO) {
-        try { client.newCall(request).execute().use(block) }
-        catch (error: CoastApiException) { throw error }
-        catch (error: IOException) { throw CoastApiException(CoastApiErrorKind.Network, "network_unreachable", "无法连接后端。", cause = error) }
+    private fun networkFailure(error: IOException): CoastApiException =
+        if (error is InterruptedIOException && (error is java.net.SocketTimeoutException || error.message == "timeout"))
+            CoastApiException(CoastApiErrorKind.Network, "request_timeout", "海岸请求等待超时，保存结果可能尚未确认。请先刷新确认，不要重复发送。", cause = error)
+        else CoastApiException(CoastApiErrorKind.Network, "network_unreachable", "无法连接海岸后端。", cause = error)
+
+    private suspend fun <T> execute(request: Request, block: (Response) -> T): T {
+        if (config.localTransport != null) return kotlinx.coroutines.withContext(Dispatchers.IO) {
+            client.newCall(request).execute().use(block)
+        }
+        return suspendCancellableCoroutine { continuation ->
+            val call = budgetedCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resumeWith(Result.failure(networkFailure(e)))
+                }
+                override fun onResponse(call: Call, response: Response) {
+                    val result = runCatching {
+                        response.use { if (!continuation.isActive) throw kotlinx.coroutines.CancellationException(); block(it) }
+                    }.recoverCatching { error ->
+                        throw if (error is IOException) networkFailure(error) else error
+                    }
+                    continuation.resumeWith(result)
+                }
+            })
+        }
     }
 
     private fun responseError(response: Response): CoastApiException {
