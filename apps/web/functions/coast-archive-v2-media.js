@@ -1,4 +1,4 @@
-import { ensureChatAttachmentSchema, getChatAttachmentRecord, MAX_ATTACHMENT_BYTES } from './chat-attachments.js';
+import { ensureChatAttachmentSchema, getChatAttachmentRecord, MAX_ATTACHMENT_BYTES, attachmentIntegrityInsert } from './chat-attachments.js';
 import {readDreamArchive,validateDreamMediaOrigin} from './dream-tide-archive.js';
 import { getConversation } from './chat-store.js';
 import { ensureDogtalkSchema } from './dogtalk-store.js';
@@ -64,9 +64,13 @@ export async function prepareArchiveAttachment(db,metadata,descriptor,source,{co
   const existing=await db.prepare('SELECT id FROM chat_attachments WHERE id=?').bind(m.id).first();
   check(!existing,'attachment ID already exists; never overwrite');
   const statements=[db.prepare('INSERT INTO chat_attachments (id,conversation_id,turn_id,kind,name,mime,size,data,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(m.id,m.conversation_id,m.turn_id??null,m.kind,m.name,m.mime,m.size,new Uint8Array(),m.created_at,m.updated_at)];
+  const original=new Uint8Array(m.size);
+  let offset=0;
   await stageVerifiedObject(descriptor,source,async(chunk,index)=>{
+    original.set(chunk,offset);offset+=chunk.length;
     statements.push(db.prepare('INSERT INTO chat_attachment_chunks (attachment_id,chunk_index,data) VALUES (?,?,?)').bind(m.id,index,chunk.slice()));
   },{maxBytes:MAX_ATTACHMENT_BYTES});
+  statements.push(await attachmentIntegrityInsert(db,m.id,original));
   return statements;
 }
 
