@@ -148,7 +148,7 @@ internal class LocalDirectChatRepository(
                 val canonical=result.first
                 val savedVariant=canonical.turns.single{it.id==tid}.assistant.variantsByUserVariant.getValue(source.user.active.toString()).single{it.id==mid}
                 saved++
-                emit(ReplyRunEvent.Committed(mid,index,canonical,savedVariant))
+                emit(ReplyRunEvent.Committed(mid,index,LocalHistoryRevision.receipt(canonical),savedVariant))
                 if(planStopReason!=null){status="permission_or_budget";detail=planStopReason;break}
                 if(!result.second.continueRequested)break
                 if(!claim.mayContinue){status="limit_reached";break}
@@ -162,7 +162,7 @@ internal class LocalDirectChatRepository(
         }
         val settled=withContext(NonCancellable+Dispatchers.IO){ledger.settle(cid,seq,status)}
         if(!settled)throw CoastApiException(CoastApiErrorKind.Request,"reply_settle_unconfirmed","任务状态未确认；请重新打开窗口。")
-        emit(ReplyRunEvent.End(status,saved,detail,if(status in setOf("completed","limit_reached"))null else withContext(Dispatchers.IO){com.elementeracoast.app.core.remote.RemoteCacheStore(store,strictReads=true).history(cid)}))
+        emit(ReplyRunEvent.End(status,saved,detail,if(status in setOf("completed","limit_reached"))null else withContext(Dispatchers.IO){com.elementeracoast.app.core.remote.RemoteCacheStore(store,strictReads=true).history(cid)?.let(LocalHistoryRevision::receipt)}))
         }finally{LocalReplyRunStore.unmarkLive(cid,seq)}
     }
 
