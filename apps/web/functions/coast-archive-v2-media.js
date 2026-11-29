@@ -14,7 +14,7 @@ function page(rows,limit){const items=rows.slice(0,limit);return {items,next_cur
 // Inventory uses persisted originals, not the currently selected message branch.
 export async function listArchiveAttachments(db,{cursor='',limit=50}={}){
   pageArgs(cursor,limit);await ensureChatAttachmentSchema(db);
-  const {results=[]}=await db.prepare("SELECT a.id,a.conversation_id,a.turn_id,a.kind,a.name,a.mime,a.size,a.created_at,a.updated_at FROM chat_attachments a JOIN conversations c ON c.id=a.conversation_id WHERE c.user_id='owner' AND c.deleted_at IS NULL AND c.conversation_kind='chat' AND a.id>? ORDER BY a.id LIMIT ?").bind(cursor,limit+1).all();
+  const {results=[]}=await db.prepare("SELECT a.id,a.conversation_id,a.turn_id,a.kind,a.name,a.mime,a.size,a.created_at,a.updated_at FROM chat_attachments a JOIN conversations c ON c.id=a.conversation_id WHERE c.user_id='owner' AND c.deleted_at IS NULL AND c.conversation_kind='chat' AND (a.turn_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM chat_attachment_integrity i WHERE i.attachment_id=a.id AND i.state<>'ready')) AND a.id>? ORDER BY a.id LIMIT ?").bind(cursor,limit+1).all();
   return page(results,limit);
 }
 export async function readArchiveAttachment(db,conversationId,id){
