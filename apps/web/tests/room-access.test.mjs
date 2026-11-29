@@ -379,6 +379,29 @@ for(const [surface,conversation,mode,expected] of [['main_chat',main,'off',true]
   await assert.rejects(()=>writeConversationState(store,cv.id,pageProjection,{baseRevision:freshRevision}),e=>e.type==='history_partial');
   assert.deepEqual((await call()).body,beforeRejected);
 
+  const opCall=async(input)=>routeChatApi(new Request(url+'&operation=turn',{method:'POST',headers:{Origin:'https://coast.test','Content-Type':'application/json'},body:JSON.stringify(input)}),env);
+  const opTurn={id:'op-turn',user:{active:0,variants:[{id:'op-user',content:'append 🌊'}]},assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[]}}};
+  const input={operation_id:'op-append',base_revision:freshRevision,kind:'append',turn_id:opTurn.id,turn:opTurn};
+  const response=await opCall(input);assert.equal(response.status,200);
+  const appended=await response.json();assert.equal(appended.replayed,false);
+  const afterAppend=(await call()).body;assert.equal(afterAppend.history.turns.length,beforeRejected.history.turns.length+1);
+  assert.equal(afterAppend.history_revision,appended.history_revision);
+  const replay=await (await opCall(input)).json();assert.equal(replay.replayed,true);assert.equal(replay.history_revision,appended.history_revision);
+  assert.deepEqual((await call()).body,afterAppend);
+  assert.equal((await opCall({...input,turn:{...opTurn,user:{variants:[{id:'op-user',content:'changed'}]}}})).status,409);
+  const conflict=await opCall({...input,operation_id:'stale-op',turn_id:'different',turn:{...opTurn,id:'different'}});
+  assert.equal(conflict.status,409);
+  const replacement={operation_id:'op-replace',base_revision:appended.history_revision,kind:'replace',turn_id:opTurn.id,turn:{...opTurn,user:{variants:[{id:'op-user',content:'edited'}]}}};
+  const replaced=await opCall(replacement);assert.equal(replaced.status,200);
+  const rr=await replaced.json();assert.equal((await call()).body.history.turns.at(-1).user.variants[0].content,'edited');
+  const badIdentity=await opCall({...replacement,operation_id:'bad-id',base_revision:rr.history_revision,turn:{...opTurn,user:{variants:[{id:'fixture-u-0-0',content:'collision'}]}}});
+  assert.equal(badIdentity.status,409);
+  const removed=await opCall({operation_id:'op-delete',base_revision:rr.history_revision,kind:'delete',turn_id:opTurn.id});assert.equal(removed.status,200);
+  assert.deepEqual((await call()).body.history.turns,beforeRejected.history.turns);
+  const delayed=await (await opCall(input)).json();assert.equal(delayed.replayed,true);assert.equal(delayed.history_revision,appended.history_revision);
+  assert.equal((await call()).body.history.turns.some(t=>t.id===opTurn.id),false);
+
+
 
 
 }

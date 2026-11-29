@@ -68,6 +68,7 @@ import {
   sanitizeTitle,
   setGeneratedTitle,
   writeConversationState,
+  writeHistoryTurnOperation,
   writeLandingExchange,
   writeProfile,
 } from './chat-store.js';
@@ -196,6 +197,14 @@ async function attachments(request, env, pathname) {
 }
 
 async function history(request, env) {
+  const operationView=new URL(request.url).searchParams.get('operation');
+  if(operationView!==null){
+    if(request.method!=='POST')return methodNotAllowed('POST');
+    requireSameOrigin(request);
+    if(operationView!=='turn')throw new ChatStoreError('invalid_history_operation','未知历史操作。',400);
+    const id=new URL(request.url).searchParams.get('conversation_id');
+    return json({ok:true,source:'d1-json-v4',...await writeHistoryTurnOperation(env.COAST_CHAT_DB,id,await body(request))});
+  }
   if(new URL(request.url).searchParams.has('view')){
     if(request.method!=='GET')return methodNotAllowed('GET');
     return readHistoryTransport(request,env.COAST_CHAT_DB);

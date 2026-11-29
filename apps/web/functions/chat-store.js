@@ -721,7 +721,7 @@ export function requireCompleteHistoryWrite(value){
     throw new ChatStoreError('history_partial','只读、分段或不完整的历史不能覆盖完整聊天记录。',409);
   }
 }
-export async function writeConversationState(db, id, value, {deleteRevision=null,baseRevision=null,withRevision=false}={}) {
+async function writeConversationStateInternal(db, id, value, {deleteRevision=null,baseRevision=null,withRevision=false,operation=null}={}) {
   requireCompleteHistoryWrite(value);
   await ensureChatSchema(db);
   const conversationId = sanitizeId(id, 'conversation');
@@ -748,12 +748,94 @@ export async function writeConversationState(db, id, value, {deleteRevision=null
   const timestamp = nowMs();
   state.updated_at=iso(timestamp);
   const nextJson=JSON.stringify(normalizeState(state));
+  if(operation){
+    const revision=await historyRevision(nextJson),nonce=crypto.randomUUID();
+    const bind=(sql,...args)=>db.prepare(sql).bind(...args);
+    const gate="EXISTS(SELECT 1 FROM coast_history_write_receipts WHERE conversation_id=? AND operation_id=? AND nonce=?)";
+    const results=await db.batch([
+      bind(`INSERT OR IGNORE INTO coast_history_write_receipts(conversation_id,operation_id,request_sha,base_revision,revision,nonce)
+        SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)
+        AND EXISTS(SELECT 1 FROM conversations WHERE id=? AND user_id='owner' AND deleted_at IS NULL)
+        AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running')
+        AND NOT EXISTS(SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND status='running')
+        AND NOT EXISTS(SELECT 1 FROM chat_single_runs WHERE conversation_id=?)`,
+        conversationId,operation.id,operation.sha,baseRevision,revision,nonce,conversationId,previous.state_json,conversationId,conversationId,conversationId,conversationId),
+      bind('UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND '+gate,nextJson,timestamp,conversationId,conversationId,operation.id,nonce),
+      bind('UPDATE conversations SET updated_at=? WHERE id=? AND '+gate,timestamp,conversationId,conversationId,operation.id,nonce)
+    ]);
+    if(results[0]?.meta?.changes===1&&results[1]?.meta?.changes===1)return {operation_id:operation.id,base_revision:baseRevision,history_revision:revision,replayed:false};
+    const prior=await readTurnWriteReceipt(db,conversationId,operation);
+    if(prior)return prior;
+    throw new ChatStoreError('history_changed','历史或执行状态已变化，未提交轮次操作。',409);
+  }
   const changed=await run(db,'UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=? AND EXISTS (SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status=\'running\')',[nextJson,timestamp,conversationId,previous.state_json,conversationId,conversationId]);
   if(changed.meta?.changes!==1)throw new ChatStoreError('history_changed','聊天在保存时发生变化，请刷新；未覆盖原记录。',409);
   await run(db, `UPDATE conversations SET updated_at = ?
     WHERE id = ? AND user_id = ? AND deleted_at IS NULL`, [timestamp, conversationId, USER_ID]);
   state.updated_at = iso(timestamp);
   return withRevision?{state,revision:await historyRevision(nextJson)}:state;
+}
+
+export async function writeConversationState(db,id,value,options={}){
+  const {deleteRevision=null,baseRevision=null,withRevision=false}=options;
+  return writeConversationStateInternal(db,id,value,{deleteRevision,baseRevision,withRevision});
+}
+const operationIdentity=x=>typeof x==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(x);
+const turnWriteError=()=>new ChatStoreError('invalid_history_operation','轮次操作参数或消息身份无效。',400);
+async function readTurnWriteReceipt(db,id,operation){
+  const r=await first(db,'SELECT request_sha,base_revision,revision FROM coast_history_write_receipts WHERE conversation_id=? AND operation_id=?',[id,operation.id]);
+  if(!r)return null;
+  if(r.request_sha!==operation.sha)throw new ChatStoreError('history_operation_reused','操作标识已用于不同内容。',409);
+  return {operation_id:operation.id,base_revision:r.base_revision,history_revision:r.revision,replayed:true};
+}
+function turnIdentities(t){
+  const users=t?.user?.variants,branches=t?.assistant?.variantsByUserVariant;
+  if(!Array.isArray(users)||!branches||typeof branches!=='object'||Array.isArray(branches))throw turnWriteError();
+  const result=[];
+  const add=(v,role,parent)=>{if(!operationIdentity(v?.id)||typeof v.content!=='string')throw turnWriteError();result.push([v.id,role,parent]);};
+  for(const u of users)add(u,'user','');
+  for(const [key,vs] of Object.entries(branches)){
+    const i=Number(key);
+    if(!Number.isSafeInteger(i)||i<0||String(i)!==key||i>=Math.max(1,users.length)||!Array.isArray(vs))throw turnWriteError();
+    for(const v of vs)add(v,'assistant',users[i]?.id||'');
+  }
+  if(new Set(result.map(x=>x[0])).size!==result.length)throw turnWriteError();
+  return result;
+}
+// Explicit per-turn operations over legacy authority. No segmented storage switch.
+// Only ordinary turns accepted; specialized producers retain their own protocols.
+export async function writeHistoryTurnOperation(db,id,input){
+  if(!operationIdentity(id)||!operationIdentity(input?.operation_id)||!operationIdentity(input.turn_id)||
+     !/^[a-f0-9]{64}$/.test(input.base_revision||'')||!['append','replace','delete'].includes(input.kind))throw turnWriteError();
+  const {operation_id,turn_id,base_revision,kind}=input;
+  const turn=input.turn??null;
+  if(kind==='delete'?turn!==null:turn?.id!==turn_id||!!turn.turn_type)throw turnWriteError();
+  const incoming=turn?turnIdentities(turn):[];
+  if(turn&&!incoming.length)throw turnWriteError();
+  await ensureChatSchema(db);await requireActiveConversation(db,id);
+  await run(db,'CREATE TABLE IF NOT EXISTS coast_history_write_receipts (conversation_id TEXT NOT NULL,operation_id TEXT NOT NULL,request_sha TEXT NOT NULL,base_revision TEXT NOT NULL,revision TEXT NOT NULL,nonce TEXT NOT NULL,PRIMARY KEY(conversation_id,operation_id))');
+  const operation={id:operation_id,sha:await historyRevision(JSON.stringify({kind,turn_id,base_revision,turn}))};
+  const replay=await readTurnWriteReceipt(db,id,operation);if(replay)return replay;
+  const previous=await first(db,'SELECT state_json FROM conversation_states WHERE conversation_id=?',[id]);
+  if(!previous?.state_json||await historyRevision(previous.state_json)!==base_revision)throw new ChatStoreError('history_changed','历史已变化，请重新读取。',409);
+  const state=normalizeState(JSON.parse(previous.state_json)),index=state.turns.findIndex(t=>t.id===turn_id);
+  if((kind==='append')!==(index===-1)||state.turns.filter(t=>t.id===turn_id).length>1)throw new ChatStoreError('history_turn_conflict','轮次不存在或已存在。',409);
+  const special=t=>t?.turn_type||Object.values(t?.assistant?.variantsByUserVariant||{}).flat().some(v=>v.reply_sequence||['image_pending','image_tool_ready','image_saved','sticker_tool_ready','sticker_saved'].includes(v.finish_reason)||['landing','dream_tide'].includes(v.generation_source));
+  if(special(turn)||special(state.turns[index]))throw new ChatStoreError('history_special_turn','特殊轮次须通过原有专用流程修改。',409);
+  const known=new Map();
+  for(const t of state.turns)for(const [mid,role,parent] of turnIdentities(t)){
+    if(known.has(mid))throw new ChatStoreError('history_identity_conflict','现有历史消息身份重复。',409);
+    known.set(mid,[t.id,role,parent]);
+  }
+  for(const [mid,role,parent] of incoming){
+    const prior=known.get(mid);
+    if(prior&&(prior[0]!==turn_id||prior[1]!==role||prior[2]!==parent))throw new ChatStoreError('history_identity_conflict','消息身份或所属分支发生冲突。',409);
+  }
+  if(kind==='append')state.turns.push(turn);
+  else if(kind==='replace')state.turns[index]=turn;
+  else state.turns.splice(index,1);
+  try{return await writeConversationStateInternal(db,id,state,{baseRevision:base_revision,deleteRevision:kind==='delete'?state.updated_at:null,operation});}
+  catch(e){if(e?.type==='history_changed'){const retry=await readTurnWriteReceipt(db,id,operation);if(retry)return retry;}throw e;}
 }
 
 async function listActiveMessages(db) {
