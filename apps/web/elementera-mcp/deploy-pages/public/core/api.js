@@ -90,3 +90,12 @@ export async function requestJson(url, options = {}) {
   }
   return data;
 }
+
+const DIAGNOSTIC_SCOPES=new Set(['memory:load','memory:soil-auto','memory:landing-readback','memory:reply-readback','coast-voice:load']);
+const DIAGNOSTIC_TYPES=new Set(['request_failed','not_found','soil_organize_failed','soil_locked','network_unreachable','unauthorized','forbidden','voice_failed','memory_store_failed']);
+export function logApiDiagnostic(scope,error){
+  const tag=DIAGNOSTIC_SCOPES.has(scope)?scope:'request';
+  const type=DIAGNOSTIC_TYPES.has(error?.type)?error.type:'request_failed';
+  const status=Number.isInteger(error?.status)&&error.status>=100&&error.status<=599?error.status:0;
+  console.warn('['+tag+']',{type,status});
+}
