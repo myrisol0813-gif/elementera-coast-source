@@ -138,6 +138,8 @@ class MainActivity : ComponentActivity() {
                         onComposerDraftChange = vm::updateComposerDraft,
                         onSend = vm::sendMessage,
                         onSendImage = vm::sendImage,
+                        onExportRecovery = vm::exportPendingHistory,
+                        onResumeRecovery = vm::resumeSavedHistory,
                         onStop = vm::stopGeneration,
                         onMessageAction = vm::handleMessageAction,
                         onOpenActionLog = vm::openActionLog,
