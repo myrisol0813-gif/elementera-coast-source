@@ -249,6 +249,7 @@ export function normalizeState(value = {}) {
   keepCurrentDeskSlip(turns);
   return {
     version: 4,
+    ...(typeof raw.history_revision==='string'&&/^[a-f0-9]{64}$/.test(raw.history_revision)?{history_revision:raw.history_revision}:{}),
     updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : now(),
     context_settings: normalizeContextSettings(raw.context_settings),
     turns,
