@@ -385,3 +385,27 @@ for(const vision of [true,false,null]){
   await assert.rejects(()=>bindChatAttachmentsToTurn(stateDb,cv.id,'turn-b',[a.id]),e=>e.type==='attachment_already_sent');
   await assert.rejects(()=>deleteChatAttachment(stateDb,cv.id,a.id),e=>e.type==='attachment_already_sent');
 }
+
+{
+  const {routeChatApi}=await import('../functions/chat-router.js');
+  const uploadDb=new D1Database(), cv=await createConversation(uploadDb,'bounded upload fixture','main');
+  const url='https://coast.test/api/chat/attachments';
+  const send=(body,headers={})=>routeChatApi(new Request(url,{method:'POST',headers:{Origin:'https://coast.test',...headers},body,...(body instanceof ReadableStream?{duplex:'half'}:{})}),{COAST_CHAT_DB:uploadDb});
+  const form=()=>{const f=new FormData();f.set('conversation_id',cv.id);f.set('file',new Blob(['fixture'],{type:'text/plain'}),'fixture.txt');return f;};
+  const extra=form();extra.append('file',new Blob(['other']),'other.txt');
+  assert.equal((await send(extra)).status,400);
+  const unknown=form();unknown.append('extra','unexpected');
+  assert.equal((await send(unknown)).status,400);
+  const duplicate=form();duplicate.append('conversation_id',cv.id);
+  assert.equal((await send(duplicate)).status,400);
+  let cancelled=false;
+  const over=new ReadableStream({start(controller){controller.enqueue(new Uint8Array(10*1024*1024+1));},cancel(){cancelled=true;}});
+  const rejected=await send(over,{'Content-Type':'multipart/form-data; boundary=fixture'});
+  assert.equal(rejected.status,413);
+  assert.equal(cancelled,true);
+  const good=await send(form());
+  assert.equal(good.status,201);
+  const id=(await good.json()).attachment.id;
+  assert.equal(new TextDecoder().decode((await getChatAttachmentRecord(uploadDb,cv.id,id)).data),'fixture');
+  assert.equal(uploadDb.database.prepare('SELECT count(*) AS n FROM chat_attachments').get().n,1);
+}
