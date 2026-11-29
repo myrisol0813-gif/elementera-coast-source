@@ -549,3 +549,9 @@
   outline: 2px solid color-mix(in srgb, var(--accent) 58%, transparent);
   outline-offset: 4px;
 }
+
+/* Secondary rooms are a navigation group, not a different conversation type. */
+.side-rooms-list:not([hidden]) { display: grid; gap: 2px; padding-inline-start: 15px; }
+.side-rooms-list[hidden] { display: none; }
+.side-rooms-chevron { margin-inline-start: auto; width: 8px; height: 8px; border-inline-end: 1.5px solid currentColor; border-block-end: 1.5px solid currentColor; transform: rotate(-45deg); color: var(--muted); }
+.side-rooms-toggle[aria-expanded="true"] .side-rooms-chevron { transform: rotate(45deg); }

@@ -126,6 +126,7 @@ function officialMcpLetter(user, turnId, attachmentHtml = '', time = '') {
 export function createChatRender({ runtime, ui, closeMenu, roomTypeLabels }) {
   const streamingPatches = new Map();
   let streamingFrame = 0;
+  let lastSidebarRoom = null;
 
   function patchAssistantStreamingText(conversationId, turnId, content, { errorDetail = '', loading = true, messageId = '' } = {}) {
     if (!ui.messages || conversationId !== runtime.currentId) return false;
@@ -165,6 +166,19 @@ export function createChatRender({ runtime, ui, closeMenu, roomTypeLabels }) {
   function renderConversationList() {
     if (!ui.list) return;
     closeMenu();
+    const currentRoom = runtime.conversations.find(item => item.id === runtime.currentId)?.room_type || null;
+    for (const entry of qa('#mainRooms [data-action="chat:open-type"]')) {
+      const selected = entry.dataset.kind === currentRoom;
+      entry.classList.toggle('is-active', selected);
+      if (selected) entry.setAttribute('aria-current', 'page');
+      else entry.removeAttribute('aria-current');
+    }
+    if (currentRoom !== lastSidebarRoom && ['radio', 'lighthouse'].includes(currentRoom)) {
+      const toggle = document.getElementById('sideRoomsToggle');
+      const list = document.getElementById('sideRoomsList');
+      if (toggle && list) { toggle.setAttribute('aria-expanded', 'true'); list.hidden = false; }
+    }
+    lastSidebarRoom = currentRoom;
     const coast = runtime.conversations.filter((conversation) => conversation.source !== 'rikkahub');
     const rikka = runtime.conversations.filter((conversation) => conversation.source === 'rikkahub');
     const coastHtml = coast.length ? coast.map((conversation) => conversationRow(conversation, runtime, roomTypeLabels)).join('') : '<p class="sidebar-empty">还没有普通聊天窗口</p>';
