@@ -69,6 +69,7 @@ internal class ArchiveV2Operations(private val api:CoastApiClient, private val c
         val m=input.manifest;val objects=m.objects.associateBy { it.objectSha256 }
         buildList {
             for(r in m.records){
+                if(r.module=="chat_layout"){if(r.id=="owner")add(Choice("chat_layout",r.id,"聊天组织 · 请先恢复所属聊天窗口",m.workspace=="local"));continue}
                 if(r.module=="appearance")continue
                 if(m.workspace=="local"&&((r.module !in ArchiveV2Local.localModules||r.module in setOf("attachments","appearance"))||r.module in setOf("custom_instructions","memory_entries","memory_pockets","user_portrait","self_portrait","thinking_soil","thinking_soil_history","tools","vault","dogtalk_records","dogtalk_snapshots")&&m.applicationId!=BuildConfig.APPLICATION_ID))continue
                 if(m.workspace=="backend"&&!(r.module=="chat"&&m.applicationId==BuildConfig.APPLICATION_ID)&&!(r.module=="library"&&r.id.startsWith("library_books:"))&&r.module !in setOf("calendar","worldbook","model_profile")&&!(m.applicationId==BuildConfig.APPLICATION_ID&&r.module in setOf("memory_entries","memory_pockets","user_portrait","self_portrait","daily","vault","custom_instructions","thinking_soil","thinking_soil_history","tools","dogtalk_records")))continue

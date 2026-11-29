@@ -27,10 +27,11 @@ internal class LocalChatPartitions(private val store:LocalPersistence) {
         if(raw.isNotBlank())return Json.parseToJsonElement(raw).jsonObject
         val legacy=eligible(p).filter{it.source=="rikkahub"}
         return buildJsonObject{
-            put("partitions",JsonArray(if(legacy.isEmpty())emptyList()else listOf(row("legacy-rikkahub","RikkaHub"))))
+            put("partitions",JsonArray(if(legacy.isEmpty())emptyList()else listOf(buildJsonObject{put("id","legacy-rikkahub");put("name","RikkaHub");put("created_at",0L)})))
             put("memberships",JsonArray(legacy.map{membership(it.id,"legacy-rikkahub")}))
         }
     }
+    internal fun archiveSnapshot():JsonObject=read(store)
     private fun rows(v:JsonObject,key:String)=v.getValue(key).jsonArray.map{it.jsonObject}
     private fun JsonObject.s(key:String)=getValue(key).jsonPrimitive.content
     private fun pack(parts:List<JsonObject>,members:List<JsonObject>)=buildJsonObject{

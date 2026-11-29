@@ -100,6 +100,8 @@ internal object LocalTransferRestore {
                 if (old == null) 0 else 1, if (old != null && old != added) 1 else 0)
             return old ?: added
         }
+        val tombstones=ArchiveV2ChatLayout.tombstones(store)
+        require(incoming.conversations.none{it.conversation.source=="rikkahub"&&it.conversation.sourceWindowId in tombstones}){"迁入来源已经删除，不恢复。"}
         val conversations = combine("chat", current.conversations, incoming.conversations) { it.conversation.id }
         val calendar = combine("calendar", current.calendar.toList(), incoming.calendar.toList()) { it.jsonObject.getValue("id").jsonPrimitive.content }
         // A fresh linked calendar may use a matching existing window or one staged
@@ -172,6 +174,7 @@ internal object LocalTransferRestore {
             val cache = RemoteCacheStore(staged, strictReads = true)
             val known = cache.conversations().map { it.id }.toSet()
             if ("chat" in modules) {
+                LocalChatPartitions(staged).prepareImport(null)
                 data.conversations.filter { it.conversation.id !in known }.forEach { cache.putHistory(it.conversation.id, it.history) }
                 cache.putConversations(data.conversations.map { it.conversation })
             }
