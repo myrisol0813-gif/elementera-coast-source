@@ -34,13 +34,13 @@ internal fun ProjectSettingsDialog(repository:SideRoomsRepository,id:String,name
         finally{busy=false}
     }
     fun close(){if(!busy){if(!loaded||original==(instructions to mode)||discard)onDismiss() else discard=true}}
-    AlertDialog(onDismissRequest={close()},title={Text("项目设置 · "+name)},
+    MigrationDialog(onDismissRequest={close()},title={Text("项目设置 · "+name)},
         text={Column(Modifier.heightIn(max=480.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
             Text("仅影响此项目之后的生成，不改写全局自定义、画像或历史对话。")
             if(busy&&!loaded)CircularProgressIndicator()
             if(loaded){
                 listOf("inherit" to "继承全局，再追加项目指令","project_only" to "仅使用项目指令").forEach{(key,label)->
-                    Row{RadioButton(selected=mode==key,enabled=!busy,onClick={mode=key;discard=false});TextButton(enabled=!busy,onClick={mode=key;discard=false}){Text(label)}}
+                    Row{RadioButton(selected=mode==key,enabled=!busy,onClick={mode=key;discard=false});MigrationAction(enabled=!busy,onClick={mode=key;discard=false}){Text(label)}}
                 }
                 TextField(instructions,{instructions=it;discard=false},enabled=!busy,minLines=6,maxLines=12,label={Text("项目自定义指令")},modifier=Modifier.fillMaxWidth())
                 Text(instructions.length.toString()+" / 12000 字符；全文参与上下文预算。",style=MaterialTheme.typography.bodySmall)
@@ -49,7 +49,7 @@ internal fun ProjectSettingsDialog(repository:SideRoomsRepository,id:String,name
             if(discard)Text("有未保存的修改，再次选择放弃即可关闭。",color=MaterialTheme.colorScheme.error)
             if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
         }},
-        confirmButton={TextButton(enabled=loaded&&!busy&&instructions.length<=12000&&(mode!="project_only"||instructions.isNotBlank()),onClick={
+        confirmButton={MigrationAction(enabled=loaded&&!busy&&instructions.length<=12000&&(mode!="project_only"||instructions.isNotBlank()),onClick={
             busy=true;error=""
             scope.launch{
                 try{
@@ -60,5 +60,5 @@ internal fun ProjectSettingsDialog(repository:SideRoomsRepository,id:String,name
                 catch(e:Exception){error=e.message?:"项目设置未确认保存。"}
                 finally{busy=false}
             }
-        }){Text("保存")}},dismissButton={TextButton(enabled=!busy,onClick={close()}){Text(if(discard)"放弃修改"else "取消")}})
+        }){Text("保存")}},dismissButton={MigrationAction(enabled=!busy,onClick={close()}){Text(if(discard)"放弃修改"else "取消")}})
 }

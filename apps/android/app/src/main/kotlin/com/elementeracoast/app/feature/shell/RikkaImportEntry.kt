@@ -44,19 +44,19 @@ internal fun RikkaImportEntry(repository:SideRoomsRepository,onRefresh:()->Unit,
             }
         }
     }
-    TextButton(enabled=enabled&&!busy,onClick={picker.launch(arrayOf("*/*"))}){Text("导入 RikkaHub 聊天记录")}
+    MigrationAction(enabled=enabled&&!busy,modifier=Modifier.fillMaxWidth(),onClick={picker.launch(arrayOf("*/*"))}){Text("导入 RikkaHub 聊天记录")}
     if(progress.isNotEmpty())Text(progress,style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(8.dp))
     windows?.let{list->
         val resolved=remember(list,zone){list.map{RikkaBackupReader.resolve(it,zone.trim())}}
         val errors=remember(resolved){resolved.map{RikkaBackupReader.issues(it)}}
         val eligible=selected.filter{errors[it].isEmpty()}
-        AlertDialog(onDismissRequest={if(!busy)windows=null},title={Text("迁入聊天记录")},
+        MigrationDialog(onDismissRequest={if(!busy)windows=null},title={Text("迁入聊天记录")},
             text={Column(Modifier.heightIn(max=460.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
                 Text("选择窗口和分区。重复来源跳过；原 ZIP 中未转换的资料请继续保留。")
                 TextField(zone,{zone=it},singleLine=true,label={Text("无时区时间的原始 UTC 偏移（如 +08:00）")})
                 Text("迁入位置",style=MaterialTheme.typography.labelLarge)
                 val targets=listOf("" to "主分区")+partitions.map{text(it,"id") to text(it,"name")}+listOf("__new__" to "新建分区")
-                targets.forEach{(id,label)->Row{RadioButton(selected=destination==id,onClick={destination=id});TextButton(onClick={destination=id}){Text(label)}}}
+                targets.forEach{(id,label)->Row{RadioButton(selected=destination==id,onClick={destination=id});MigrationAction(onClick={destination=id}){Text(label)}}}
                 if(destination=="__new__")TextField(newName,{newName=it},singleLine=true,label={Text("分区名称（1–80 字符）")})
                 resolved.forEachIndexed{i,w->
                     Row{Checkbox(checked=i in selected&&errors[i].isEmpty(),enabled=errors[i].isEmpty(),onCheckedChange={v->selected=if(v)selected+i else selected-i})
@@ -68,7 +68,7 @@ internal fun RikkaImportEntry(repository:SideRoomsRepository,onRefresh:()->Unit,
                 }
                 Text("已选 "+eligible.size+"/"+list.size+" 个窗口；逐窗原子提交，批次可能部分成功。")
             }},
-            confirmButton={TextButton(enabled=enabled&&!busy&&eligible.isNotEmpty()&&(destination!="__new__"||newName.trim().length in 1..80),onClick={
+            confirmButton={MigrationAction(enabled=enabled&&!busy&&eligible.isNotEmpty()&&(destination!="__new__"||newName.trim().length in 1..80),onClick={
                 val chosen=eligible.map{resolved[it]};val dest=destination;val name=newName.trim();windows=null;busy=true
                 scope.launch{
                     var success=0;var skipped=0;val failures=mutableListOf<String>()
@@ -88,7 +88,7 @@ internal fun RikkaImportEntry(repository:SideRoomsRepository,onRefresh:()->Unit,
                     finally{busy=false;progress="";onRefresh()}
                     outcome="成功 "+success+" 个窗口，跳过 "+skipped+"，失败 "+failures.size+"。"+if(failures.isNotEmpty())"\n"+failures.joinToString("\n")else ""
                 }
-            }){Text("确认迁入")}},dismissButton={TextButton(onClick={windows=null}){Text("取消")}})
+            }){Text("确认迁入")}},dismissButton={MigrationAction(onClick={windows=null}){Text("取消")}})
     }
-    outcome?.let{value->AlertDialog(onDismissRequest={outcome=null},title={Text("迁入结果")},text={Text(value,modifier=Modifier.heightIn(max=300.dp).verticalScroll(rememberScrollState()))},confirmButton={TextButton(onClick={outcome=null}){Text("关闭")}})}
+    outcome?.let{value->MigrationDialog(onDismissRequest={outcome=null},title={Text("迁入结果")},text={Text(value,modifier=Modifier.heightIn(max=300.dp).verticalScroll(rememberScrollState()))},confirmButton={MigrationAction(onClick={outcome=null}){Text("关闭")}})}
 }

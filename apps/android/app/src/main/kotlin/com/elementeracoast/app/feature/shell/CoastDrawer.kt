@@ -539,7 +539,7 @@ private fun PartitionConversationList(
     if(current==null){
         Text(if(failed)"分区暂不可用，显示旧版列表。" else "正在读取分区…",
             modifier=Modifier.padding(horizontal=10.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        if(failed)TextButton(onClick={scope.launch{refresh()}}){Text("重试")}
+        if(failed)MigrationAction(onClick={scope.launch{refresh()}}){Text("重试")}
         ConversationList(conversations,query,activeConversationId,featureActive,onSelectConversation,onRenameConversation,onDeleteConversation)
         return
     }
@@ -560,12 +560,14 @@ private fun PartitionConversationList(
                             Icon(if(expanded)Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,if(expanded)"收起项目" else "展开项目",modifier=Modifier.size(18.dp))
                             Text(part.name,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)
                         }
-                        TextButton(enabled=projectEnabled,onClick={projectEdit=part;projectDraft=part.name;projectEditOpen=true}){Text("改名",style=MaterialTheme.typography.labelSmall)}
-                        TextButton(enabled=projectEnabled,onClick={projectRemove=part}){Text("移除",style=MaterialTheme.typography.labelSmall)}
+                    }
+                    if(expanded) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        MigrationAction(enabled=projectEnabled,modifier=Modifier.weight(1f),onClick={projectEdit=part;projectDraft=part.name;projectEditOpen=true}){Text("改名",style=MaterialTheme.typography.labelSmall)}
+                        MigrationAction(enabled=projectEnabled,modifier=Modifier.weight(1f),onClick={projectRemove=part}){Text("移除",style=MaterialTheme.typography.labelSmall)}
                     }
                     if(expanded){
-                        TextButton(enabled=projectEnabled,onClick={projectSettings=part}){Text("项目设置")}
-                        TextButton(enabled=projectEnabled,onClick={write{
+                        MigrationAction(enabled=projectEnabled,modifier=Modifier.fillMaxWidth(),onClick={projectSettings=part}){Text("项目设置")}
+                        MigrationAction(enabled=projectEnabled,modifier=Modifier.fillMaxWidth(),onClick={write{
                             repository.createProjectConversation(part.id)
                             projectFolds=projectFolds+(part.id to true)
                             onRefresh()
@@ -579,8 +581,8 @@ private fun PartitionConversationList(
                 }
             }
         }
-        if(projectFailed){Text("项目同步失败，暂时不能修改。",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall);TextButton(onClick={scope.launch{refresh()}}){Text("重试")}}
-        TextButton(enabled=projectEnabled,onClick={projectEdit=null;projectDraft="";projectEditOpen=true}){Text("＋ 新建项目")}
+        if(projectFailed){Text("项目同步失败，暂时不能修改。",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall);MigrationAction(onClick={scope.launch{refresh()}}){Text("重试")}}
+        MigrationAction(enabled=projectEnabled,modifier=Modifier.fillMaxWidth(),onClick={projectEdit=null;projectDraft="";projectEditOpen=true}){Text("＋ 新建项目")}
         DrawerSectionLabel("聊天窗口")
         Text("主分区",modifier=Modifier.padding(horizontal=10.dp),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
         val main=filtered.filter{it.roomType!=RoomType.Main||(it.id !in current.memberships&&it.id !in assignedProjects)}
@@ -602,8 +604,8 @@ private fun PartitionConversationList(
                             Icon(if(expanded)Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,if(expanded)"收起分区" else "展开分区",modifier=Modifier.size(18.dp))
                             Text(part.name,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)
                         }
-                        TextButton(enabled=enabled,onClick={edit=part;draft=part.name;editOpen=true}){Text("改名",style=MaterialTheme.typography.labelSmall)}
-                        TextButton(enabled=enabled,onClick={remove=part}){Text("移除",style=MaterialTheme.typography.labelSmall)}
+                        MigrationAction(enabled=enabled,onClick={edit=part;draft=part.name;editOpen=true}){Text("改名",style=MaterialTheme.typography.labelSmall)}
+                        MigrationAction(enabled=enabled,onClick={remove=part}){Text("移除",style=MaterialTheme.typography.labelSmall)}
                     }
                     if(expanded){
                         if(items.isEmpty())Text("暂无窗口",modifier=Modifier.padding(10.dp),color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.bodySmall)
@@ -618,46 +620,46 @@ private fun PartitionConversationList(
                 }
             }
         }
-        if(failed){Text("分区同步失败，暂时不能修改。",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall);TextButton(onClick={scope.launch{refresh()}}){Text("重试")}}
-        TextButton(enabled=enabled,onClick={edit=null;draft="";editOpen=true}){Text("＋ 新建分区")}
+        if(failed){Text("分区同步失败，暂时不能修改。",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall);MigrationAction(onClick={scope.launch{refresh()}}){Text("重试")}}
+        MigrationAction(enabled=enabled,modifier=Modifier.fillMaxWidth(),onClick={edit=null;draft="";editOpen=true}){Text("＋ 新建分区")}
     }
     projectSettings?.let{part->ProjectSettingsDialog(repository,part.id,part.name,onDismiss={projectSettings=null},onSaved={onSnackbar("项目自定义已保存，下次生成时生效。");projectSettings=null})}
-    if(projectEditOpen)AlertDialog(onDismissRequest={projectEditOpen=false},title={Text(if(projectEdit==null)"新建项目" else "项目改名")},
+    if(projectEditOpen)MigrationDialog(onDismissRequest={projectEditOpen=false},title={Text(if(projectEdit==null)"新建项目" else "项目改名")},
         text={TextField(value=projectDraft,onValueChange={projectDraft=it},singleLine=true,label={Text("项目名称（1–80 字符）")})},
-        confirmButton={TextButton(enabled=projectEnabled&&projectDraft.trim().length in 1..80,onClick={
+        confirmButton={MigrationAction(enabled=projectEnabled&&projectDraft.trim().length in 1..80,onClick={
             val pid=projectEdit?.id;val name=projectDraft.trim();projectEditOpen=false
             write{val saved=repository.saveChatProject(pid,name);val key=(saved["project"] as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull;if(key!=null)projectFolds=projectFolds+(key to true)}
-        }){Text("保存")}},dismissButton={TextButton(onClick={projectEditOpen=false}){Text("取消")}})
-    projectRemove?.let{part->AlertDialog(onDismissRequest={projectRemove=null},title={Text("移除项目？")},
+        }){Text("保存")}},dismissButton={MigrationAction(onClick={projectEditOpen=false}){Text("取消")}})
+    projectRemove?.let{part->MigrationDialog(onDismissRequest={projectRemove=null},title={Text("移除项目？")},
         text={Text("项目中的窗口回到主分区，聊天正文不会删除。")},
-        confirmButton={TextButton(enabled=projectEnabled,onClick={projectRemove=null;write{repository.deleteChatProject(part.id);projectFolds=projectFolds-part.id}}){Text("确认移除")}},
-        dismissButton={TextButton(onClick={projectRemove=null}){Text("取消")}})}
-    projectMove?.let{c->AlertDialog(onDismissRequest={projectMove=null},title={Text("移动至项目")},
+        confirmButton={MigrationAction(enabled=projectEnabled,onClick={projectRemove=null;write{repository.deleteChatProject(part.id);projectFolds=projectFolds-part.id}}){Text("确认移除")}},
+        dismissButton={MigrationAction(onClick={projectRemove=null}){Text("取消")}})}
+    projectMove?.let{c->MigrationDialog(onDismissRequest={projectMove=null},title={Text("移动至项目")},
         text={Column(Modifier.heightIn(max=300.dp).verticalScroll(rememberScrollState())){
             val assigned=assignedProjects[c.id]
-            TextButton(enabled=projectEnabled&&assigned!=null,onClick={projectMove=null;write{repository.moveChatProject(c.id,null)}}){Text("移出项目，回主分区")}
+            MigrationAction(enabled=projectEnabled&&assigned!=null,onClick={projectMove=null;write{repository.moveChatProject(c.id,null)}}){Text("移出项目，回主分区")}
             projects?.parts?.forEach{part->
-                TextButton(enabled=projectEnabled,onClick={projectMove=null;write{repository.moveChatProject(c.id,part.id);projectFolds=projectFolds+(part.id to true)}}){Text(part.name+if(assigned==part.id)" · 当前" else "")}
+                MigrationAction(enabled=projectEnabled,onClick={projectMove=null;write{repository.moveChatProject(c.id,part.id);projectFolds=projectFolds+(part.id to true)}}){Text(part.name+if(assigned==part.id)" · 当前" else "")}
             }
-        }},confirmButton={TextButton(onClick={projectMove=null}){Text("取消")}})}
-    if(editOpen)AlertDialog(onDismissRequest={editOpen=false},title={Text(if(edit==null)"新建分区" else "分区改名")},
+        }},confirmButton={MigrationAction(onClick={projectMove=null}){Text("取消")}})}
+    if(editOpen)MigrationDialog(onDismissRequest={editOpen=false},title={Text(if(edit==null)"新建分区" else "分区改名")},
         text={TextField(value=draft,onValueChange={draft=it},singleLine=true,label={Text("分区名称（1–80 字符）")},supportingText={Text("${draft.length}/80")})},
-        confirmButton={TextButton(enabled=enabled&&draft.trim().length in 1..80&&draft.none{it=='\r'||it=='\n'||it=='\t'},onClick={
+        confirmButton={MigrationAction(enabled=enabled&&draft.trim().length in 1..80&&draft.none{it=='\r'||it=='\n'||it=='\t'},onClick={
             val id=edit?.id;val name=draft.trim();editOpen=false
             write{val saved=repository.saveChatPartition(id,name);val pid=(saved["partition"] as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull;if(pid!=null)folds=folds+(pid to true)}
-        }){Text("保存")}},dismissButton={TextButton(onClick={editOpen=false}){Text("取消")}})
-    remove?.let{part->AlertDialog(onDismissRequest={remove=null},title={Text("移除分区？")},
+        }){Text("保存")}},dismissButton={MigrationAction(onClick={editOpen=false}){Text("取消")}})
+    remove?.let{part->MigrationDialog(onDismissRequest={remove=null},title={Text("移除分区？")},
         text={Text("「${part.name}」中的窗口会回到主分区，聊天正文不会删除。")},
-        confirmButton={TextButton(enabled=enabled,onClick={remove=null;write{repository.deleteChatPartition(part.id);folds=folds-part.id}}){Text("确认移除")}},
-        dismissButton={TextButton(onClick={remove=null}){Text("取消")}})}
-    move?.let{c->AlertDialog(onDismissRequest={move=null},title={Text("移动至分区")},
+        confirmButton={MigrationAction(enabled=enabled,onClick={remove=null;write{repository.deleteChatPartition(part.id);folds=folds-part.id}}){Text("确认移除")}},
+        dismissButton={MigrationAction(onClick={remove=null}){Text("取消")}})}
+    move?.let{c->MigrationDialog(onDismissRequest={move=null},title={Text("移动至分区")},
         text={Column(Modifier.heightIn(max=300.dp).verticalScroll(rememberScrollState())){
             val assigned=current.memberships[c.id]
-            TextButton(enabled=enabled,onClick={move=null;write{repository.moveChatPartition(c.id,null)}}){Text(if(assigned==null)"主分区 · 当前" else "主分区")}
+            MigrationAction(enabled=enabled,onClick={move=null;write{repository.moveChatPartition(c.id,null)}}){Text(if(assigned==null)"主分区 · 当前" else "主分区")}
             current.parts.forEach{part->
-                TextButton(enabled=enabled,onClick={move=null;write{repository.moveChatPartition(c.id,part.id);folds=folds+(part.id to true)}}){Text(part.name+if(assigned==part.id)" · 当前" else "")}
+                MigrationAction(enabled=enabled,onClick={move=null;write{repository.moveChatPartition(c.id,part.id);folds=folds+(part.id to true)}}){Text(part.name+if(assigned==part.id)" · 当前" else "")}
             }
-        }},confirmButton={TextButton(onClick={move=null}){Text("取消")}})}
+        }},confirmButton={MigrationAction(onClick={move=null}){Text("取消")}})}
 }
 
 @Composable
