@@ -69,7 +69,10 @@ export function createChatConversations({
         conversation = sameTitle.find((entry) => signature(serverStates.get(entry.id)) === signature(localState))
           || sameTitle.find((entry) => !(serverStates.get(entry.id)?.turns.length))
           || await createConversation(item.title || '新聊天');
-        if (!serverStates.has(conversation.id)) serverStates.set(conversation.id, createState());
+        if (!serverStates.has(conversation.id)) {
+          const loaded=await requestJson(`${API.history}?conversation_id=${encodeURIComponent(conversation.id)}`);
+          serverStates.set(conversation.id,normalizeState(loaded.history||{}));
+        }
       }
       claimedServerIds.add(conversation.id);
       mappedIds.set(item.id, conversation.id);
@@ -79,6 +82,7 @@ export function createChatConversations({
         await requestJson(`${API.history}?conversation_id=${encodeURIComponent(conversation.id)}`, {
           method: 'PUT',
           body: JSON.stringify(localState),
+          ...(serverState.history_revision?{headers:{'X-Coast-Base-Revision':serverState.history_revision}}:{}),
         });
         serverStates.set(conversation.id, localState);
       }
