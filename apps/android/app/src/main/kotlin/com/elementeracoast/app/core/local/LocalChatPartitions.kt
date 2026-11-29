@@ -55,6 +55,7 @@ internal class LocalChatPartitions(private val store:LocalPersistence) {
                 if(c.roomType!="main")fail(400,"partition_room_type","副聊天室不属于普通聊天分区。")
                 val dest=body["partition_id"]
                 val pid=if(dest==JsonNull)null else validId(dest)
+                if(pid!=null&&LocalChatProjects(p).isMember(cid))fail(409,"partition_project_member","请先将窗口移出项目。")
                 if(pid!=null&&pid !in ids)fail(409,"partition_move_conflict","窗口或目标分区已不存在，请刷新后重试。")
                 members.removeAll{it.s("conversation_id")==cid}
                 if(pid!=null)members.add(membership(cid,pid))

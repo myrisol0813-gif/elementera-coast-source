@@ -206,6 +206,15 @@ class SideRoomsRepository(private val config: CoastApiConfig, private val client
 
     // Shared Coast Vault API. No local duplicate database and no paid audio regeneration.
     suspend fun importRikkaWindow(value:JsonObject):JsonObject=request("/api/rikkahub/import","POST",value)
+    suspend fun chatProjects(): JsonObject = request("/api/chat/projects")
+    suspend fun saveChatProject(id:String?,name:String):JsonObject =
+        request(id?.let{"/api/chat/projects/"+path(it)}?:"/api/chat/projects",if(id==null)"POST" else "PATCH",JsonObject(mapOf("name" to kotlinx.serialization.json.JsonPrimitive(name))))
+    suspend fun deleteChatProject(id:String):JsonObject=request("/api/chat/projects/"+path(id),"DELETE")
+    suspend fun moveChatProject(cid:String,pid:String?):JsonObject=request("/api/chat/projects/membership","PUT",JsonObject(mapOf(
+        "conversation_id" to kotlinx.serialization.json.JsonPrimitive(cid),
+        "project_id" to (pid?.let{kotlinx.serialization.json.JsonPrimitive(it)}?:kotlinx.serialization.json.JsonNull)
+    )))
+    suspend fun createProjectConversation(id:String):JsonObject=request("/api/chat/projects/conversation","POST",JsonObject(mapOf("project_id" to kotlinx.serialization.json.JsonPrimitive(id))))
     suspend fun chatPartitions(): JsonObject = request("/api/chat/partitions")
     suspend fun saveChatPartition(id:String?,name:String):JsonObject =
         request(id?.let{"/api/chat/partitions/"+path(it)}?:"/api/chat/partitions",if(id==null)"POST" else "PATCH",JsonObject(mapOf("name" to kotlinx.serialization.json.JsonPrimitive(name))))

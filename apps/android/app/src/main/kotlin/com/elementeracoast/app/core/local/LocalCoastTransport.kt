@@ -173,6 +173,13 @@ class LocalCoastTransport(private val store: LocalPersistence,
             val result=LocalRikkaImport(store).importWindow(body(r))
             return response(r,if(result["status"]==JsonPrimitive("imported"))201 else 200,buildJsonObject{put("ok",true);put("import",result)})
         }
+        if(path=="/api/chat/projects"||path.startsWith("/api/chat/projects/")){
+            val payload=if(method=="GET"||method=="DELETE")JsonObject(emptyMap())else{
+                if((r.body?.contentLength()?:0)>16*1024)return failure(r,400,"invalid_project_request","项目请求超过 16 KiB。")
+                body(r)
+            }
+            return response(r,if(method=="POST")201 else 200,LocalChatProjects(store).execute(method,path.removePrefix("/api/chat/projects"),payload))
+        }
         if(path=="/api/chat/partitions"||path.startsWith("/api/chat/partitions/")){
             val payload=if(method=="GET"||method=="DELETE")JsonObject(emptyMap())else{
                 if((r.body?.contentLength()?:0)>16*1024)return failure(r,400,"invalid_partition_request","分区请求超过 16 KiB。")
@@ -210,6 +217,7 @@ class LocalCoastTransport(private val store: LocalPersistence,
                     val c=RemoteCacheStore(staged,strictReads=true)
                     c.putConversations(all.filterNot{it.id==cid});c.removeHistory(cid)
                     LocalRikkaImport(staged).deletedSource(current)
+                    LocalChatProjects(staged).removeConversation(cid)
                     LocalChatPartitions(staged).removeConversation(cid)
                     LocalAttachmentStore(staged).deleteConversation(cid)
                     val s=LocalSoilStore(staged);val old=s.read()

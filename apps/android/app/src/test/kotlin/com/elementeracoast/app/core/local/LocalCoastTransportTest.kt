@@ -215,4 +215,26 @@ class LocalCoastTransportTest {
         assertEquals("source_deleted",call(client(store),root,"POST",payload.toString()).second.getValue("import").jsonObject.getValue("reason").jsonPrimitive.content)
         assertEquals(0,call(a,"/api/chat/conversations").second.getValue("conversations").jsonArray.size)
     }
+
+    @Test fun projectsKeepCanonicalHistoryAndReleaseWindowsToMain(){
+        val store=MemoryLocalPersistence();val a=client(store);val root="/api/chat/projects"
+        val cid=call(a,"/api/chat/conversations","POST","""{"title":"同名"}""").second.getValue("conversation").jsonObject.getValue("id").jsonPrimitive.content
+        val history="/api/chat/history?conversation_id="+cid
+        assertEquals(200,call(a,history,"PUT","""{"turns":[{"id":"t","user":{"variants":[{"id":"u","content":"原文"}]}}]}""").first)
+        val part=call(a,"/api/chat/partitions","POST","""{"name":"旧信"}""").second.getValue("partition").jsonObject.getValue("id").jsonPrimitive.content
+        fun assign(path:String,key:String,value:String?)=call(a,path,"PUT",buildJsonObject{put("conversation_id",cid);put(key,value?.let(::JsonPrimitive)?:JsonNull)}.toString())
+        assertEquals(200,assign("/api/chat/partitions/membership","partition_id",part).first)
+        val project=call(a,root,"POST","""{"name":"研究"}""");assertEquals(201,project.first)
+        val pid=project.second.getValue("project").jsonObject.getValue("id").jsonPrimitive.content
+        assertEquals(200,assign(root+"/membership","project_id",pid).first)
+        assertEquals(0,call(a,"/api/chat/partitions").second.getValue("memberships").jsonArray.size)
+        assertEquals(409,assign("/api/chat/partitions/membership","partition_id",part).first)
+        assertEquals(201,call(a,root+"/conversation","POST",buildJsonObject{put("project_id",pid)}.toString()).first)
+        assertEquals(2,call(client(store),root).second.getValue("memberships").jsonArray.size)
+        assertEquals(200,call(a,root+"/"+pid,"DELETE").first)
+        assertEquals(0,call(a,root).second.getValue("memberships").jsonArray.size)
+        assertTrue(call(a,history).second.toString().contains("原文"))
+        assertEquals(2,call(a,"/api/chat/conversations").second.getValue("conversations").jsonArray.size)
+        assertEquals(200,assign("/api/chat/partitions/membership","partition_id",part).first)
+    }
 }
