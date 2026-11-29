@@ -166,6 +166,24 @@ export function createV2Transfer({router,toast,chat,storage}){
         const p=await api.preflight(session,stagedManifest);if(!p.ready_for_byte_verification)throw Error('云端暂存未到齐');uploaded=true;
       }
       if(token!==revision)return;
+      const descriptors=new Map(stagedManifest.objects.map(o=>[o.object_sha256,o]));
+      let verification=await api.verification(session,stagedManifest);
+      while(!verification.all_objects_verified){
+        if(token!==revision)return;
+        const batch=[];let bytes=0;
+        for(const hash of verification.pending_objects){
+          const size=descriptors.get(hash).size;
+          if(batch.length&&(batch.length>=verification.limits.objects_per_batch||bytes+size>verification.limits.bytes_per_batch))break;
+          batch.push(hash);bytes+=size;
+        }
+        if(!batch.length)throw Error('原件校验未能继续');
+        const prior=verification.verified_objects;
+        verification=await api.verification(session,stagedManifest,batch);
+        if(verification.verified_objects<=prior)throw Error('原件校验进度未确认，请重试');
+        progress='云端原件已校验 '+verification.verified_objects+' / '+verification.total_objects+' 项；尚未恢复';
+        await refresh();
+      }
+      if(token!==revision)return;
       preview=await (choice.kind==='book'?api.restoreBook(session,stagedManifest,choice.id,false):choice.kind==='chat'&&(!choice.local||choice.grouped)?api.restoreChat(session,stagedManifest,choice.id,false):api.restoreRecord(session,stagedManifest,choice.kind,choice.id,false));
     });
     if(name==='v2-commit'&&preview&&!result&&(session||preview.scope==='device_basic'))return operate(async token=>{
