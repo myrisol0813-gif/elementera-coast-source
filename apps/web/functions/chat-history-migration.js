@@ -48,7 +48,7 @@ export async function stepHistoryMigrationRehearsal(db,migrationId){
   const row=await runRow(db,migrationId);
   check(row?.target_revision,'migration_not_initialized');
   sameSource(row,await sourceRoot(db,row.source_id,row.source_revision));
-  if(row.complete)return progress(row);
+  if(row.complete){await completedRun(db,migrationId);return progress(row);}
   if(row.next_position===row.total_turns){
     // Only the run's own current revision may be marked complete.
     const turns=await q(db,'SELECT COUNT(*) AS n FROM coast_history_inc_turns WHERE conversation_id=? AND deleted=0',row.target_id).first();
@@ -87,4 +87,89 @@ export async function readCompletedHistoryMigrationRehearsal(db,migrationId){
   const head=await q(db,'SELECT revision,next_position FROM coast_history_inc_heads WHERE conversation_id=?',row.target_id).first();
   check(head?.revision===row.target_revision&&head.next_position===row.total_turns,'migration_target_changed');
   return {...progress(row),target_id:row.target_id,header:JSON.parse(row.header_json)};
+}
+
+// Independent, resumable verification of a completed rehearsal copy.
+// This receipt is deliberately separate from the copy-complete checkpoint.
+async function completedRun(db,id){
+  check(valid(id),'invalid_migration_identity');
+  const row=await runRow(db,id);check(row?.complete===1,'migration_not_complete');
+  sameSource(row,await sourceRoot(db,row.source_id,row.source_revision));
+  const head=await q(db,'SELECT revision,next_position FROM coast_history_inc_heads WHERE conversation_id=?',row.target_id).first();
+  check(head?.revision===row.target_revision&&head.next_position===row.total_turns,'migration_target_changed');
+  return row;
+}
+async function verificationSchema(db){
+  await db.prepare('CREATE TABLE IF NOT EXISTS coast_history_migration_checks (migration_id TEXT PRIMARY KEY, source_epoch TEXT NOT NULL, target_revision TEXT NOT NULL, check_epoch TEXT NOT NULL, checked_turns INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, verified INTEGER NOT NULL DEFAULT 0)').run();
+  await db.prepare('CREATE INDEX IF NOT EXISTS coast_history_inc_message_turn ON coast_history_inc_message_ids(conversation_id,turn_id)').run();
+}
+async function verificationRow(db,id){return q(db,'SELECT * FROM coast_history_migration_checks WHERE migration_id=?',id).first();}
+function checkBinding(row,v){
+  check(v&&v.source_epoch===row.source_epoch&&v.target_revision===row.target_revision&&Number.isSafeInteger(v.checked_turns)&&v.checked_turns>=0&&v.checked_turns<=row.total_turns,'migration_verification_not_current');
+}
+function verificationProgress(row,v){
+  return {...progress(row),checked_turns:v.checked_turns,verification_failed:v.failed===1,verified:v.verified===1&&v.failed===0&&v.checked_turns===row.total_turns};
+}
+const copyGate='EXISTS(SELECT 1 FROM coast_history_migration_runs m WHERE m.migration_id=? AND m.complete=1 AND m.source_epoch=? AND m.target_revision=?)';
+function gates(row){
+  return [row.migration_id,row.source_epoch,row.target_revision,row.source_id,row.source_revision,row.source_epoch,row.target_id,row.target_revision,row.total_turns];
+}
+export async function beginHistoryMigrationVerification(db,migrationId,{restart=false}={}){
+  const row=await completedRun(db,migrationId);await verificationSchema(db);
+  const epoch=crypto.randomUUID();
+  const base='INSERT INTO coast_history_migration_checks(migration_id,source_epoch,target_revision,check_epoch) SELECT ?,?,?,? WHERE '+copyGate+' AND '+sourceGate+' AND '+targetGate;
+  const conflict=restart?' ON CONFLICT(migration_id) DO UPDATE SET source_epoch=excluded.source_epoch,target_revision=excluded.target_revision,check_epoch=excluded.check_epoch,checked_turns=0,failed=0,verified=0':' ON CONFLICT(migration_id) DO NOTHING';
+  await q(db,base+conflict,migrationId,row.source_epoch,row.target_revision,epoch,...gates(row)).run();
+  const current=await completedRun(db,migrationId),v=await verificationRow(db,migrationId);checkBinding(current,v);
+  if(restart)check(v.check_epoch===epoch,'migration_verification_restarted');
+  return verificationProgress(current,v);
+}
+function identities(turn){
+  const users=turn.user.variants;
+  const entries=users.map(v=>({message_id:v.id,role:'user',parent_id:''}));
+  for(const [key,list] of Object.entries(turn.assistant.variantsByUserVariant))
+    for(const v of list)entries.push({message_id:v.id,role:'assistant',parent_id:users[Number(key)]?.id??''});
+  return entries;
+}
+async function verifyCopiedTurn(db,row,position){
+  const source=await q(db,'SELECT turn_id,byte_length,sha256,part_count FROM coast_history_shadow_turns WHERE conversation_id=? AND position=?',row.source_id,position).first();
+  check(source&&source.byte_length<=INCREMENTAL_REHEARSAL_LIMITS.turn_bytes,'migration_verification_source_missing');
+  const original=await readHistoryShadowTurn(db,row.source_id,row.source_revision,source.turn_id);
+  const copy=await readIncrementalTurn(db,row.target_id,row.target_revision,source.turn_id);
+  check(original.position===position&&copy.position===position&&JSON.stringify(original.turn)===JSON.stringify(copy.turn),'migration_verification_turn_mismatch');
+  const index=await q(db,'SELECT t.turn_id,t.deleted,o.byte_length,o.sha256,o.part_count FROM coast_history_inc_turns t JOIN coast_history_inc_ops o ON o.conversation_id=t.conversation_id AND o.op_id=t.op_id WHERE t.conversation_id=? AND t.position=?',row.target_id,position).first();
+  check(index&&index.turn_id===source.turn_id&&index.deleted===0&&index.byte_length===source.byte_length&&index.sha256===source.sha256&&index.part_count===source.part_count,'migration_verification_index_mismatch');
+  const actual=(await q(db,'SELECT message_id,role,parent_id FROM coast_history_inc_message_ids WHERE conversation_id=? AND turn_id=?',row.target_id,source.turn_id).all()).results||[];
+  const expected=identities(original.turn),byId=new Map(actual.map(v=>[v.message_id,v]));
+  check(actual.length===expected.length&&expected.every(v=>{const a=byId.get(v.message_id);return a?.role===v.role&&a.parent_id===v.parent_id;}),'migration_verification_identity_mismatch');
+}
+export async function stepHistoryMigrationVerification(db,migrationId){
+  const row=await completedRun(db,migrationId);
+  const v=await verificationRow(db,migrationId);checkBinding(row,v);
+  check(v.failed===0,'migration_verification_restart_required');
+  if(v.verified===1)return verificationProgress(row,v);
+  const final=v.checked_turns===row.total_turns;
+  try{
+    if(!final)await verifyCopiedTurn(db,row,v.checked_turns);
+    else{
+      const turns=await q(db,'SELECT COUNT(*) AS n FROM coast_history_inc_turns WHERE conversation_id=?',row.target_id).first();
+      const messages=await q(db,'SELECT COUNT(*) AS n FROM coast_history_inc_message_ids WHERE conversation_id=?',row.target_id).first();
+      check(turns.n===row.total_turns&&messages.n===row.total_messages,'migration_verification_count_mismatch');
+    }
+  }catch(error){
+    // A detected failure invalidates this scan, not a newer restarted scan.
+    await q(db,'UPDATE coast_history_migration_checks SET failed=1,verified=0 WHERE migration_id=? AND check_epoch=?',migrationId,v.check_epoch).run();
+    throw error;
+  }
+  const set=final?'verified=1':'checked_turns=checked_turns+1';
+  const result=await q(db,'UPDATE coast_history_migration_checks SET '+set+' WHERE migration_id=? AND check_epoch=? AND checked_turns=? AND failed=0 AND verified=0 AND '+copyGate+' AND '+sourceGate+' AND '+targetGate,migrationId,v.check_epoch,v.checked_turns,...gates(row)).run();
+  const current=await completedRun(db,migrationId),next=await verificationRow(db,migrationId);checkBinding(current,next);
+  check(next.check_epoch===v.check_epoch,'migration_verification_restarted');
+  check(next.failed===0&&(result.meta?.changes===1||(final?next.verified===1:next.checked_turns>v.checked_turns)),'migration_verification_checkpoint_unconfirmed');
+  return verificationProgress(current,next);
+}
+export async function readVerifiedHistoryMigrationRehearsal(db,migrationId){
+  const row=await completedRun(db,migrationId),v=await verificationRow(db,migrationId);checkBinding(row,v);
+  check(v.verified===1&&v.failed===0&&v.checked_turns===row.total_turns,'migration_verification_incomplete');
+  return {...verificationProgress(row,v),target_id:row.target_id,header:JSON.parse(row.header_json)};
 }

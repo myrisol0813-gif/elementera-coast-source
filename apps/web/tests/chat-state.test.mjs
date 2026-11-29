@@ -510,3 +510,61 @@ assert.equal(normalizeServerHistory(retryHistory).turns[0].assistant.variantsByU
   await assert.rejects(()=>readCompletedHistoryMigrationRehearsal(db,migrationId),/migration_source_changed/);
   assert.equal(db.database.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='conversation_states'").get().n,0);
 }
+
+{
+  const {D1Database}=await import('./d1-helper.mjs');
+  const {beginHistoryShadow,stageHistoryShadowPart,verifyHistoryShadow}=await import('../functions/chat-history-shadow.js');
+  const {beginHistoryMigrationRehearsal,stepHistoryMigrationRehearsal,readCompletedHistoryMigrationRehearsal,beginHistoryMigrationVerification,stepHistoryMigrationVerification,readVerifiedHistoryMigrationRehearsal}=await import('../functions/chat-history-migration.js');
+  const db=new D1Database(),sourceId='verify-source',id='verify-run';
+  const turns=Array.from({length:4},(_,i)=>({id:'t-'+i,user:{variants:[{id:'u-'+i,content:'user'}]},assistant:{variantsByUserVariant:{0:[{id:'a-'+i,content:i===2?'潮🌊'.repeat(330000):'reply'}]}}}));
+  const raw=JSON.stringify({version:4,unknown_header:{retain:true},turns});
+  const plan=await beginHistoryShadow(db,sourceId,raw);
+  for(const t of plan.turns)for(let i=0;i<t.parts;i++)await stageHistoryShadowPart(db,sourceId,raw,t.position,i);
+  const source=await verifyHistoryShadow(db,sourceId,raw);
+  await beginHistoryMigrationRehearsal(db,{migrationId:id,sourceId,sourceRevision:source.source_revision});
+  await assert.rejects(()=>beginHistoryMigrationVerification(db,id),/migration_not_complete/);
+  for(let i=0;i<=turns.length;i++)await stepHistoryMigrationRehearsal(db,id);
+  const copied=await readCompletedHistoryMigrationRehearsal(db,id);
+  assert.equal((await beginHistoryMigrationVerification(db,id)).checked_turns,0);
+  assert.equal((await stepHistoryMigrationVerification(db,id)).checked_turns,1);
+  assert.equal((await beginHistoryMigrationVerification(db,id)).checked_turns,1);
+  await assert.rejects(()=>readVerifiedHistoryMigrationRehearsal(db,id),/migration_verification_incomplete/);
+  // Corrupt a target identity without changing the aggregate counts.
+  db.database.prepare("UPDATE coast_history_inc_message_ids SET parent_id='wrong' WHERE conversation_id=? AND message_id='a-1'").run(copied.target_id);
+  await assert.rejects(()=>stepHistoryMigrationVerification(db,id),/migration_verification_identity_mismatch/);
+  assert.equal((await beginHistoryMigrationVerification(db,id)).verification_failed,true);
+  await assert.rejects(()=>stepHistoryMigrationVerification(db,id),/migration_verification_restart_required/);
+  db.database.prepare("UPDATE coast_history_inc_message_ids SET parent_id='u-1' WHERE conversation_id=? AND message_id='a-1'").run(copied.target_id);
+  assert.equal((await beginHistoryMigrationVerification(db,id,{restart:true})).checked_turns,0);
+  // Restart while an old scanner is about to checkpoint: no old progress may leak.
+  const prepare=db.prepare.bind(db);let injected=false;
+  db.prepare=sql=>{
+    const stmt=prepare(sql);
+    if(!injected&&sql.startsWith('UPDATE coast_history_migration_checks SET checked_turns=')){
+      const bind=stmt.bind.bind(stmt);
+      stmt.bind=(...params)=>{const bound=bind(...params),run=bound.run.bind(bound);bound.run=async()=>{injected=true;await beginHistoryMigrationVerification(db,id,{restart:true});return run();};return bound;};
+    }
+    return stmt;
+  };
+  try{await assert.rejects(()=>stepHistoryMigrationVerification(db,id),/migration_verification_restarted/);}
+  finally{db.prepare=prepare;}
+  assert.equal(injected,true);
+  assert.equal((await beginHistoryMigrationVerification(db,id)).checked_turns,0);
+  for(let i=1;i<=turns.length;i++){
+    const p=await stepHistoryMigrationVerification(db,id);
+    assert.equal(p.checked_turns,i);assert.equal(p.verified,false);
+  }
+  const final=await stepHistoryMigrationVerification(db,id);
+  assert.equal(final.verified,true);
+  const receipt=await readVerifiedHistoryMigrationRehearsal(db,id);
+  assert.equal(receipt.production_publication_pending,true);assert.deepEqual(receipt.header,{version:4,unknown_header:{retain:true}});
+  assert.equal((await stepHistoryMigrationVerification(db,id)).verified,true);
+  // Explicit restart revokes the earlier receipt; byte corruption fails the new scan.
+  await beginHistoryMigrationVerification(db,id,{restart:true});
+  const part=db.database.prepare("SELECT data FROM coast_history_inc_parts WHERE conversation_id=? AND op_id='migration-turn-0' AND part_index=0").get(copied.target_id);
+  const bad=Uint8Array.from(part.data);bad[0]^=1;
+  db.database.prepare("UPDATE coast_history_inc_parts SET data=? WHERE conversation_id=? AND op_id='migration-turn-0' AND part_index=0").run(bad,copied.target_id);
+  await assert.rejects(()=>stepHistoryMigrationVerification(db,id),/incremental_part_digest/);
+  await assert.rejects(()=>readVerifiedHistoryMigrationRehearsal(db,id),/migration_verification_incomplete/);
+  assert.equal(db.database.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='conversation_states'").get().n,0);
+}
