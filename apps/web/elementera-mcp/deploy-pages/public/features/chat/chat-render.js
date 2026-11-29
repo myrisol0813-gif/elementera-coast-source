@@ -78,11 +78,16 @@ function conversationRow(conversation, runtime, roomTypeLabels) {
   const title = isRikka
     ? conversation.title || '【Rikka】未命名窗口'
     : `${roomTypeLabels[conversation.room_type] || roomTypeLabels.main}｜${conversation.title || '新聊天'}`;
+  const catalog = runtime.partitionCatalog;
+  const assigned = catalog?.memberships.find(item => item.conversation_id === conversation.id)?.partition_id || '';
+  const move = catalog && !runtime.partitionError && (conversation.room_type || 'main') === 'main'
+    ? `<label class="partition-move-label">移动至分区<select data-change="chat:partition-move" data-id="${escapeAttribute(conversation.id)}"><option value="" ${assigned ? '' : 'selected'}>主分区</option>${catalog.partitions.map(p => `<option value="${escapeAttribute(p.id)}" ${assigned === p.id ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}</select></label>` : '';
   return `<div class="conversation-row ${isRikka ? 'is-rikkahub' : ''}" data-conversation-id="${escapeAttribute(conversation.id)}">
     <button class="history-item conversation-title ${active ? 'is-active' : ''}" type="button" data-action="chat:open" data-id="${escapeAttribute(conversation.id)}">${escapeHtml(title)}</button>
     <button class="conversation-more" type="button" data-action="chat:menu" data-id="${escapeAttribute(conversation.id)}" aria-label="窗口操作" aria-expanded="false">${icon('more')}</button>
     <div class="conversation-menu" data-conversation-menu hidden>
       <button type="button" data-action="chat:rename" data-id="${escapeAttribute(conversation.id)}">改名</button>
+      ${move}
       <button class="danger" type="button" data-action="chat:delete-conversation" data-id="${escapeAttribute(conversation.id)}">删除</button>
     </div>
   </div>`;
@@ -179,13 +184,31 @@ export function createChatRender({ runtime, ui, closeMenu, roomTypeLabels }) {
       if (toggle && list) { toggle.setAttribute('aria-expanded', 'true'); list.hidden = false; }
     }
     lastSidebarRoom = currentRoom;
+    if (runtime.partitionCatalog) {
+      const { partitions, memberships } = runtime.partitionCatalog;
+      const ids = new Set(partitions.map(p => p.id));
+      const assigned = new Map(memberships.filter(m => ids.has(m.partition_id)).map(m => [m.conversation_id, m.partition_id]));
+      const renderRows = items => items.length ? items.map(c => conversationRow(c, runtime, roomTypeLabels)).join('') : '<p class="sidebar-empty">暂无窗口</p>';
+      const main = runtime.conversations.filter(c => !assigned.has(c.id) || (c.room_type || 'main') !== 'main');
+      const query = String(document.getElementById('sidebarSearch')?.value || '').trim().toLocaleLowerCase('zh-CN');
+      const controls = runtime.partitionError ? '<p class="sidebar-empty">分区同步失败，暂时不能修改。刷新后重试。</p>' : '<button class="rikkahub-import-button" type="button" data-action="chat:partition-create">＋ 新建分区</button>';
+      const sections = partitions.map(p => {
+        const items = runtime.conversations.filter(c => assigned.get(c.id) === p.id && (c.room_type || 'main') === 'main');
+        const expanded = runtime.partitionExpanded?.has(p.id) || items.some(c => c.id === runtime.currentId) || Boolean(query);
+        const pending = runtime.partitionPendingDelete === p.id;
+        return `<section class="chat-partition-section" data-partition-id="${escapeAttribute(p.id)}"><div class="chat-partition-head"><button class="rikkahub-section-toggle" type="button" data-action="chat:partition-toggle" data-id="${escapeAttribute(p.id)}" aria-expanded="${Boolean(expanded)}"><span>${escapeHtml(p.name)}</span><span aria-hidden="true">${expanded ? '⌃' : '⌄'}</span></button>${runtime.partitionError ? '' : `<button class="partition-small" type="button" data-action="chat:partition-rename" data-id="${escapeAttribute(p.id)}">改名</button><button class="partition-small" type="button" data-action="chat:partition-delete" data-id="${escapeAttribute(p.id)}">移除</button>`}</div>${pending ? `<div class="chat-partition-confirm">移除分区？窗口将回到主分区，聊天不会删除。<button type="button" data-action="chat:partition-delete-confirm" data-id="${escapeAttribute(p.id)}">确认</button><button type="button" data-action="chat:partition-delete-cancel">取消</button></div>` : ''}${expanded ? `<div class="rikkahub-conversation-body">${renderRows(items)}</div>` : ''}</section>`;
+      }).join('');
+      ui.list.innerHTML = `<div class="chat-partition-main" data-partition-id=""><p class="chat-partition-label">主分区</p>${renderRows(main)}</div>${sections}${controls}<button class="rikkahub-import-button" type="button" data-action="chat:import-rikkahub">导入 RikkaHub 聊天包</button>`;
+      if (query) for (const row of qa('.conversation-row', ui.list)) row.hidden = !row.textContent.toLocaleLowerCase('zh-CN').includes(query);
+      return;
+    }
     const coast = runtime.conversations.filter((conversation) => conversation.source !== 'rikkahub');
     const rikka = runtime.conversations.filter((conversation) => conversation.source === 'rikkahub');
     const coastHtml = coast.length ? coast.map((conversation) => conversationRow(conversation, runtime, roomTypeLabels)).join('') : '<p class="sidebar-empty">还没有普通聊天窗口</p>';
     const rikkaBody = runtime.rikkahubExpanded
       ? `<div class="rikkahub-conversation-body">${rikka.length ? rikka.map((conversation) => conversationRow(conversation, runtime, roomTypeLabels)).join('') : '<p class="sidebar-empty">还没有导入 RikkaHub 窗口</p>'}<button class="rikkahub-import-button" type="button" data-action="chat:import-rikkahub">导入聊天包</button></div>`
       : '';
-    ui.list.innerHTML = `${coastHtml}<section class="rikkahub-conversation-section"><button class="rikkahub-section-toggle" type="button" data-action="chat:toggle-rikkahub" aria-expanded="${runtime.rikkahubExpanded ? 'true' : 'false'}"><span>RikkaHub</span><span aria-hidden="true">${runtime.rikkahubExpanded ? '⌃' : '⌄'}</span></button>${rikkaBody}</section>`;
+    ui.list.innerHTML = `${runtime.partitionError ? '<p class="sidebar-empty">分区服务暂不可用，显示旧版列表。</p>' : ''}${coastHtml}<section class="rikkahub-conversation-section"><button class="rikkahub-section-toggle" type="button" data-action="chat:toggle-rikkahub" aria-expanded="${runtime.rikkahubExpanded ? 'true' : 'false'}"><span>RikkaHub</span><span aria-hidden="true">${runtime.rikkahubExpanded ? '⌃' : '⌄'}</span></button>${rikkaBody}</section>`;
   }
 
   function voiceAudioCards(conversationId, turnId, messageId, allowLegacy = true) {

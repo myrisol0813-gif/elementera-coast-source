@@ -31,6 +31,7 @@ export function createChatActions({
   renameConversation,
   deleteConversation,
   toggleRikkaHub,
+  partitionAction,
   importRikkaHub,
   attachments,
   voice,
@@ -86,11 +87,13 @@ export function createChatActions({
   }
 
   function handleChange(name, target) {
+    if (name === 'partition-move') return partitionAction?.(name, target);
     return attachments?.handleChange?.(name, target);
   }
 
   async function handleAction(name, target) {
     const conversationId = target.dataset.id;
+    if (name.startsWith('partition-')) return partitionAction?.(name, target);
     if (name.startsWith('window-')) return windowSettings?.handleAction?.(name, target);
     if (name === 'composer-primary') return submitComposer();
     if (name === 'generate-image') {

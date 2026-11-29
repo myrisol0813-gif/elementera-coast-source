@@ -38,6 +38,10 @@ export function createChat({ storage, toast, dogtalk }) {
     searchPreview: new Map(),
     rikkahubAttachments: new Map(),
     rikkahubExpanded: false,
+    partitionCatalog: null,
+    partitionError: false,
+    partitionExpanded: new Set(),
+    partitionPendingDelete: null,
     currentId: '',
     composerReady: false,
     openMenuId: '',
@@ -272,6 +276,50 @@ export function createChat({ storage, toast, dogtalk }) {
     toast,
   });
 
+  async function partitionAction(action, target) {
+    const id = target.dataset.id;
+    const base = '/api/chat/partitions';
+    const catalog = runtime.partitionCatalog;
+    if (!catalog) return;
+    if (action === 'partition-toggle') {
+      if (runtime.partitionExpanded.has(id)) runtime.partitionExpanded.delete(id);
+      else runtime.partitionExpanded.add(id);
+      renderConversationList(); return;
+    }
+    if (action === 'partition-delete-cancel') {
+      runtime.partitionPendingDelete = null; renderConversationList(); return;
+    }
+    if (runtime.partitionError) return toast('分区同步失败，请刷新后重试。');
+    if (action === 'partition-delete') {
+      runtime.partitionPendingDelete = id; renderConversationList(); return;
+    }
+    try {
+      if (action === 'partition-create' || action === 'partition-rename') {
+        const current = catalog.partitions.find(p => p.id === id);
+        const name = prompt('分区名称（1–80 字符）', current?.name || '');
+        if (name == null) return;
+        if (!name.trim() || name.trim().length > 80) return toast('分区名称须为 1–80 字符。');
+        const create = action === 'partition-create';
+        const data = await requestJson(create ? base : `${base}/${encodeURIComponent(id)}`, { method: create ? 'POST' : 'PATCH', body: JSON.stringify({ name: name.trim() }) });
+        if (data.partition?.id) runtime.partitionExpanded.add(data.partition.id);
+      } else if (action === 'partition-delete-confirm') {
+        if (runtime.partitionPendingDelete !== id) return;
+        await requestJson(`${base}/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        runtime.partitionExpanded.delete(id);
+        runtime.partitionPendingDelete = null;
+      } else if (action === 'partition-move') {
+        const destination = target.value || null;
+        await requestJson(base + '/membership', { method: 'PUT', body: JSON.stringify({ conversation_id: id, partition_id: destination }) });
+        if (destination) runtime.partitionExpanded.add(destination);
+      } else return;
+      await fetchConversations();
+      renderConversationList();
+      if (runtime.partitionError) toast('操作已提交，但分区刷新失败，请重新刷新。');
+    } catch (error) {
+      renderConversationList(); toast(`分区操作失败：${error.message}`);
+    }
+  }
+
   function toggleRikkaHub() {
     runtime.rikkahubExpanded = !runtime.rikkahubExpanded;
     renderConversationList();
@@ -377,6 +425,7 @@ export function createChat({ storage, toast, dogtalk }) {
     renameConversation,
     deleteConversation,
     toggleRikkaHub,
+    partitionAction,
     importRikkaHub,
     attachments: chatAttachments,
     voice,
