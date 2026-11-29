@@ -44,6 +44,7 @@ const CORE = Object.freeze([
   '/public/features/chat/chat-reply-sequence.js',
   '/public/features/chat/chat-reply-sequence-generation.js',
   '/public/features/chat/chat-manual-image.js',
+  '/public/features/chat/chat-media-rebase.js',
   '/public/features/chat/chat-local-time.js',
   '/public/features/chat/chat-title-landing.js',
   '/public/features/chat/chat-model-metadata.js',
