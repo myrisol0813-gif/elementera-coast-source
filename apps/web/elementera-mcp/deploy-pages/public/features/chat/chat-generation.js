@@ -1,4 +1,5 @@
 import { createManualImageSender, prepareAutonomousImageTurn, imageToolSucceeded } from './chat-manual-image.js';
+import { rebaseReservedMedia } from './chat-media-rebase.js';
 import { API, requestJson } from '../../core/api.js';
 import { activeBranch, appendAssistantVariant, appendTurn, updateAssistantVariant } from '../chat-state.js';
 import { DEFAULT_MODEL, isImageModel } from './chat-profile.js';
@@ -119,7 +120,7 @@ export function createChatGeneration({
       ...(dogtalkSubmission ? { dogtalk: dogtalkSubmission } : {}),
       ...(crossWindowSubmission ? { cross_window: crossWindowSubmission } : {}),
     };
-    let patch;
+    let patch, mediaBaseline=null;
     let generated = false;
     let finishReason = '';
     const streamState = {
@@ -132,7 +133,7 @@ export function createChatGeneration({
       deskSlip: null,
     };
     try {
-      await prepareAutonomousImageTurn(runtime,conversationId,appended,payload,saveHistory);
+      mediaBaseline=await prepareAutonomousImageTurn(runtime,conversationId,appended,payload,saveHistory);
       if (streamingEnabled) {
         const streamed = await runChatStreamFlow({
           payload,
