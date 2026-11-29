@@ -119,9 +119,8 @@ class DefaultChatRepository(
         // The journal is independent of the normal cache and the local authority.
         // An unresolved operation must not be retried as a new overwrite.
         val entry=try {
-            if(pendingHistory(conversationId).isNotEmpty())throw CoastApiException(
+            if(pendingJournal==null)null else pendingJournal.stageIfEmpty(conversationId,history)?:throw CoastApiException(
                 CoastApiErrorKind.Request,"history_recovery_pending","刚才的聊天可能没有保存成功，请先处理聊天备份。",409)
-            pendingJournal?.stage(conversationId,history)
         }catch(error:CoastApiException){throw error}
         catch(_:Exception){throw CoastApiException(CoastApiErrorKind.Request,"history_recovery_unavailable","这台设备无法暂存聊天，本次没有提交保存。请保留当前页面的内容。",507)}
         val saved=api.putHistory(conversationId,history,deleteRevision)
