@@ -172,7 +172,7 @@ export function createChatConversations({
       if(baseRevision&&!revision)throw Object.assign(new Error('保存结果缺少版本回执，未确认完成。'),{type:'history_changed',status:409});
       const current=runtime.histories.get(conversationId);
       if(saved.history&&current===snapshot)setHistory(conversationId,saved.history);
-      else if(revision&&current?.history_revision===initialRevision)runtime.histories.set(conversationId,{...current,history_revision:revision});
+      else if(revision&&current?.history_revision===baseRevision)current.history_revision=revision;
       if(runtime.currentId===conversationId)setStatus('');
       return {revision,lineage:prior?.lineage||initialRevision};
     }).catch(async error=>{
