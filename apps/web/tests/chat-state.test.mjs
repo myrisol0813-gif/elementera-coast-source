@@ -221,3 +221,34 @@ let retryHistory=retries.state;
 for(let i=0;i<50;i++)retryHistory=appendAssistantVariant(retryHistory,retries.turn.id,{content:'alternative '+i}).state;
 assert.equal(normalizeState(retryHistory).turns[0].assistant.variantsByUserVariant['0'].length,50);
 assert.equal(normalizeServerHistory(retryHistory).turns[0].assistant.variantsByUserVariant['0'][0].content,'alternative 0');
+
+
+ // The media rebase may adopt only the exact reserved variant's legitimate
+ // new original, never unrelated edits, newly appended turns or branch moves.
+{
+  const {rebaseReservedMedia}=await import('../elementera-mcp/deploy-pages/public/features/chat/chat-media-rebase.js');
+  const date='2026-11-29T00:00:00.000Z',mid='media-reply';
+  const base=normalizeState({history_revision:'a'.repeat(64),updated_at:date,turns:[{
+    id:'media-turn',user:{active:0,variants:[{id:'media-user',content:'draw',created_at:date}]},
+    assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:mid,content:'正在连接当前模型……',created_at:date,finish_reason:'image_tool_ready'}]}}
+  }]});
+  const fresh=structuredClone(base);
+  fresh.history_revision='b'.repeat(64);
+  const target=fresh.turns[0].assistant.variantsByUserVariant['0'][0];
+  target.content='';target.finish_reason='image_saved';
+  target.attachments=[{id:'media-original',type:'image',name:'media.png',mime:'image/png',size:28,storage_key:'chat-attachment:media-original',created_at:date,image_generation:{message_id:mid,provider:'openrouter',requested_model:'fixture/image:free',prompt:'draw',cost_usd:0}}];
+  const identity={turnId:'media-turn',userId:'media-user',messageId:mid};
+  const merged=rebaseReservedMedia(base,fresh,identity);
+  assert.equal(merged.history_revision,fresh.history_revision);
+  assert.equal(merged.turns[0].assistant.variantsByUserVariant['0'][0].attachments[0].id,'media-original');
+  const other=structuredClone(fresh);
+  other.turns[0].user.variants[0].content='different question';
+  assert.equal(rebaseReservedMedia(base,other,identity),null);
+  other.turns[0].user.variants[0].content='draw';
+  other.turns.push({id:'new-turn',user:{variants:[{id:'new-user',content:'new message',created_at:date}]},assistant:{variantsByUserVariant:{0:[]}}});
+  assert.equal(rebaseReservedMedia(base,other,identity),null);
+  assert.equal(rebaseReservedMedia(base,fresh,{...identity,messageId:'wrong'}),null);
+  const foreign=structuredClone(fresh);
+  foreign.turns[0].assistant.variantsByUserVariant['0'][0].attachments[0].image_generation.message_id='other';
+  assert.equal(rebaseReservedMedia(base,foreign,identity),null);
+}
