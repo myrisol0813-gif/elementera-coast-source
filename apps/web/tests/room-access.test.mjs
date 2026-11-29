@@ -162,3 +162,24 @@ for(const [surface,conversation,mode,expected] of [['main_chat',main,'off',true]
   if(expected)assert.equal(a.tools.some(t=>t.type==='openrouter:web_search'),false);
   assert.doesNotMatch(JSON.stringify(a.deskSlip()),/fixture-not-a-real-key/);
 }
+
+
+ // Foundations: MCP room history must not evict old turns on append.
+{
+  const {readConversationState,writeConversationState}=await import('../functions/chat-store.js');
+  const {appendRoomMessage}=await import('../functions/room-conversation-service.js');
+  const retentionRoom=await createConversation(db,'Retention fixture','lighthouse');
+  const initial=await readConversationState(db,retentionRoom.id);
+  initial.turns=Array.from({length:120},(_,i)=>({
+    id:'room-retention-'+i,
+    user:{active:0,variants:[{id:'room-user-'+i,content:'fixture '+i}]},
+    assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[]}}
+  }));
+  await writeConversationState(db,retentionRoom.id,initial);
+  await appendRoomMessage(db,'lighthouse',{conversation_id:retentionRoom.id,body:'new message',tool_call_id:'room-new-fixture'});
+  const result=await readConversationState(db,retentionRoom.id);
+  assert.equal(result.turns.length,121);
+  assert.equal(result.turns[0].id,'room-retention-0');
+  assert.equal(result.turns[119].id,'room-retention-119');
+  assert.equal(result.turns[120].user.variants[0].content,'new message');
+}
