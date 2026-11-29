@@ -29,7 +29,8 @@ internal fun ConversationActionsButton(
     onRename: (String, String) -> Unit,
     onDelete: (String) -> Unit,
     modifier: Modifier = Modifier,
-    onMove: (() -> Unit)? = null
+    onMove: (() -> Unit)? = null,
+    onProject: (() -> Unit)? = null
 ) {
     var menuOpen by rememberSaveable(conversation.id) { mutableStateOf(false) }
     var renameOpen by rememberSaveable(conversation.id) { mutableStateOf(false) }
@@ -48,6 +49,7 @@ internal fun ConversationActionsButton(
                 onClick = { menuOpen = false; renameOpen = true }
             )
             if(onMove!=null)DropdownMenuItem(text={Text("移动至分区")},onClick={menuOpen=false;onMove()})
+            if(onProject!=null)DropdownMenuItem(text={Text("移动至项目")},onClick={menuOpen=false;onProject()})
             DropdownMenuItem(
                 text = { Text("删除", color = MaterialTheme.colorScheme.error) },
                 onClick = {
