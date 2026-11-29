@@ -183,3 +183,24 @@ for(const [surface,conversation,mode,expected] of [['main_chat',main,'off',true]
   assert.equal(result.turns[119].id,'room-retention-119');
   assert.equal(result.turns[120].user.variants[0].content,'new message');
 }
+
+
+ // Compare the editing baseline, not a snapshot read after the request arrives.
+{
+  const {readConversationState,writeConversationState}=await import('../functions/chat-store.js');
+  const cv=await createConversation(db,'Concurrent fixture','main');
+  const first=await readConversationState(db,cv.id,{withRevision:true});
+  const second=await readConversationState(db,cv.id,{withRevision:true});
+  assert.equal(first.revision,second.revision);
+  const makeTurn=id=>({id,user:{variants:[{id:'user-'+id,content:id}]},assistant:{variantsByUserVariant:{0:[]}}});
+  first.state.turns.push(makeTurn('first'));
+  second.state.turns.push(makeTurn('second'));
+  await writeConversationState(db,cv.id,first.state,{baseRevision:first.revision});
+  await assert.rejects(()=>writeConversationState(db,cv.id,second.state,{baseRevision:second.revision}),e=>e.type==='history_changed'&&e.status===409);
+  const fresh=await readConversationState(db,cv.id,{withRevision:true});
+  assert.notEqual(fresh.revision,first.revision);
+  assert.deepEqual(fresh.state.turns.map(t=>t.id),['first']);
+  fresh.state.turns.push(makeTurn('second'));
+  await writeConversationState(db,cv.id,fresh.state,{baseRevision:fresh.revision});
+  assert.deepEqual((await readConversationState(db,cv.id)).turns.map(t=>t.id),['first','second']);
+}
