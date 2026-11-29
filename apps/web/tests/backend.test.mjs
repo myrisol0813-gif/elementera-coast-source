@@ -1,3 +1,4 @@
+import { D1Database } from './d1-helper.mjs';
 import assert from 'node:assert/strict';
 import { handleLogin, unauthorized, verifySession } from '../functions/auth.js';
 import { onRequest } from '../functions/_middleware.js';
@@ -21,6 +22,7 @@ const encoder = new TextEncoder();
 const digest = await crypto.subtle.digest('SHA-256', encoder.encode('coast-password'));
 const passwordHash = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 const env = {
+  COAST_CHAT_DB: new D1Database(),
   COAST_PASSWORD_HASH: passwordHash,
   COAST_SESSION_SECRET: '0123456789abcdef0123456789abcdef',
 };
@@ -96,7 +98,7 @@ assert.match(cookie, /Max-Age=315360000/, 'new owner login persists until explic
 
 const token = cookie.split(';')[0];
 const session = await verifySession(new Request('https://coast.test/', { headers: { Cookie: token } }), env);
-assert.equal(session.v, 2);
+assert.equal(session.v, 3);
 assert.equal(session.persistence, 'until_logout');
 assert.equal(Object.hasOwn(session, 'exp'), false, 'persistent owner sessions do not carry an automatic expiry timestamp');
 
@@ -510,4 +512,32 @@ console.log('backend: ok');
   assert.equal(cancelled,true);
   await assert.rejects(()=>readBoundedBytes(req('x',{'Content-Length':'100'}),3),e=>e.message==='body_too_large');
   await assert.rejects(()=>readBoundedBytes(req('x',{'Content-Length':'invalid'}),3),e=>e.message==='invalid_content_length');
+}
+
+{
+  const {handleLogout}=await import('../functions/auth.js');
+  const authEnv={...env,COAST_CHAT_DB:new D1Database()};
+  const loginWith=(password,e=authEnv)=>handleLogin(new Request('https://coast.test/login',{method:'POST',headers:{Origin:'https://coast.test'},body:new URLSearchParams({password})}),e);
+  const getCookie=async(password,e)=>{const response=await loginWith(password,e);assert.equal(response.status,302);return response.headers.get('set-cookie').split(';')[0];};
+  const request=(cookie,path='/api/session',headers={})=>new Request('https://coast.test'+path,{headers:{Cookie:cookie,...headers}});
+  const first=await getCookie('coast-password'),second=await getCookie('coast-password');
+  assert.notEqual(first,second,'each login has a distinct session');
+  assert.equal((await verifySession(request(first),authEnv)).persistence,'until_logout');
+  assert.equal((await verifySession(request(second),authEnv)).persistence,'until_logout');
+  const denied=await handleLogout(request(first,'/logout',{'Sec-Fetch-Site':'cross-site'}),authEnv);
+  assert.equal(denied.status,403);
+  assert.ok(await verifySession(request(first),authEnv));
+  const loggedOut=await onRequest({request:request(first,'/logout'),env:authEnv,next:async()=>{throw Error('unexpected route');}});
+  assert.equal(loggedOut.status,302);assert.match(loggedOut.headers.get('set-cookie'),/Max-Age=0/);
+  assert.equal(await verifySession(request(first),authEnv),null,'replayed cookie is revoked');
+  assert.ok(await verifySession(request(second),authEnv),'another device stays logged in');
+  const unavailable=await onRequest({request:request(second),env:{...authEnv,COAST_CHAT_DB:null},next:async()=>{throw Error('unexpected route');}});
+  assert.equal(unavailable.status,503,'storage outage is not invalid authentication');
+  const newHash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('changed-password'))),x=>x.toString(16).padStart(2,'0')).join('');
+  const changed={...authEnv,COAST_PASSWORD_HASH:newHash};
+  assert.equal(await verifySession(request(second),changed),null);
+  const third=await getCookie('changed-password',changed);
+  assert.ok(await verifySession(request(third),changed));
+  assert.equal(await verifySession(request(second),authEnv),null,'observed password rotation cannot restore a prior epoch');
+  assert.equal(await verifySession(request(third),authEnv),null);
 }
