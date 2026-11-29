@@ -93,27 +93,49 @@ function cookie(token, maxAge = SESSION_COOKIE_MAX_AGE_SECONDS) {
   return `${COOKIE_NAME}=${token}; Max-Age=${maxAge}; Path=/; HttpOnly; Secure; SameSite=Strict`;
 }
 
-async function createSession(env) {
-  const issuedAt = Math.floor(Date.now() / 1000);
-  const payload = encodeBytes(encoder.encode(JSON.stringify({ v: 2, iat: issuedAt, persistence: 'until_logout' })));
-  return `${payload}.${await sign(payload, sessionSecret(env))}`;
+// Server-owned epoch and per-login IDs. No raw cookies or password hashes
+// are stored in the session registry. Database errors must not look like
+// confirmed invalid credentials (clients would discard a valid login).
+async function sessionEpoch(env){
+  const db=env.COAST_CHAT_DB;
+  if(!db?.prepare)throw new Error('session_store_unavailable');
+  await db.prepare('CREATE TABLE IF NOT EXISTS coast_owner_auth_epoch (id INTEGER PRIMARY KEY CHECK(id=1), credential_tag TEXT NOT NULL, epoch TEXT NOT NULL)').run();
+  await db.prepare('CREATE TABLE IF NOT EXISTS coast_owner_sessions (id TEXT PRIMARY KEY, epoch TEXT NOT NULL, issued_at INTEGER NOT NULL, revoked_at INTEGER)').run();
+  const tag=await sign('owner-credential-v3:'+passwordHash(env),sessionSecret(env));
+  await db.prepare('INSERT INTO coast_owner_auth_epoch(id,credential_tag,epoch) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET credential_tag=excluded.credential_tag,epoch=excluded.epoch WHERE coast_owner_auth_epoch.credential_tag<>excluded.credential_tag').bind(tag,crypto.randomUUID()).run();
+  const row=await db.prepare('SELECT epoch FROM coast_owner_auth_epoch WHERE id=1 AND credential_tag=?').bind(tag).first();
+  if(!row?.epoch)throw new Error('session_epoch_unavailable');
+  return row.epoch;
 }
-
-export async function verifySession(request, env) {
-  if (!configured(env)) return null;
-  const token = parseCookies(request.headers.get('Cookie')).get(COOKIE_NAME);
-  if (!token) return null;
-  const [payload, signature] = token.split('.');
-  if (!payload || !signature || !(await verify(payload, signature, sessionSecret(env)))) return null;
-  try {
-    const session = JSON.parse(decoder.decode(decodeBytes(payload)));
-    const now = Math.floor(Date.now() / 1000);
-    if (session.v === 2 && Number(session.iat) > 0) return session;
-    if (session.v === 1 && Number(session.exp) > now) return session;
-    return null;
-  } catch {
-    return null;
-  }
+async function createSession(env) {
+  const epoch=await sessionEpoch(env),id=crypto.randomUUID();
+  const issuedAt=Math.floor(Date.now()/1000);
+  const payload=encodeBytes(encoder.encode(JSON.stringify({v:3,iat:issuedAt,persistence:'until_logout',sid:id,epoch})));
+  const token=payload+'.'+await sign(payload,sessionSecret(env));
+  const result=await env.COAST_CHAT_DB.prepare('INSERT INTO coast_owner_sessions(id,epoch,issued_at) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM coast_owner_auth_epoch WHERE id=1 AND epoch=?)').bind(id,epoch,issuedAt,epoch).run();
+  if(result.meta?.changes!==1)throw new Error('session_create_unconfirmed');
+  return token;
+}
+async function signedSession(request,env){
+  if(!configured(env))return null;
+  const token=parseCookies(request.headers.get('Cookie')).get(COOKIE_NAME);
+  if(!token||token.length>2048)return null;
+  const parts=token.split('.');
+  if(parts.length!==2||!parts[0]||!parts[1]||!(await verify(parts[0],parts[1],sessionSecret(env))))return null;
+  try{
+    const value=JSON.parse(decoder.decode(decodeBytes(parts[0])));
+    const uuid=/^[0-9a-f-]{36}$/i;
+    if(value.v!==3||!uuid.test(value.sid||'')||!uuid.test(value.epoch||'')||!Number.isSafeInteger(value.iat)||value.iat<=0)return null;
+    return value;
+  }catch{return null;}
+}
+export async function verifySession(request,env){
+  const session=await signedSession(request,env);
+  if(!session)return null;
+  const epoch=await sessionEpoch(env);
+  if(session.epoch!==epoch)return null;
+  const active=await env.COAST_CHAT_DB.prepare('SELECT id FROM coast_owner_sessions WHERE id=? AND epoch=? AND issued_at=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM coast_owner_auth_epoch WHERE id=1 AND epoch=?)').bind(session.sid,epoch,session.iat,epoch).first();
+  return active?session:null;
 }
 
 function escapeHtml(value) {
@@ -722,9 +744,20 @@ export async function handleLogin(request, env) {
   }
   const password = new URLSearchParams(body).get('password') || '';
   if (!(await passwordMatches(password, env))) return html(loginPage('Password is incorrect.', env.COAST_PREVIEW_PASSWORD_HINT || ''), 401);
-  return redirect('/', { 'Set-Cookie': cookie(await createSession(env)) });
+  try{return redirect('/',{'Set-Cookie':cookie(await createSession(env))});}
+  catch{return text('登录服务暂时不可用，请稍后重试。',503);}
 }
 
-export function handleLogout() {
-  return redirect('/login', { 'Set-Cookie': cookie('', 0) });
+export async function handleLogout(request,env){
+  if(!['GET','POST'].includes(request.method))return text('Method not allowed',405,{Allow:'GET, POST'});
+  if(request.headers.get('Sec-Fetch-Site')==='cross-site'||!loginRequestAllowed(request))return text('Forbidden',403);
+  try{
+    const session=await signedSession(request,env);
+    if(session){
+      await sessionEpoch(env);
+      await env.COAST_CHAT_DB.prepare('UPDATE coast_owner_sessions SET revoked_at=? WHERE id=? AND epoch=? AND revoked_at IS NULL').bind(Date.now(),session.sid,session.epoch).run();
+    }
+    return redirect('/login',{'Set-Cookie':cookie('',0)});
+  }catch{return text('尚未确认服务器退出，请重试。',503);}
 }
+
