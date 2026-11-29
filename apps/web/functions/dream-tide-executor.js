@@ -1,3 +1,4 @@
+import { projectContextForConversation } from './chat-projects.js';
 import {readDreamHistoryFile,prepareDreamHistoryImage} from './dream-tide-records.js';
 import {prepareWakeDogtalk,reserveWakeDogtalkSnapshot,confirmWakeDogtalkDelivery} from './dogtalk-store.js';
 import {trimContextToComfortRange} from './context-comfort-range.js';
@@ -95,7 +96,8 @@ export async function buildDreamContext(db,claim,settings,now,env={COAST_CHAT_DB
     worldbookItems=entries.map(x=>x.title+'：'+x.content);
   }
   // Opt-in whole documents; never manufacture user messages.
-  if(e.includeCustom){const doc=await readCustomInstructions(db);if(doc?.content?.trim())customInstructionsText=doc.content;}
+  const project=e.includeCustom?await projectContextForConversation(db,claim.conversationId):null;
+  if(e.includeCustom&&project?.instruction_mode!=='project_only'){const doc=await readCustomInstructions(db);if(doc?.content?.trim())customInstructionsText=doc.content;}
   if(e.includeUserPortrait){const doc=await readUserPortrait(db);if(doc?.body?.trim())userPortraitText=doc.body;}
   if(e.includeSelfPortrait){const doc=await readGlobalExcerpt(db);if(doc?.body?.trim())globalExcerptText=doc.body;}
   if(e.includeConversationCount||e.includeWeather||e.includeCalendar){
@@ -118,7 +120,7 @@ export async function buildDreamContext(db,claim,settings,now,env={COAST_CHAT_DB
   const policy=resolveContextBudget({contextBudget:Math.max(1800,e.tokenBudget),maxOutputTokens:e.outputLimit},cachedCatalogModel(claim.modelId),offeredTools);
   const limit=Math.min(policy.ceiling,Math.max(1,e.tokenBudget-Math.min(e.outputLimit,Math.max(1,Math.floor(e.tokenBudget/4)))-estimateWireInputTokens({tools:offeredTools})));
   const dogtalk=e.includeDogtalk?await prepareWakeDogtalk(db,claim):null;
-  const comfort=trimContextToComfortRange({dogtalkText:dogtalk?.text||'',basePrompt:modules.join('\n\n'),customInstructionsText,userPortraitText,globalExcerptText,soilText,memoryItems,worldbookItems,autonomousHistory:historyBlocks,autonomousHistoryTotal:historyTotal,maxTokens:limit});
+  const comfort=trimContextToComfortRange({dogtalkText:dogtalk?.text||'',basePrompt:modules.join('\n\n'),customInstructionsText,projectInstructionsText:project?.instructions||'',userPortraitText,globalExcerptText,soilText,memoryItems,worldbookItems,autonomousHistory:historyBlocks,autonomousHistoryTotal:historyTotal,maxTokens:limit});
   return {messages:comfort.modelMessages,previous:prev,dogtalkReference:comfort.kept.dogtalk?dogtalk?.reference:null,contextReceipt:{stage:'prepared_not_confirmed_delivery',estimated_tokens:comfort.estimatedTokens,comfort_ceiling:comfort.comfortCeiling,trimmed_count:comfort.trimmedCount,omitted_turns:comfort.omittedAutonomousTurns,over_budget:comfort.exceedsComfortCeiling,kept:comfort.kept}};
 }
 

@@ -11,6 +11,7 @@ async function init(db){
   await stmt(db,'CREATE TABLE IF NOT EXISTS chat_projects (id TEXT PRIMARY KEY,user_id TEXT NOT NULL,name TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)').run();
   await stmt(db,'CREATE TABLE IF NOT EXISTS chat_project_memberships (conversation_id TEXT PRIMARY KEY,project_id TEXT NOT NULL)').run();
   await stmt(db,'CREATE INDEX IF NOT EXISTS idx_chat_project_members ON chat_project_memberships(project_id)').run();
+  await stmt(db,"CREATE TABLE IF NOT EXISTS chat_project_settings (project_id TEXT PRIMARY KEY, instructions TEXT NOT NULL DEFAULT '', instruction_mode TEXT NOT NULL DEFAULT 'inherit')").run();
 }
 export async function ensureChatProjects(db){
   if(!ready.has(db))ready.set(db,init(db));
@@ -35,9 +36,10 @@ export async function deleteChatProject(db,pid){
   await ensureChatProjects(db);const key=id(pid);
   const r=await db.batch([
     stmt(db,'DELETE FROM chat_project_memberships WHERE project_id=? AND EXISTS (SELECT 1 FROM chat_projects WHERE id=? AND user_id=?)',key,key,OWNER),
+    stmt(db,'DELETE FROM chat_project_settings WHERE project_id=? AND EXISTS (SELECT 1 FROM chat_projects WHERE id=? AND user_id=?)',key,key,OWNER),
     stmt(db,'DELETE FROM chat_projects WHERE id=? AND user_id=?',key,OWNER)
   ]);
-  if(!r[1].meta?.changes)fail('project_not_found','项目不存在。',404);
+  if(!r[2].meta?.changes)fail('project_not_found','项目不存在。',404);
   return {id:key,moved_to_main:Number(r[0].meta?.changes||0)};
 }
 export async function moveChatProject(db,cid,pid){
@@ -62,8 +64,28 @@ export async function createProjectConversation(db,pid){
     stmt(db,'INSERT INTO chat_project_memberships (conversation_id,project_id) VALUES (?,(SELECT id FROM chat_projects WHERE id=? AND user_id=?))',cid,target,OWNER)
   ]);return await getConversation(db,cid);
 }
+function projectSettings(row){return {project_id:row.id,name:row.name,instructions:row.instructions||'',instruction_mode:row.instruction_mode==='project_only'?'project_only':'inherit'};}
+export async function readProjectSettings(db,pid){
+  await ensureChatProjects(db);
+  const row=await stmt(db,'SELECT p.id,p.name,s.instructions,s.instruction_mode FROM chat_projects p LEFT JOIN chat_project_settings s ON s.project_id=p.id WHERE p.id=? AND p.user_id=?',id(pid),OWNER).first();
+  if(!row)fail('project_not_found','项目不存在。',404);return projectSettings(row);
+}
+export async function writeProjectSettings(db,pid,value){
+  await ensureChatProjects(db);const key=id(pid),instructions=value.instructions,mode=value.instruction_mode;
+  if(typeof instructions!=='string'||instructions.length>12000)fail('invalid_project_instructions','项目自定义最多 12000 字符。',413);
+  if(!['inherit','project_only'].includes(mode))fail('invalid_project_instruction_mode','项目自定义模式无效。');
+  if(mode==='project_only'&&!instructions.trim())fail('empty_project_instructions','仅项目模式需要非空指令，避免意外关闭全局自定义。');
+  const r=await stmt(db,'INSERT INTO chat_project_settings (project_id,instructions,instruction_mode) SELECT id,?,? FROM chat_projects WHERE id=? AND user_id=? ON CONFLICT(project_id) DO UPDATE SET instructions=excluded.instructions,instruction_mode=excluded.instruction_mode',instructions,mode,key,OWNER).run();
+  if(!r.meta?.changes)fail('project_not_found','项目不存在。',404);
+  return readProjectSettings(db,key);
+}
+export async function projectContextForConversation(db,cid){
+  if(!cid)return null;await ensureChatProjects(db);
+  const row=await stmt(db,"SELECT p.id,p.name,s.instructions,s.instruction_mode FROM chat_project_memberships m JOIN chat_projects p ON p.id=m.project_id JOIN conversations c ON c.id=m.conversation_id LEFT JOIN chat_project_settings s ON s.project_id=p.id WHERE c.id=? AND c.user_id=? AND p.user_id=? AND c.deleted_at IS NULL AND c.room_type='main' AND c.conversation_kind='chat'",id(cid),OWNER,OWNER).first();
+  return row?projectSettings(row):null;
+}
 export function isChatProjectPath(path){return path===ROOT||path.startsWith(ROOT+'/');}
-async function payload(request){let v;try{v=await readJson(request,16*1024);}catch{fail('invalid_project_request','项目请求无效或超过 16 KiB。');}if(!v||typeof v!=='object'||Array.isArray(v))fail('invalid_project_request','项目请求须为对象。');return v;}
+async function payload(request,max=16*1024){let v;try{v=await readJson(request,max);}catch{fail('invalid_project_request','项目请求无效或超过大小限制。');}if(!v||typeof v!=='object'||Array.isArray(v))fail('invalid_project_request','项目请求须为对象。');return v;}
 export async function routeChatProjects(request,db,path){
   const suffix=path.slice(ROOT.length);
   if(request.method!=='GET'&&!sameOrigin(request))fail('forbidden','Forbidden.',403);
@@ -79,6 +101,12 @@ export async function routeChatProjects(request,db,path){
   if(suffix==='/conversation'){
     if(request.method!=='POST')return methodNotAllowed('POST');
     return json({ok:true,conversation:await createProjectConversation(db,(await payload(request)).project_id)},201);
+  }
+  if(suffix.endsWith('/settings')){
+    const key=id(decodeURIComponent(suffix.slice(1,-9)));
+    if(request.method==='GET')return json({ok:true,settings:await readProjectSettings(db,key)});
+    if(request.method==='PUT')return json({ok:true,settings:await writeProjectSettings(db,key,await payload(request,80*1024))});
+    return methodNotAllowed('GET, PUT');
   }
   const key=id(decodeURIComponent(suffix.slice(1)));
   if(request.method==='PATCH')return json({ok:true,project:await renameChatProject(db,key,(await payload(request)).name)});

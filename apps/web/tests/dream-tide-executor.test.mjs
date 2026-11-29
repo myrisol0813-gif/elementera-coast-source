@@ -72,6 +72,8 @@ test('explicit autonomous modules and ordinary registered reading, independent l
   const {createLibraryBook,listLibraryNotes,writeLibraryNote}=await import('../functions/tidal-library.js');
   const {claimDreamTide}=await import('../functions/dream-tide-ledger.js');
   await writeCustomInstructions(db,{content:'explicit-custom-fixture'});
+  const {createChatProject,moveChatProject,writeProjectSettings}=await import('../functions/chat-projects.js');
+  const project=await createChatProject(db,'wake-project');await moveChatProject(db,cid,project.id);await writeProjectSettings(db,project.id,{instructions:'wake-project-fixture',instruction_mode:'inherit'});
   const book=await createLibraryBook(db,{title:'fixture-book',format:'txt',chapters:[{title:'Chapter',body:'original page fixture'}]});
   let n=0;
   const out=await executeDreamTide(env,cid,{...opts,invoke:async(_,payload)=>{
@@ -102,6 +104,8 @@ test('disabled modules never attach documents or expose unapproved common tools'
   const {env,db,cid,opts}=await fixture({includeCustom:false,allowLibrary:false,allowMemory:false});
   const {writeCustomInstructions}=await import('../functions/memory-store.js');
   await writeCustomInstructions(db,{content:'must-not-inject'});
+  const {createChatProject,moveChatProject,writeProjectSettings}=await import('../functions/chat-projects.js');
+  const project=await createChatProject(db,'wake-project');await moveChatProject(db,cid,project.id);await writeProjectSettings(db,project.id,{instructions:'must-not-inject-project',instruction_mode:'inherit'});
   const out=await executeDreamTide(env,cid,{...opts,invoke:async(_,payload)=>{
     assert.ok(!JSON.stringify(payload).includes('must-not-inject'));
     assert.ok(!payload.tools.some(t=>['memory_search','library_read','library_write'].includes(t.function.name)));

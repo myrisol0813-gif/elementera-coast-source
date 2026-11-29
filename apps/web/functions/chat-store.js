@@ -644,7 +644,7 @@ export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()
     for(const key of ['estimated_tokens','comfort_ceiling','trimmed_count','omitted_turns'])if(Number.isSafeInteger(sourceContext[key])&&sourceContext[key]>=0)context[key]=sourceContext[key];
     if(typeof sourceContext.over_budget==='boolean')context.over_budget=sourceContext.over_budget;
     const kept={};
-    for(const key of ["custom_instructions","user_portrait","global_excerpt","soil","memory","worldbook","dogtalk","cross_window","workbench","reality","response_mode"]){const value=sourceContext.kept?.[key];if(typeof value==='boolean'||Number.isSafeInteger(value)&&value>=0)kept[key]=value;}
+    for(const key of ["custom_instructions","project_instructions","user_portrait","global_excerpt","soil","memory","worldbook","dogtalk","cross_window","workbench","reality","response_mode"]){const value=sourceContext.kept?.[key];if(typeof value==='boolean'||Number.isSafeInteger(value)&&value>=0)kept[key]=value;}
     if(Object.keys(kept).length)context.kept=kept;
   }
   const priorEvents=events.slice(boundary+1);

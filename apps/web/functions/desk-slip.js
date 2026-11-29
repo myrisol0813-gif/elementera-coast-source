@@ -111,6 +111,7 @@ function safeCrossWindow(value, ownerVisible) {
 
 export function createDeskSlip({
   ownerVisible = true, currentMessage = '', recentMessages = [], customInstructions = '', customInstructionsDelivered = false,
+  projectInstructions = null,
   userPortrait = '', userPortraitStatus = 'empty', userPortraitTokens = 0,
   globalExcerpt = '', globalExcerptStatus = 'empty', globalExcerptTokens = 0,
   soil = false, soilEnabled = true, soilContext = '', soilCurrentText = '', soilAfterthoughts = [],
@@ -154,6 +155,7 @@ export function createDeskSlip({
     current_message: { label: '当前消息', description: DESCRIPTIONS.current_message, status: '已递给', delivered: true, content: privateDetails ? String(currentMessage ?? '') : '' },
     recent_context: { label: '最近上下文', description: DESCRIPTIONS.recent_context, status: recent.length ? '已递给' : '未递给', status_detail: `${recent.filter((message) => message.role === 'user').length} 轮`, turns: recent.filter((message) => message.role === 'user').length, current_message_separate: true, messages: privateDetails ? recent : [] },
     custom_instructions: { label: '核心自定义', description: DESCRIPTIONS.custom_instructions, status: customInstructionsDelivered && customFilled ? '已递给' : '未递给', delivered: Boolean(customInstructionsDelivered && customFilled), empty: !customFilled, length: customFilled ? customText.length : 0, content: privateDetails && customInstructionsDelivered && customFilled ? customText : '' },
+    ...(privateDetails&&projectInstructions?{project_instructions:{label:'项目自定义',project_id:projectInstructions.id,name:projectInstructions.name,mode:projectInstructions.mode,status:projectInstructions.injection==='over_budget'?'超出预算但未截断':projectInstructions.injection==='complete'?'完整注入':'未设置',injection:projectInstructions.injection,delivered:!!projectInstructions.content,estimated_tokens:projectInstructions.estimated_tokens,length:projectInstructions.content.length,content:projectInstructions.content}}:{}),
     user_portrait: {
       label: '用户画像', description: DESCRIPTIONS.user_portrait,
       status: !portraitFilled ? '未设置' : userPortraitStatus === 'over_budget' ? '超出预算但未静默截断' : userPortraitStatus === 'truncated' ? '被截断' : '完整注入',
@@ -226,6 +228,7 @@ export function createDeskSlip({
         '当前消息',
         ...(recent.length ? ['最近上下文'] : []),
         ...(customInstructionsDelivered && customFilled ? ['自定义指令'] : []),
+        ...(privateDetails&&projectInstructions?.content?['项目自定义']:[]),
         ...(portraitFilled ? ['用户画像'] : []),
         ...(excerptFilled ? ['自我画像'] : []),
         ...(soilEnabled && soil ? ['整理当前对话的纸条'] : []),
