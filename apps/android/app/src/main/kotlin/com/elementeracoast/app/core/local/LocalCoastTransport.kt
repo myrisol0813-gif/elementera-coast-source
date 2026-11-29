@@ -113,12 +113,6 @@ class LocalCoastTransport(private val store: LocalPersistence,
         JsonArray(values.map { element(serializer, it) })
     private fun conversationExists(id: String) = cache.conversations().any { it.id == id }
 
-    // Version the actual local state independently of device clocks and transport metadata.
-    private fun historyRevision(history: RemoteHistory): String =
-        java.security.MessageDigest.getInstance("SHA-256").digest(
-            json.encodeToString(RemoteHistory.serializer(),history.copy(historyRevision=null)).toByteArray(Charsets.UTF_8)
-        ).joinToString("") { "%02x".format(it.toInt() and 255) }
-    private fun versionedHistory(history: RemoteHistory): RemoteHistory=history.copy(historyRevision=historyRevision(history))
     private class HistoryConflict: RuntimeException()
 
     private fun route(r: Request): Response {
@@ -243,8 +237,8 @@ class LocalCoastTransport(private val store: LocalPersistence,
             if (method == "GET") {
                 LocalReplyRunStore(store).recover(cid)
                 val h=store.readConsistent{s->val c=RemoteCacheStore(s,strictReads=true);val old=c.history(cid)?:RemoteHistory(conversationId=cid)
-                    if(LocalReplyRunStore(s).active(cid)||LocalDreamLedger(s).active(cid))old else LocalImageRecovery.recover(old).also{if(it!=old)c.putHistory(cid,it)}}
-                return ok(r,"source" to JsonPrimitive("local"),"history" to element(RemoteHistory.serializer(),versionedHistory(h)))
+                    if(LocalReplyRunStore(s).active(cid)||LocalDreamLedger(s).active(cid))old else {val next=LocalImageRecovery.recover(old);if(next!=old){c.putHistory(cid,next);requireNotNull(c.history(cid))}else old}}
+                return ok(r,"source" to JsonPrimitive("local"),"history" to element(RemoteHistory.serializer(),LocalHistoryRevision.receipt(h)))
             }
             if (method == "PUT") {
                 val input=json.decodeFromJsonElement(RemoteHistory.serializer(),body(r))
@@ -253,7 +247,7 @@ class LocalCoastTransport(private val store: LocalPersistence,
                     val old=c.history(cid)?:RemoteHistory(conversationId=cid)
                     require(!LocalReplyRunStore(s).active(cid)&&!LocalDreamLedger(s).active(cid)){"当前窗口正在执行活动。"}
                     val base=r.header("X-Coast-Base-Revision")
-                    if(base!=null&&base!=historyRevision(old))throw HistoryConflict()
+                    if(base!=null&&base!=LocalHistoryRevision.fingerprint(old))throw HistoryConflict()
                     val allowWakeDelete=r.header("X-Coast-Delete-Revision")==old.updatedAt
                     for(t in old.turns.filter{it.turnType=="dream_tide"}){
                         val next=input.turns.firstOrNull{it.id==t.id}
@@ -264,9 +258,9 @@ class LocalCoastTransport(private val store: LocalPersistence,
                     val originals=LocalAttachmentStore(s)
                     if(originals.needsHistoryLink(cid,next))s.atomic{staged->LocalAttachmentStore(staged).linkHistory(cid,next);RemoteCacheStore(staged).putHistory(cid,next)}
                     else{originals.linkHistory(cid,next);c.putHistory(cid,next)}
-                    next
+                    requireNotNull(c.history(cid))
                 }
-                return ok(r,"source" to JsonPrimitive("local"),"history" to element(RemoteHistory.serializer(),versionedHistory(h)))
+                return ok(r,"source" to JsonPrimitive("local"),"history" to element(RemoteHistory.serializer(),LocalHistoryRevision.receipt(h)))
             }
         }
         if(path.startsWith("/api/chat/attachments/")&&r.url.pathSegments.size==4){
@@ -579,7 +573,7 @@ class LocalCoastTransport(private val store: LocalPersistence,
                     put("conversations", buildJsonArray { cache.conversations().forEach { c ->
                     add(buildJsonObject {
                         put("conversation", element(RemoteConversation.serializer(), c))
-                        put("history", element(RemoteHistory.serializer(), cache.history(c.id) ?: RemoteHistory(conversationId = c.id)))
+                        put("history", element(RemoteHistory.serializer(), (cache.history(c.id) ?: RemoteHistory(conversationId = c.id)).copy(historyRevision=null)))
                     })
                 } })
                 })
