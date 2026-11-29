@@ -31,6 +31,11 @@ const HANDLER_NAMES = Object.freeze({
 });
 
 export function createChat({ storage, toast, dogtalk, router }) {
+  const layoutKey='coast.sidebar.partition-layout.v1';
+  let layout={};
+  try { layout=JSON.parse(localStorage.getItem(layoutKey)||'{}')||{}; } catch { /* display preferences only */ }
+  const savedOrder=Array.isArray(layout.order)?layout.order.filter(x=>typeof x==='string'):[];
+  const savedFolds=Array.isArray(layout.folds)?layout.folds.filter(x=>Array.isArray(x)&&typeof x[0]==='string'&&typeof x[1]==='boolean'):[];
   const runtime = {
     conversations: [],
     histories: new Map(),
@@ -44,10 +49,11 @@ export function createChat({ storage, toast, dogtalk, router }) {
     projectPendingDelete: null,
     partitionCatalog: null,
     partitionError: false,
-    partitionExpanded: new Map(),
+    partitionExpanded: new Map(savedFolds),
+    partitionOrder: savedOrder,
     partitionPendingDelete: null,
     partitionMenuId: null,
-    externalExpanded: false,
+    externalExpanded: layout.externalExpanded===true,
     projectMenuId: null,
     currentId: '',
     composerReady: false,
@@ -316,7 +322,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
   function projectButton(action,id,label,glyph){return `<button class="organization-icon" type="button" data-action="chat:${action}" ${id?`data-id="${escapeAttribute(id)}"`:''} aria-label="${escapeAttribute(label)}" title="${escapeAttribute(label)}">${icon(glyph)}</button>`;}
   router?.register('chat-projects',()=>({title:'项目',className:'chat-project-page',headerAction:runtime.projectError?'':projectButton('project-create',null,'新建项目','plus'),body:runtime.projectError?'<p class="sidebar-empty">项目同步失败，请刷新。</p>':`<div class="project-directory">${(runtime.projectCatalog?.projects||[]).map(p=>{const id=escapeAttribute(p.id);return `<section class="project-directory-row"><div class="chat-partition-head"><button class="project-directory-title" type="button" data-action="chat:project-detail" data-id="${id}">${icon('folder')}<span>${escapeHtml(p.name)}</span></button>${projectButton('project-menu',p.id,'项目操作','more')}</div>${runtime.projectMenuId===p.id?`<div class="organization-menu"><button type="button" data-action="chat:project-rename" data-id="${id}">改名</button><button class="danger" type="button" data-action="chat:project-delete" data-id="${id}">移除</button></div>`:''}${runtime.projectPendingDelete===p.id?`<div class="chat-partition-confirm">移除项目？其中的窗口回到普通聊天，正文不会删除。<button type="button" data-action="chat:project-delete-confirm" data-id="${id}">确认</button><button type="button" data-action="chat:project-delete-cancel">取消</button></div>`:''}</section>`;}).join('')||'<p class="sidebar-empty">还没有项目，点击右上角加号新建。</p>'}</div>`}));
   router?.register('chat-project-detail',({id})=>{const p=runtime.projectCatalog?.projects.find(x=>x.id===id);if(!p)return {title:'项目',body:'<p class="sidebar-empty">项目不存在或暂不可用。</p>'};const members=new Set(runtime.projectCatalog.memberships.filter(m=>m.project_id===id).map(m=>m.conversation_id));return {title:p.name,className:'chat-project-page',headerAction:`<div class="project-header-actions">${projectButton('project-new-chat',p.id,'新建聊天','new-chat')}${projectButton('project-settings',p.id,'项目设置','settings')}</div>`,body:`<div id="chatProjectList">${runtime.conversations.filter(c=>members.has(c.id)).map(c=>conversationRow(c,runtime,ROOM_TYPE_LABELS)).join('')}</div>`};});
-  async function organizationName(label, initial=''){return new Promise(resolve=>{const d=document.createElement('dialog');d.className='rikka-import-preview';d.setAttribute('aria-label',label);const title=document.createElement('h3');title.textContent=label;const input=document.createElement('input');input.type='text';input.maxLength=80;input.placeholder='名称（1–80 字符）';input.value=initial;const actions=document.createElement('div');actions.className='rikka-preview-actions';const cancel=document.createElement('button'),save=document.createElement('button');cancel.textContent='取消';save.textContent='保存';actions.append(cancel,save);const done=value=>{d.close();d.remove();resolve(value);};const sync=()=>{save.disabled=!input.value.trim()||/[\r\n\t]/.test(input.value);};cancel.onclick=()=>done(null);save.onclick=()=>done(input.value.trim());d.addEventListener('cancel',e=>{e.preventDefault();done(null);});input.addEventListener('input',sync);d.append(title,input,actions);document.body.append(d);sync();d.showModal();input.focus();});}
+  async function organizationName(label, initial=''){return new Promise(resolve=>{const d=document.createElement('dialog');d.className='rikka-import-preview';d.setAttribute('aria-label',label);const title=document.createElement('h3');title.textContent=label;const input=document.createElement('input');input.type='text';input.maxLength=80;input.placeholder='名称（1–80 字符）';input.value=initial;const actions=document.createElement('div');actions.className='rikka-preview-actions';const cancel=document.createElement('button'),save=document.createElement('button');cancel.textContent='取消';save.textContent='保存';actions.append(cancel,save);const done=value=>{d.close();d.remove();resolve(value);};const sync=()=>{save.disabled=!input.value.trim()||/[\r\n\t]/.test(input.value);};cancel.addEventListener('click',()=>done(null));save.addEventListener('click',()=>done(input.value.trim()));d.addEventListener('cancel',e=>{e.preventDefault();done(null);});input.addEventListener('input',sync);d.append(title,input,actions);document.body.append(d);sync();d.showModal();input.focus();});}
   async function projectAction(action,target) {
     const id=target.dataset.id,base='/api/chat/projects',catalog=runtime.projectCatalog;
     if(action==='project-open'){if(router)await router.open('chat-projects');return;}
@@ -355,16 +361,28 @@ export function createChat({ storage, toast, dogtalk, router }) {
     }catch(error){renderConversationList();await refreshProjectRoute();toast('项目操作失败：'+error.message);}
   }
 
+  function savePartitionLayout(){
+    try { localStorage.setItem(layoutKey,JSON.stringify({order:runtime.partitionOrder,folds:[...runtime.partitionExpanded],externalExpanded:runtime.externalExpanded})); } catch { /* display preference only */ }
+  }
+  function orderedPartitions(partitions){
+    const ranks=new Map(runtime.partitionOrder.map((id,i)=>[id,i]));
+    return [...partitions].sort((a,b)=>(ranks.get(a.id)??Number.MAX_SAFE_INTEGER)-(ranks.get(b.id)??Number.MAX_SAFE_INTEGER));
+  }
   async function partitionAction(action, target) {
     const id = target.dataset.id;
     const base = '/api/chat/partitions';
     const catalog = runtime.partitionCatalog;
     if (!catalog) return;
-    if(action==='partition-manager'){runtime.externalExpanded=!runtime.externalExpanded;renderConversationList();return;}
+    if(action==='partition-manager'){runtime.externalExpanded=!runtime.externalExpanded;savePartitionLayout();renderConversationList();return;}
     if(action==='partition-menu'){runtime.partitionMenuId=runtime.partitionMenuId===id?null:id;renderConversationList();return;}
+    if(action==='partition-order'){
+      const order=orderedPartitions(catalog.partitions).map(p=>p.id),from=order.indexOf(id),to=from+Number(target.dataset.direction);
+      if(from>=0&&to>=0&&to<order.length&&Math.abs(to-from)===1){[order[from],order[to]]=[order[to],order[from]];runtime.partitionOrder=order;savePartitionLayout();}
+      renderConversationList();return;
+    }
     if(action==='partition-import'){runtime.partitionMenuId=null;renderConversationList();return importRikkaHub({defaultPartition:id||null,preferExternal:true});}
     if (action === 'partition-toggle') {
-      runtime.partitionExpanded.set(id, target.getAttribute('aria-expanded') !== 'true');
+      runtime.partitionExpanded.set(id, target.getAttribute('aria-expanded') !== 'true');savePartitionLayout();
       renderConversationList(); return;
     }
     if (action === 'partition-delete-cancel') {
@@ -386,14 +404,14 @@ export function createChat({ storage, toast, dogtalk, router }) {
       } else if (action === 'partition-delete-confirm') {
         if (runtime.partitionPendingDelete !== id) return;
         await requestJson(`${base}/${encodeURIComponent(id)}`, { method: 'DELETE' });
-        runtime.partitionExpanded.delete(id);
+        runtime.partitionExpanded.delete(id);runtime.partitionOrder=runtime.partitionOrder.filter(x=>x!==id);
         runtime.partitionPendingDelete = null;
       } else if (action === 'partition-move') {
         const destination = target.value || null;
         await requestJson(base + '/membership', { method: 'PUT', body: JSON.stringify({ conversation_id: id, partition_id: destination }) });
         if (destination) runtime.partitionExpanded.set(destination, true);
       } else return;
-      runtime.partitionMenuId=null;await fetchConversations();
+      runtime.partitionMenuId=null;savePartitionLayout();await fetchConversations();
       renderConversationList();
       if (runtime.partitionError) toast('操作已提交，但分区刷新失败，请重新刷新。');
     } catch (error) {
@@ -419,7 +437,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
       if(!selection)return;
       if(runtime.generation||runtime.finalizing)throw new Error('请先结束当前回复。');
       const summary=await importRikkaHubPackage(selection,(i,n)=>setStatus(`正在迁入第 ${i}/${n} 个窗口…`,'loading'));
-      if(summary.partitionId)runtime.partitionExpanded.set(summary.partitionId,true);
+      if(summary.partitionId){runtime.partitionExpanded.set(summary.partitionId,true);savePartitionLayout();}
       try{await fetchConversations();renderConversationList();setStatus('');}catch{setStatus('导入结果已返回，但窗口列表刷新失败，请手动刷新。','error');}
       showRikkaHubImportResult(summary);
     }catch(error){setStatus(`RikkaHub 导入失败：${error.message}`,'error');toast(`RikkaHub 导入失败：${error.message}`);}
