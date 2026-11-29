@@ -1,3 +1,4 @@
+import {readHistoryTransport} from './chat-history-transport.js';
 import { isChatProjectPath, routeChatProjects } from './chat-projects.js';
 import { isChatPartitionPath, routeChatPartitions } from './chat-partitions.js';
 import {isDreamTidePath,routeDreamTide} from './dream-tide-api.js';
@@ -195,6 +196,7 @@ async function attachments(request, env, pathname) {
 }
 
 async function history(request, env) {
+  if(request.method==='GET'&&new URL(request.url).searchParams.has('view'))return readHistoryTransport(request,env.COAST_CHAT_DB);
   const conversationId = sanitizeId(new URL(request.url).searchParams.get('conversation_id') || '', 'conversation');
   if (request.method === 'GET') {
     const {state,revision}=await readConversationState(env.COAST_CHAT_DB,conversationId,{withRevision:true});

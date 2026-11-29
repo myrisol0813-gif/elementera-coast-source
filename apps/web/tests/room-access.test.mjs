@@ -293,4 +293,40 @@ for(const [surface,conversation,mode,expected] of [['main_chat',main,'off',true]
   assert.equal(stored.revision,fresh.body.history_revision);
   assert.equal(stored.state.turns.length,f.turn_count);
   assert.equal(Object.hasOwn(stored.state,'history_revision'),false);
+
+  // Same authenticated history route, additive versioned transport views.
+  const view=async(q)=>routeChatApi(new Request(url+'&'+new URLSearchParams(q)),env);
+  const pages=[];let before=null,firstPage;
+  do{
+    const response=await view({view:'page',limit:'100',...(before===null?{}:{before:String(before),revision:fresh.body.history_revision})});
+    assert.equal(response.status,200);
+    assert.match(response.headers.get('Cache-Control'),/no-store/);
+    const p=await response.json();firstPage??=p;
+    assert.equal(p.history_revision,fresh.body.history_revision);
+    assert.equal(p.total_turns,f.turn_count);pages.unshift(...p.turns);before=p.next_before;
+  }while(before!==null);
+  assert.equal(pages.length,f.turn_count);assert.deepEqual(pages.map(t=>t.turn_id),turns.map(t=>t.id));
+  const {digestBytes}=await import('../functions/coast-archive-v2-chunks.js');
+  const selected=pages.at(-1),q={revision:fresh.body.history_revision,turn_id:selected.turn_id};
+  const manifestResponse=await view({...q,view:'manifest'});assert.equal(manifestResponse.status,200);
+  const manifest=await manifestResponse.json();
+  assert.equal(manifest.sha256,selected.sha256);
+  const rebuilt=new Uint8Array(manifest.byte_length);
+  for(let i=0;i<manifest.part_hashes.length;i++){
+    const part=await view({...q,view:'part',part_index:String(i)});
+    assert.equal(part.status,200);assert.match(part.headers.get('Cache-Control'),/no-store/);
+    const bytes=new Uint8Array(await part.arrayBuffer());
+    assert.ok(bytes.length<=manifest.part_bytes);
+    assert.equal(await digestBytes(bytes),manifest.part_hashes[i]);
+    rebuilt.set(bytes,i*manifest.part_bytes);
+  }
+  assert.equal(await digestBytes(rebuilt),manifest.sha256);
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(rebuilt)),saved.turns.at(-1));
+  assert.equal((await view({view:'page',before:'100'})).status,400);
+  assert.equal((await view({...q,view:'part',part_index:'-1'})).status,400);
+  assert.equal((await view({...q,view:'manifest',turn_id:'missing'})).status,404);
+  assert.equal((await view({...q,view:'manifest',revision:base})).status,409);
+  assert.equal((await view({view:'unknown'})).status,400);
+  assert.deepEqual((await call()).body.history,saved);
+
 }
