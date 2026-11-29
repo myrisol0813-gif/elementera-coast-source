@@ -686,3 +686,35 @@ assert.equal(normalizeServerHistory(retryHistory).turns[0].assistant.variantsByU
   await assert.rejects(()=>pruneIncrementalOperation(db,'migration-disposable',revision,'first'),/invalid_incremental_prune_target/);
   assert.equal(db.database.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='conversation_states'").get().n,0);
 }
+
+{
+  const {readFile}=await import('node:fs/promises');
+  const fixtureBytes=await readFile(new URL('./fixtures/history-contract-v1.json',import.meta.url),'utf8');
+  const f=JSON.parse(fixtureBytes);
+  assert.equal(f.contract_version,1);
+  const turns=Array.from({length:f.turn_count},(_,i)=>({
+    id:'fixture-turn-'+i,user:{active:f.expected.active_user,variants:f.user_variants.map((content,j)=>({id:'fixture-u-'+i+'-'+j,content,created_at:f.updated_at}))},
+    assistant:{activeByUserVariant:{0:0,1:f.expected.active_assistant},variantsByUserVariant:Object.fromEntries(f.assistant_variants.map((content,j)=>[String(j),[{id:'fixture-a-'+i+'-'+j,content,created_at:f.updated_at}]]))}
+  }));
+  const history={version:f.history_version,updated_at:f.updated_at,turns};
+  const normalized=normalizeState(history);
+  assert.equal(normalized.turns.length,f.turn_count);
+  assert.equal(normalized.turns[0].id,f.expected.first_turn);
+  assert.equal(normalized.turns.at(-1).id,f.expected.last_turn);
+  for(const [i,t] of normalized.turns.entries()){
+    assert.equal(activeBranch(t).user.content,f.user_variants[1]);
+    assert.equal(activeBranch(t).assistant.id,'fixture-a-'+i+'-1');
+    assert.deepEqual(t.user.variants.map(v=>v.content),f.user_variants);
+    assert.equal(t.assistant.variantsByUserVariant['0'][0].content,f.assistant_variants[0]);
+    assert.equal(t.assistant.variantsByUserVariant['1'][0].content,f.assistant_variants[1]);
+  }
+  const {planHistorySegments}=await import('../functions/chat-history-shadow.js');
+  const plan=await planHistorySegments(JSON.stringify(history));
+  assert.equal(plan.turns.length,f.turn_count);assert.equal(plan.message_count,f.expected.message_count);
+  assert.deepEqual(plan.turns.map(t=>t.id),turns.map(t=>t.id));
+}
+
+{
+  const {readFile}=await import('node:fs/promises');
+  assert.equal(await readFile(new URL('./fixtures/history-contract-v1.json',import.meta.url),'utf8'),await readFile(new URL('../../android/app/src/test/resources/history-contract-v1.json',import.meta.url),'utf8'),'shared history fixture drift');
+}
