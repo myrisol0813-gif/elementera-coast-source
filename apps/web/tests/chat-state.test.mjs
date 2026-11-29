@@ -299,6 +299,55 @@ assert.equal(normalizeServerHistory(retryHistory).turns[0].assistant.variantsByU
   await discardHistoryShadow(db,'fixture');
   assert.equal(db.database.prepare('SELECT COUNT(*) AS n FROM coast_history_shadow_parts').get().n,0);
   assert.equal(db.database.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='conversation_states'").get().n,0);
+  // The same source bytes are not a generation identity. Rebuild during
+  // verification and during a read: neither old operation may return success.
+  const small=JSON.stringify({version:4,turns:[turn(0)]});
+  const raceId='epoch-fixture';
+  const smallPlan=await beginHistoryShadow(db,raceId,small);
+  await stageHistoryShadowPart(db,raceId,small,0,0);
+  const originalPrepare=db.prepare.bind(db);
+  const rebuild=async()=>{
+    await discardHistoryShadow(db,raceId);
+    await beginHistoryShadow(db,raceId,small);
+    await stageHistoryShadowPart(db,raceId,small,0,0);
+    await verifyHistoryShadow(db,raceId,small);
+  };
+  let injected=false;
+  db.prepare=sql=>{
+    const statement=originalPrepare(sql);
+    if(!injected&&sql.startsWith('INSERT INTO coast_history_shadow_verified')){
+      const bind=statement.bind.bind(statement);
+      statement.bind=(...params)=>{
+        const bound=bind(...params),run=bound.run.bind(bound);
+        bound.run=async()=>{injected=true;await rebuild();return run();};
+        return bound;
+      };
+    }
+    return statement;
+  };
+  try{
+    await assert.rejects(()=>verifyHistoryShadow(db,raceId,small),/shadow_verification_unconfirmed/);
+    assert.equal(injected,true);
+    assert.equal((await readHistoryShadowPage(db,raceId,{revision:smallPlan.source_revision})).turns.length,1);
+  }finally{db.prepare=originalPrepare;}
+  injected=false;
+  db.prepare=sql=>{
+    const statement=originalPrepare(sql);
+    if(!injected&&sql.startsWith('SELECT data FROM coast_history_shadow_parts')){
+      const bind=statement.bind.bind(statement);
+      statement.bind=(...params)=>{
+        const bound=bind(...params),first=bound.first.bind(bound);
+        bound.first=async()=>{const value=await first();injected=true;await rebuild();return value;};
+        return bound;
+      };
+    }
+    return statement;
+  };
+  try{
+    await assert.rejects(()=>readHistoryShadowTurn(db,raceId,smallPlan.source_revision,'turn-0'),/shadow_epoch_changed/);
+    assert.equal(injected,true);
+  }finally{db.prepare=originalPrepare;}
+  await discardHistoryShadow(db,raceId);
   const huge=JSON.stringify({version:4,turns:[turn(0,'潮🌊'.repeat(320000))]});
   assert.ok(new TextEncoder().encode(huge).length>2*1024*1024);
   const bigPlan=await beginHistoryShadow(db,'large-fixture',huge);
