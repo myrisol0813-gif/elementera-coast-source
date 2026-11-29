@@ -19,9 +19,10 @@ function attachmentCard(attachment, conversationId, { pending = false, stickerSi
   const name = escapeHtml(attachment.name || '附件');
   const meta = escapeHtml(`${attachment.mime || '文件'} · ${sizeLabel(attachment.size)}`);
   const url = attachmentUrl(conversationId, attachment.id);
-  const isSticker=!pending&&attachment.type==='image'&&Boolean(attachment.sticker_delivery?.sticker_id);
+  const raster=attachment.type==='image'&&['image/png','image/jpeg','image/webp','image/gif','image/bmp'].includes(String(attachment.mime||'').toLowerCase());
+  const isSticker=!pending&&raster&&Boolean(attachment.sticker_delivery?.sticker_id);
   if(isSticker)return `<a class="chat-sticker-image" style="--sticker-size:${Number.isSafeInteger(stickerSize)&&stickerSize>=64&&stickerSize<=256?stickerSize:144}px" href="${escapeAttribute(url)}" target="_blank" rel="noopener"><img src="${escapeAttribute(url)}" alt="${name}" loading="lazy"></a>`;
-  const body = attachment.type === 'image'
+  const body = raster
     ? `<img class="chat-attachment-image" src="${escapeAttribute(url)}" alt="${escapeAttribute(attachment.name || '图片附件')}" loading="lazy">`
     : `<span class="chat-attachment-file-icon">${icon('file')}</span>`;
   const text = `<span class="chat-attachment-copy"><strong>${name}</strong><small>${meta}</small></span>`;
@@ -30,7 +31,7 @@ function attachmentCard(attachment, conversationId, { pending = false, stickerSi
     : '';
   const open = pending
     ? `<span class="chat-attachment-card is-pending">${body}${text}${remove}</span>`
-    : `<a class="chat-attachment-card" href="${escapeAttribute(url)}" target="_blank" rel="noopener">${body}${text}</a>`;
+    : `<a class="chat-attachment-card" href="${escapeAttribute(url)}" ${raster?'target="_blank" rel="noopener"':'download'}>${body}${text}</a>`;
   return open;
 }
 
