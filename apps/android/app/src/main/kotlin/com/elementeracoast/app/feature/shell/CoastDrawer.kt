@@ -25,6 +25,9 @@ import androidx.compose.material.icons.filled.MailOutline
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pets
 import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Today
 import androidx.compose.material3.HorizontalDivider
@@ -48,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,6 +85,12 @@ internal fun CoastDrawer(
     onCycleTheme: () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
+    var sideRoomsExpanded by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state.activeRoomType, state.activeFeature) {
+        if (state.activeFeature == null && (state.activeRoomType == RoomType.Radio || state.activeRoomType == RoomType.Lighthouse)) {
+            sideRoomsExpanded = true
+        }
+    }
     val context = LocalContext.current
     val repository = remember(context.applicationContext) {
         SideRoomsRepository.production(context.applicationContext)
@@ -224,17 +234,27 @@ internal fun CoastDrawer(
                 }
                 item {
                     DrawerEntry(
-                        Icons.Default.Radio,
-                        RoomType.Radio.drawerLabel,
-                        state.activeRoomType == RoomType.Radio && state.activeFeature == null && state.activeConversationId.isBlank()
-                    ) { onOpenRoomType(RoomType.Radio) }
+                        Icons.Default.Forum,
+                        "多功能副聊天室",
+                        !sideRoomsExpanded && state.activeFeature == null && state.activeRoomType != RoomType.Main,
+                        expanded = sideRoomsExpanded
+                    ) { sideRoomsExpanded = !sideRoomsExpanded }
                 }
-                item {
-                    DrawerEntry(
-                        Icons.Default.MailOutline,
-                        RoomType.Lighthouse.drawerLabel,
-                        state.activeRoomType == RoomType.Lighthouse && state.activeFeature == null && state.activeConversationId.isBlank()
-                    ) { onOpenRoomType(RoomType.Lighthouse) }
+                if (sideRoomsExpanded) {
+                    item {
+                        Column(modifier = Modifier.padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            DrawerEntry(
+                                Icons.Default.Radio,
+                                RoomType.Radio.drawerLabel,
+                                state.activeRoomType == RoomType.Radio && state.activeFeature == null
+                            ) { onOpenRoomType(RoomType.Radio) }
+                            DrawerEntry(
+                                Icons.Default.MailOutline,
+                                RoomType.Lighthouse.drawerLabel,
+                                state.activeRoomType == RoomType.Lighthouse && state.activeFeature == null
+                            ) { onOpenRoomType(RoomType.Lighthouse) }
+                        }
+                    }
                 }
                 item {
                     DrawerEntry(
@@ -452,6 +472,7 @@ private fun DrawerEntry(
     title: String,
     selected: Boolean,
     subtitle: String? = null,
+    expanded: Boolean? = null,
     onClick: () -> Unit
 ) {
     Row(
@@ -494,6 +515,14 @@ private fun DrawerEntry(
                     )
                 )
             }
+        }
+        if (expanded != null) {
+            Icon(
+                if (expanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,
+                contentDescription = if (expanded) "收起副聊天室" else "展开副聊天室",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }
