@@ -1,6 +1,8 @@
 import { escapeAttribute, escapeHtml } from './dom.js';
 
 const DANGER_ACTIONS = Object.freeze({
+  'chat:project-delete': Object.freeze({title:'移除项目？',message:'项目内的窗口会回到普通聊天，正文、附件和历史记录不会删除。',confirmText:'移除项目',cancelText:'取消',dangerLevel:'warning'}),
+  'chat:partition-delete': Object.freeze({title:'移除分区？',message:'分区中的窗口会回到普通聊天，正文、附件和历史记录不会删除。',confirmText:'移除分区',cancelText:'取消',dangerLevel:'warning'}),
   'settings:logout': Object.freeze({
     title: '退出前端账号？',
     message: '确认后会清除当前登录态并回到登录页面。聊天、记忆与前端数据不会被删除。',
