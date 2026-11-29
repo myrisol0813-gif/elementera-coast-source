@@ -87,6 +87,7 @@ export function auditFullArchiveCompleteness(archive) {
 }
 
 export function createSettings({ storage, shell, chat, router, toast, memory, daily, dogtalk }) {
+  let logoutPending=false;
   const preferences = () => storage.read().preferences;
   const transfer = createTransferSettings({ router, toast, chat, storage });
 
@@ -337,7 +338,15 @@ export function createSettings({ storage, shell, chat, router, toast, memory, da
       return;
     }
     if (name === 'logout') {
-      globalThis.location.assign('/logout');
+      if(logoutPending)return;
+      logoutPending=true;
+      try{
+        const receipt=await requestJson('/logout',{method:'POST'});
+        if(receipt.logged_out!==true)throw new Error('logout_unconfirmed');
+        globalThis.location.replace('/login');
+      }catch{
+        toast('尚未确认服务器退出，请联网后重试。聊天与记忆不会被删除。',5200);
+      }finally{logoutPending=false;}
       return;
     }
     if (name === 'export-v2') {
