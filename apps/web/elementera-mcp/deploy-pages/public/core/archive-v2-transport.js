@@ -7,6 +7,7 @@ const objects=(id)=>sessions+'/'+segment(id)+'/objects';
 const object=(id,hash)=>objects(id)+'/'+segment(hash);
 export const archiveV2Transport=Object.freeze({
   capabilities:()=>requestJson(base),
+  restoreCapacity:(manifest,kind,id)=>requestJson(base+'/restore-capacity',{method:'POST',body:JSON.stringify({manifest,kind,id})}),
   recordPage:(module,cursor='',limit=20)=>requestJson(base+'/records/'+segment(module)+'?'+new URLSearchParams({cursor,limit})),
   detailPage:(kind,cursor='',limit=20)=>requestJson(base+'/details/'+segment(kind)+'?'+new URLSearchParams({cursor,limit})),
   chat:id=>requestJson(base+'/records/chat/'+segment(id)),
