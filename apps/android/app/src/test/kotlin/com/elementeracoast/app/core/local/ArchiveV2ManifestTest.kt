@@ -15,7 +15,8 @@ class ArchiveV2ManifestTest {
         assertEquals(3L,ArchiveV2Manifests.validate(m).bytes)
         assertTrue(runCatching { ArchiveV2Manifests.validate(m.copy(records=listOf(record.copy(dependencies=listOf("chat/missing"))))) }.isFailure)
         assertTrue(runCatching { ArchiveV2Manifests.validate(m.copy(objects=listOf(o,o))) }.isFailure)
-        assertTrue(runCatching { ArchiveV2Manifests.validate(m.copy(modules=coverage.dropLast(1))) }.isFailure)
+        assertFalse(ArchiveV2Manifests.validate(m.copy(modules=coverage.filter{it.module!="chat_layout"})).declaredComplete)
+        assertTrue(runCatching { ArchiveV2Manifests.validate(m.copy(modules=coverage.filter{it.module!="calendar"})) }.isFailure)
     }
     @Test fun selectedChatExcludesUnrelatedBookAndIncludesOnlyLinkedMedia(){
         fun obj(n:Int):ArchiveV2Object {
