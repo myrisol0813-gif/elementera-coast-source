@@ -1,6 +1,7 @@
 import { API, requestJson } from '../core/api.js';
 import { q, qa, sanitizeId, escapeHtml, escapeAttribute } from '../core/dom.js';
 import { icon } from '../core/icons.js';
+import { confirmDanger } from '../core/danger.js';
 import { activeMessages, createState, flatMessagesToState, normalizeState } from './chat-state.js';
 import { createChatActions } from './chat/chat-actions.js';
 import { createChatAttachments } from './chat/chat-attachments.js';
@@ -309,7 +310,8 @@ export function createChat({ storage, toast, dogtalk, router }) {
     if(action==='recovery-resume'){
       let entries;
       try{entries=runtime.historyRecovery.list(id);}catch{return toast('恢复区无法读取，未丢弃任何记录。');}
-      if(!confirm('确认已经保存恢复副本？继续将丢弃此窗口当前未确认的本机副本，并重新读取正式记录。不会重发消息或覆盖服务器。'))return;
+      if(!await confirmDanger({title:'读取正式记录？',message:'请确认已保存恢复副本。继续将丢弃此次观察到的本机副本，重新读取服务器记录，不会重新生成或覆盖服务器。',confirmText:'读取正式记录',cancelText:'取消'}))return;
+      if(runtime.currentId!==id||runtime.saveChains.has(id)||runtime.generation||runtime.finalizing||runtime.pendingComposerSend)return;
       try{
         runtime.historyRecovery.discard(id,entries);
         if(runtime.historyRecovery.list(id).length)return toast('检测到另一份新副本，请先处理。');
