@@ -68,7 +68,7 @@ data class CoastBackendGraph(
             val titleRemote = ConversationTitleRemoteDataSource(config, http)
             val reasoning = ReasoningEffortStore.production(context)
             val toolLimit = { com.elementeracoast.app.core.network.TurnToolPolicy.stored(persistence) }
-            val chatRepository = DefaultChatRepository(api, cache, metadataRemote, reasoningStore = reasoning,toolLimit=toolLimit)
+            val chatRepository = DefaultChatRepository(api, cache, metadataRemote, reasoningStore = reasoning,toolLimit=toolLimit,localAuthority=config.localTransport!=null)
             val localSoil=if(config.localTransport!=null)LocalSoilOrganizer(persistence,LocalProviderStore(context),chatGptPlan)else null
             return CoastBackendGraph(
                 auth = DefaultAuthRepository(authStore, api),
