@@ -269,4 +269,25 @@ class LocalCoastTransportTest {
         assertEquals(200,call(a,root+"/"+pid,"DELETE").first)
         assertEquals(404,call(a,key).first)
     }
+
+    @Test fun staleHistoryWriteCannotReplaceNewLocalRecord(){
+        val store=MemoryLocalPersistence()
+        val first=client(store);val second=client(store)
+        val cid=call(first,"/api/chat/conversations","POST").second.getValue("conversation").jsonObject.getValue("id").jsonPrimitive.content
+        val path="/api/chat/history?conversation_id="+cid
+        fun revision(c:OkHttpClient)=call(c,path).second.getValue("history").jsonObject.getValue("history_revision").jsonPrimitive.content
+        fun put(c:OkHttpClient,base:String,content:String):Int{
+            val body=buildJsonObject{putJsonArray("turns"){add(buildJsonObject{put("id","turn");putJsonObject("user"){putJsonArray("variants"){add(buildJsonObject{put("id","user");put("content",content)})}}})}}.toString()
+            val request=Request.Builder().url("https://"+LocalCoastTransport.HOST+path).header("X-Coast-Base-Revision",base).put(body.toRequestBody(mime)).build()
+            return c.newCall(request).execute().use{it.code}
+        }
+        val old=revision(first);assertEquals(old,revision(second))
+        assertEquals(200,put(first,old,"first saved"))
+        val fresh=revision(second);assertNotEquals(old,fresh)
+        assertEquals(409,put(second,old,"stale replacement"))
+        assertTrue(call(second,path).second.toString().contains("first saved"))
+        assertEquals(fresh,revision(second))
+        assertEquals(200,put(second,fresh,"explicit new edit"))
+        assertTrue(call(first,path).second.toString().contains("explicit new edit"))
+    }
 }
