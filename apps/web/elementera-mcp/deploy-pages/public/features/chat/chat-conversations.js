@@ -178,7 +178,7 @@ export function createChatConversations({
     const conflictError=()=>Object.assign(new Error('历史版本冲突；本地未保存记录仍在当前页面，请先复制保留。'),{type:'history_changed',status:409});
     const next=(previous?(initialRevision?previous:previous.catch(()=>undefined)):Promise.resolve()).then(async prior=>{
       if(runtime.deletedIds.has(conversationId))return;
-      if(journalError)throw Object.assign(new Error('本机恢复区不可写；本次未发起保存，请先导出记录。'),{type:'history_recovery_unavailable',status:507});
+      if(journalError)throw Object.assign(new Error('这台设备无法暂存聊天，本次没有提交保存，请先下载聊天备份。'),{type:'history_recovery_unavailable',status:507});
       if(runtime.historyConflicts?.has(conversationId))throw conflictError();
       if(initialRevision&&prior?.revision&&initialRevision!==prior.revision&&initialRevision!==prior.lineage)throw conflictError();
       const baseRevision=initialRevision?(prior?.revision||initialRevision):null;
@@ -192,7 +192,7 @@ export function createChatConversations({
       const current=runtime.histories.get(conversationId);
       if(saved.history&&current===snapshot)setHistory(conversationId,saved.history);
       else if(revision&&current?.history_revision===baseRevision)current.history_revision=revision;
-      if(ticket&&revision){try{runtime.historyRecovery.confirm(conversationId,ticket);}catch{runtime.historyConflicts?.set(conversationId,{durable:true});if(runtime.currentId===conversationId)setComposerReady(false,'恢复区尚未清理，请检查。');}}
+      if(ticket&&revision){try{runtime.historyRecovery.confirm(conversationId,ticket);}catch{runtime.historyConflicts?.set(conversationId,{durable:true});if(runtime.currentId===conversationId)setComposerReady(false,'暂存记录尚未清理，请检查聊天备份。');}}
       if(runtime.currentId===conversationId)setStatus('');
       return {revision,lineage:prior?.lineage||initialRevision};
     }).catch(async error=>{
@@ -200,7 +200,7 @@ export function createChatConversations({
         runtime.historyConflicts?.set(conversationId,{durable:!!ticket});
         if(runtime.currentId===conversationId&&!runtime.deletedIds.has(conversationId)){
           setComposerReady(false,'存在尚未保存的冲突记录，请先复制保留。');
-          setStatus(ticket?'聊天保存未确认；恢复副本保存在本机，请先导出再处理。':'聊天保存未确认；恢复副本未能落盘，请勿关闭页面，先导出。','error');
+          setStatus(ticket?'聊天可能没有保存成功，已在这台设备上暂存，请先下载聊天备份。':'聊天可能没有保存成功，暂存也未能确认。请先下载聊天备份，不要关闭或刷新页面。','error');
         }
       }else if(runtime.currentId===conversationId&&!runtime.deletedIds.has(conversationId)){
         if(!initialRevision&&['image_pending','image_history_changed','history_changed','wake_history_changed'].includes(error.type))try{const fresh=await requestJson(`${API.history}?conversation_id=${encodeURIComponent(conversationId)}`);setHistory(conversationId,fresh.history);renderMessages(conversationId);}catch{}
@@ -250,7 +250,7 @@ export function createChatConversations({
   }
 
   async function deleteConversation(conversationId) {
-    if(runtime.historyConflicts?.has(conversationId)||(runtime.historyRecovery?.list(conversationId)||[]).length){toast('这个窗口仍有未确认记录，请先处理本机恢复副本。');return;}
+    if(runtime.historyConflicts?.has(conversationId)||(runtime.historyRecovery?.list(conversationId)||[]).length){toast('这个窗口还有可能未保存的聊天，请先下载备份并处理恢复提示。');return;}
     if (runtime.generation?.conversationId === conversationId || runtime.pendingComposerSend === conversationId || runtime.finalizingConversationId === conversationId) {
       toast('这个窗口仍有未结束的生成任务，请先停止或等待完成。'); return;
     }
