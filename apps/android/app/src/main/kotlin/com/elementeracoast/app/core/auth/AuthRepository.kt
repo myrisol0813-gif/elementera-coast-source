@@ -52,8 +52,8 @@ class DefaultAuthRepository(
 
     override suspend fun logout() {
         val session = store.load()
-        runCatching { api.logout(session) }
-        store.clear()
+        api.logout(session)
+        if (store.load() == session) store.clear()
     }
 
     override fun current(): AuthSession? = store.load()
