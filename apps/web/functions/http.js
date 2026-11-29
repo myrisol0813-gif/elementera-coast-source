@@ -64,7 +64,7 @@ const LOG_CODES=new Set([
 ]);
 const LOG_SCOPES=new Set([
   'mailbox-api','owner-mailbox-api','chat-api','memory-api','daily-api',
-  'daily-myri-comment','daily-myri-comment-stream','voice-api','calendar-api',
+  'daily-model-partner-comment','daily-model-partner-comment-stream','voice-api','calendar-api',
   'transfer','coast-vault-api','cross-window-api','dogtalk-api','rikkahub-api',
   'tidal-library','workbench-api','archive_v2','model-metadata:save',
   'model-metadata:save-fallback','model-metadata:delete-conversation'
