@@ -153,3 +153,5 @@
 
 .chat-project-area { margin-bottom: 12px; padding: 4px 0; }
 .chat-project-section { margin-top: 5px; border-radius: 10px; background: var(--surface-soft); padding: 3px; }
+
+.rikka-import-preview textarea { display:block; width:100%; box-sizing:border-box; min-height:12em; resize:vertical; font:inherit; padding:10px; border-radius:10px; }

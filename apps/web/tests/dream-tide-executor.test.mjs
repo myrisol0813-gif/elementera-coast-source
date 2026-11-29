@@ -80,6 +80,7 @@ test('explicit autonomous modules and ordinary registered reading, independent l
     n++;const wire=JSON.stringify(payload.messages);
     if(n===1){
       assert.ok(wire.includes('explicit-custom-fixture'));assert.ok(wire.includes('未取得设备'));
+    assert.ok(JSON.stringify(payload).includes('wake-project-fixture'));
       const names=payload.tools.map(t=>t.function.name);
       assert.ok(names.includes('library_read')&&names.includes('library_write')&&names.includes('calendar_list'));
       assert.ok(!names.includes('memory_search')&&!names.includes('independent_web_search')&&!names.includes('read_mystic_dogtalk'));

@@ -281,6 +281,30 @@ export function createChat({ storage, toast, dogtalk }) {
     toast,
   });
 
+  async function editProjectSettings(id) {
+    const url='/api/chat/projects/'+encodeURIComponent(id)+'/settings';
+    const {settings}=await requestJson(url);
+    if(!settings||settings.project_id!==id)throw Error('未读取到项目设置。');
+    const d=document.createElement('dialog');d.className='rikka-import-preview';d.setAttribute('aria-label','项目自定义');
+    const el=(tag,text)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;return n;};
+    const heading=el('h3','项目设置 · '+settings.name);
+    const note=el('p','仅影响此项目所属窗口之后的生成，不改写全局自定义、画像或已发生的对话。');
+    const label=el('label','自定义指令模式'),mode=el('select');
+    mode.setAttribute('aria-label','自定义指令模式');
+    for(const [v,t] of [['inherit','继承全局，再追加项目指令'],['project_only','仅使用项目指令']]){const o=el('option',t);o.value=v;mode.append(o);}
+    mode.value=settings.instruction_mode;
+    const text=el('textarea');text.value=settings.instructions||'';text.rows=12;text.maxLength=12000;text.setAttribute('aria-label','项目自定义指令');text.placeholder='这个项目里的模型应当知道什么？';
+    const count=el('p'),error=el('p');error.setAttribute('role','alert');
+    const row=el('div');row.className='rikka-preview-actions';const cancel=el('button','取消'),save=el('button','保存');cancel.type=save.type='button';row.append(cancel,save);
+    let busy=false,changed=false;
+    const sync=()=>{count.textContent=text.value.length+' / 12000 字符；完整正文参与上下文预算。';save.disabled=busy||text.value.length>12000||(mode.value==='project_only'&&!text.value.trim());cancel.disabled=busy;mode.disabled=text.disabled=busy;};
+    const finish=()=>{if(!busy){d.close();d.remove();}};
+    text.addEventListener('input',()=>{changed=true;sync();});mode.addEventListener('change',()=>{changed=true;sync();});
+    cancel.addEventListener('click',()=>{if(!changed||confirm('放弃未保存的项目设置？'))finish();});d.addEventListener('cancel',e=>{e.preventDefault();if(!busy&&(!changed||confirm('放弃未保存的项目设置？')))finish();});
+    save.addEventListener('click',async()=>{if(busy)return;busy=true;sync();error.textContent='';try{const data=await requestJson(url,{method:'PUT',body:JSON.stringify({instructions:text.value,instruction_mode:mode.value})});if(data.settings?.project_id!==id)throw Error('未确认保存。');busy=false;finish();toast('项目自定义已保存，下次生成时生效。');}catch(e){busy=false;sync();error.textContent=e.message||'保存失败，请重试。';}});
+    d.append(heading,note,label,mode,text,count,error,row);document.body.append(d);sync();d.showModal();
+  }
+
   async function projectAction(action,target) {
     const id=target.dataset.id,base='/api/chat/projects',catalog=runtime.projectCatalog;
     if(action==='project-toggle'){runtime.projectExpanded.set(id,target.getAttribute('aria-expanded')!=='true');renderConversationList();return;}
@@ -288,6 +312,7 @@ export function createChat({ storage, toast, dogtalk }) {
     if(!catalog||runtime.projectError)return toast('项目服务暂不可用，请刷新。');
     if(action==='project-delete'){runtime.projectPendingDelete=id;renderConversationList();return;}
     try {
+      if(action==='project-settings'){await editProjectSettings(id);return;}
       if(action==='project-create'||action==='project-rename'){
         const current=catalog.projects.find(p=>p.id===id);
         const name=prompt('项目名称（1–80 字符）',current?.name||'');
