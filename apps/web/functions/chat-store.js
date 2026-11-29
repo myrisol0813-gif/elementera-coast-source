@@ -826,8 +826,11 @@ export async function writeLandingExchange(db, id, value = {}) {
     throw new ChatStoreError('invalid_request', '登岛信或模型回复不完整。', 400);
   }
 
-  const state = normalizeState(value.state);
-  await carryArchiveDeskSlips(db, conversationId, state);
+  // A landing reply is an append operation, not a replacement of the
+  // pre-inference history supplied by the caller.
+  const previous=await first(db,'SELECT state_json FROM conversation_states WHERE conversation_id=?',[conversationId]);
+  if(!previous?.state_json)throw new ChatStoreError('conversation_state_missing','聊天记录不存在，未创建替代数据。',409);
+  const state=normalizeState(JSON.parse(previous.state_json));
   const timestamp = nowMs();
   const createdAt = iso(timestamp);
   const turnId = sanitizeId(crypto.randomUUID(), 'landing_turn');
@@ -870,23 +873,26 @@ export async function writeLandingExchange(db, id, value = {}) {
     WHERE conversation_id = ? AND model_id = ?`, [conversationId, modelId]);
   const landingVersion = Number(latest?.version || 0) + 1;
   const landingId = sanitizeId(crypto.randomUUID(), 'landing_letter');
+  const nextJson=JSON.stringify(state);
   const statements = [
+    db.prepare(`UPDATE conversation_states SET state_json=?,updated_at=?
+      WHERE conversation_id=? AND state_json=?
+      AND EXISTS(SELECT 1 FROM conversations WHERE id=? AND user_id=? AND deleted_at IS NULL)
+      AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running')`)
+      .bind(nextJson,timestamp,conversationId,previous.state_json,conversationId,USER_ID,conversationId),
     db.prepare(`INSERT INTO conversation_landing_letters (
       id, conversation_id, model_id, letter_text, letter_hash, assistant_turn_id,
       landing_version, sent_at, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(landingId, conversationId, modelId, letterText, letterHash, turnId, landingVersion, timestamp, timestamp, timestamp),
-    db.prepare(`INSERT INTO conversation_states (conversation_id, state_json, updated_at)
-      VALUES (?, ?, ?)
-      ON CONFLICT(conversation_id) DO UPDATE SET
-        state_json = excluded.state_json,
-        updated_at = excluded.updated_at`)
-      .bind(conversationId, JSON.stringify(state), timestamp),
-    db.prepare(`UPDATE conversations SET updated_at = ?
-      WHERE id = ? AND user_id = ? AND deleted_at IS NULL`)
-      .bind(timestamp, conversationId, USER_ID),
+    ) SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(
+      SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)`)
+      .bind(landingId, conversationId, modelId, letterText, letterHash, turnId, landingVersion, timestamp, timestamp, timestamp,conversationId,nextJson),
+    db.prepare(`UPDATE conversations SET updated_at = MAX(updated_at,?)
+      WHERE id=? AND user_id=? AND deleted_at IS NULL AND EXISTS(
+      SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)`)
+      .bind(timestamp,conversationId,USER_ID,conversationId,nextJson),
   ];
-  await db.batch(statements);
+  const results=await db.batch(statements);
+  if(results[0]?.meta?.changes!==1||results[1]?.meta?.changes!==1)throw new ChatStoreError('history_changed','登岛信保存时历史已变化；未覆盖原记录，也不会自动重新生成。',409);
 
   return {
     state,
