@@ -39,10 +39,8 @@ internal fun ProjectSettingsDialog(repository:SideRoomsRepository,id:String,name
             Text("仅影响此项目之后的生成，不改写全局自定义、画像或历史对话。")
             if(busy&&!loaded)CircularProgressIndicator()
             if(loaded){
-                listOf("inherit" to "继承全局，再追加项目指令","project_only" to "仅使用项目指令").forEach{(key,label)->
-                    Row{RadioButton(selected=mode==key,enabled=!busy,onClick={mode=key;discard=false});MigrationAction(enabled=!busy,onClick={mode=key;discard=false}){Text(label)}}
-                }
-                TextField(instructions,{instructions=it;discard=false},enabled=!busy,minLines=6,maxLines=12,label={Text("项目自定义指令")},modifier=Modifier.fillMaxWidth())
+                MigrationChoice(mode,listOf("inherit" to "继承全局，再追加项目指令","project_only" to "仅使用项目指令"),{mode=it;discard=false},"自定义指令模式",enabled=!busy)
+                MigrationTextField(instructions,{instructions=it;discard=false},"项目自定义指令",enabled=!busy,singleLine=false,minLines=6,maxLines=12)
                 Text(instructions.length.toString()+" / 12000 字符；全文参与上下文预算。",style=MaterialTheme.typography.bodySmall)
                 if(mode=="project_only"&&instructions.isBlank())Text("仅项目模式需要非空指令。",color=MaterialTheme.colorScheme.error)
             }
