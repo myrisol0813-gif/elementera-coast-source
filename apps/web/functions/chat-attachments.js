@@ -126,10 +126,36 @@ export async function ensureChatAttachmentSchema(db) {
     PRIMARY KEY (attachment_id, chunk_index),
     FOREIGN KEY (attachment_id) REFERENCES chat_attachments(id)
   )`);
+  await run(db, `CREATE TABLE IF NOT EXISTS chat_attachment_integrity (
+    attachment_id TEXT PRIMARY KEY,
+    sha256 TEXT NOT NULL,
+    byte_length INTEGER NOT NULL,
+    FOREIGN KEY (attachment_id) REFERENCES chat_attachments(id) ON DELETE CASCADE
+  )`);
   await run(db, 'CREATE INDEX IF NOT EXISTS idx_chat_attachments_conversation ON chat_attachments(conversation_id, created_at DESC)');
   await run(db, 'CREATE INDEX IF NOT EXISTS idx_chat_attachments_turn ON chat_attachments(turn_id)');
   await run(db, 'CREATE INDEX IF NOT EXISTS idx_chat_attachment_chunks_attachment ON chat_attachment_chunks(attachment_id, chunk_index)');
   await run(db, 'INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)', [ATTACHMENT_MIGRATION_ID, nowMs()]);
+}
+
+export async function attachmentDigest(data){
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes(data))),v=>v.toString(16).padStart(2,'0')).join('');
+}
+
+// Optional WHERE guard must be a trusted internal SQL fragment; the hash
+// is computed from source bytes before publication, never from a later read.
+export async function attachmentIntegrityInsert(db,id,data,{guard='',args=[]}={}){
+  const value=bytes(data);
+  const digest=await attachmentDigest(value);
+  return db.prepare('INSERT INTO chat_attachment_integrity (attachment_id,sha256,byte_length) SELECT ?,?,?'+(guard?' WHERE '+guard:'')).bind(id,digest,value.length,...args);
+}
+async function verifyStoredAttachment(db,id,data){
+  const expected=await first(db,'SELECT sha256,byte_length FROM chat_attachment_integrity WHERE attachment_id=?',[id]);
+  // Legacy records have no original trusted fingerprint. Do not invent one.
+  if(!expected)return 'legacy_length_checked';
+  if(!/^[a-f0-9]{64}$/.test(expected.sha256)||expected.byte_length!==data.length||await attachmentDigest(data)!==expected.sha256)
+    throw new ChatAttachmentError('attachment_read_failed','附件原件指纹校验失败，无法读取。',500);
+  return 'sha256_verified';
 }
 
 export async function uploadChatAttachment(db, conversationId, file) {
@@ -169,6 +195,7 @@ export async function uploadChatAttachment(db, conversationId, file) {
     statements.push(db.prepare('INSERT INTO chat_attachment_chunks (attachment_id, chunk_index, data) VALUES (?, ?, ?)')
       .bind(id,index,original.slice(offset,offset+ATTACHMENT_CHUNK_BYTES)));
   }
+  statements.push(await attachmentIntegrityInsert(db,id,original));
   try {
     await db.batch(statements);
     const saved=await getChatAttachmentRecord(db,targetConversationId,id);
@@ -226,7 +253,7 @@ export async function getChatAttachmentRecord(db, conversationId, attachmentId) 
   const inline=bytes(row.data);
   if(!chunks.length){
     if(inline.length!==expected)throw new ChatAttachmentError('attachment_read_failed','附件原件缺失或不完整，无法读取。',500,{expected_bytes:expected,actual_bytes:inline.length});
-    return {...row,data:inline.slice().buffer};
+    return {...row,data:inline.slice().buffer,integrity:await verifyStoredAttachment(db,id,inline)};
   }
   if(inline.length)throw new ChatAttachmentError('attachment_read_failed','附件原件存储形式冲突，无法读取。',500);
   const output = new Uint8Array(expected);
@@ -247,7 +274,7 @@ export async function getChatAttachmentRecord(db, conversationId, attachmentId) 
       actual_bytes: offset,
     });
   }
-  return { ...row, data: output.buffer };
+  return { ...row, data: output.buffer, integrity:await verifyStoredAttachment(db,id,output) };
 }
 
 export async function bindChatAttachmentsToTurn(db, conversationId, turnId, ids = []) {
@@ -486,6 +513,7 @@ export async function saveGeneratedImageOriginal(db,{conversationId,turnId,messa
   const stamp=nowMs();
   const statements=[db.prepare('INSERT INTO chat_attachments (id,conversation_id,turn_id,kind,name,mime,size,data,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(id,conversationId,turnId,'image',name,generated.mime,generated.bytes.length,new Uint8Array(),stamp,stamp)];
   for(let i=0;i<generated.bytes.length;i+=ATTACHMENT_CHUNK_BYTES)statements.push(db.prepare('INSERT INTO chat_attachment_chunks (attachment_id,chunk_index,data) VALUES (?,?,?)').bind(id,Math.floor(i/ATTACHMENT_CHUNK_BYTES),generated.bytes.slice(i,i+ATTACHMENT_CHUNK_BYTES)));
+  statements.push(await attachmentIntegrityInsert(db,id,generated.bytes));
   const provenance={message_id:messageId,provider:'openrouter',requested_model:generated.requested_model,prompt:generated.prompt};
   if(typeof generated.reported_model==='string'&&model.test(generated.reported_model))provenance.reported_model=generated.reported_model;
   if(typeof generated.cost_usd==='number'&&Number.isFinite(generated.cost_usd)&&generated.cost_usd>=0)provenance.cost_usd=generated.cost_usd;
@@ -506,6 +534,7 @@ export async function saveGeneratedImageOriginal(db,{conversationId,turnId,messa
     const guard='EXISTS (SELECT 1 FROM conversation_states s JOIN conversations c ON c.id=s.conversation_id WHERE s.conversation_id=? AND s.state_json=? AND c.deleted_at IS NULL) AND '+cap.sql;
     const guarded=[db.prepare('INSERT INTO chat_attachments (id,conversation_id,turn_id,kind,name,mime,size,data,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE '+guard).bind(id,conversationId,turnId,'image',name,generated.mime,generated.bytes.length,new Uint8Array(),stamp,stamp,conversationId,expected,...cap.args)];
     for(let i=0;i<generated.bytes.length;i+=ATTACHMENT_CHUNK_BYTES)guarded.push(db.prepare('INSERT INTO chat_attachment_chunks (attachment_id,chunk_index,data) SELECT ?,?,? WHERE '+guard).bind(id,Math.floor(i/ATTACHMENT_CHUNK_BYTES),generated.bytes.slice(i,i+ATTACHMENT_CHUNK_BYTES),conversationId,expected,...cap.args));
+    guarded.push(await attachmentIntegrityInsert(db,id,generated.bytes,{guard,args:[conversationId,expected,...cap.args]}));
     guarded.push(db.prepare('UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=? AND EXISTS (SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND '+cap.sql).bind(encoded,stamp,conversationId,expected,conversationId,...cap.args));
     guarded.push(db.prepare('UPDATE conversations SET updated_at=? WHERE id=? AND deleted_at IS NULL AND EXISTS (SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)').bind(stamp,conversationId,conversationId,encoded));
     const results=await db.batch(guarded);
