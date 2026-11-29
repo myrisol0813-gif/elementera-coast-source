@@ -344,6 +344,7 @@ internal fun CoastDrawer(
                     PartitionConversationList(
                         repository = repository,
                         drawerOpen = drawerOpen,
+                        localMode = state.localMode,
                         onSnackbar = onSnackbar,
                         onRefresh = onRefresh,
                         projectOperationsEnabled = !state.isStreaming && !state.isFinalizing && !state.historyLoading && !state.attachmentUploading,
@@ -494,17 +495,25 @@ private fun decodeDrawerPartitions(value:JsonObject,project:Boolean=false):Drawe
 
 @Composable
 private fun PartitionConversationList(
-    repository:SideRoomsRepository,drawerOpen:Boolean,onSnackbar:(String)->Unit,onRefresh:()->Unit,projectOperationsEnabled:Boolean,
+    repository:SideRoomsRepository,drawerOpen:Boolean,localMode:Boolean,onSnackbar:(String)->Unit,onRefresh:()->Unit,projectOperationsEnabled:Boolean,
     conversations:List<ConversationSummary>,query:String,activeConversationId:String,featureActive:Boolean,
     onSelectConversation:(String)->Unit,onRenameConversation:(String,String)->Unit,onDeleteConversation:(String)->Unit
 ){
     val scope=rememberCoroutineScope()
+    val context=LocalContext.current
+    val layoutPrefs=remember(context.applicationContext,localMode){
+        context.applicationContext.getSharedPreferences(if(localMode)"coast_drawer_layout_local_v1" else "coast_drawer_layout_online_v1",android.content.Context.MODE_PRIVATE)
+    }
+    val savedLayout=remember(layoutPrefs){
+        runCatching{kotlinx.serialization.json.Json.parseToJsonElement(layoutPrefs.getString("layout","{}")?:"{}") as JsonObject}.getOrElse{JsonObject(emptyMap())}
+    }
+    var partitionOrder by remember(layoutPrefs){mutableStateOf((savedLayout["order"] as? JsonArray).orEmpty().mapNotNull{(it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull})}
     var catalog by remember(repository){mutableStateOf<DrawerPartitionCatalog?>(null)}
     var projectCatalog by remember(repository){mutableStateOf<DrawerPartitionCatalog?>(null)}
     var projectFailed by remember(repository){mutableStateOf(false)}
     var projectPage by rememberSaveable { mutableStateOf(false) }
     var projectDetailId by rememberSaveable { mutableStateOf<String?>(null) }
-    var externalExpanded by rememberSaveable { mutableStateOf(false) }
+    var externalExpanded by remember(layoutPrefs){mutableStateOf((savedLayout["externalExpanded"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull=="true")}
     var partitionImportTarget by remember(repository){mutableStateOf<String?>(null)}
     var importRequest by remember(repository){mutableStateOf(0)}
     var projectEdit by remember(repository){mutableStateOf<DrawerPartition?>(null)}
@@ -515,7 +524,15 @@ private fun PartitionConversationList(
     var projectSettings by remember(repository){mutableStateOf<DrawerPartition?>(null)}
     var failed by remember(repository){mutableStateOf(false)}
     var busy by remember(repository){mutableStateOf(false)}
-    var folds by remember(repository){mutableStateOf<Map<String,Boolean>>(emptyMap())}
+    var folds by remember(layoutPrefs){mutableStateOf((savedLayout["folds"] as? JsonObject).orEmpty().mapNotNull{(id,value)->(value as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull()?.let{id to it}}.toMap())}
+    LaunchedEffect(layoutPrefs,partitionOrder,folds,externalExpanded){
+        val value=JsonObject(mapOf(
+            "order" to JsonArray(partitionOrder.map{ kotlinx.serialization.json.JsonPrimitive(it) }),
+            "folds" to JsonObject(folds.mapValues{ kotlinx.serialization.json.JsonPrimitive(it.value) }),
+            "externalExpanded" to kotlinx.serialization.json.JsonPrimitive(externalExpanded)
+        ))
+        layoutPrefs.edit().putString("layout",value.toString()).apply()
+    }
     var edit by remember(repository){mutableStateOf<DrawerPartition?>(null)}
     var editOpen by remember(repository){mutableStateOf(false)}
     var draft by remember(repository){mutableStateOf("")}
@@ -567,7 +584,16 @@ private fun PartitionConversationList(
                     onProject=if(projectEnabled&&c.roomType==RoomType.Main){{projectMove=c}}else null)
             }
         }
-        current.parts.forEach{part->
+        val ranks=partitionOrder.withIndex().associate{it.value to it.index}
+        val ordered=current.parts.sortedBy{ranks[it.id]?:Int.MAX_VALUE}
+        fun shiftPartition(index:Int,direction:Int){
+            val to=index+direction
+            if(to !in ordered.indices)return
+            val ids=ordered.map{it.id}.toMutableList()
+            val moved=ids.removeAt(index);ids.add(to,moved)
+            partitionOrder=ids
+        }
+        ordered.forEachIndexed{index,part->
             androidx.compose.runtime.key(part.id){
                 val items=filtered.filter{current.memberships[it.id]==part.id&&it.roomType==RoomType.Main&&it.id !in assignedProjects}
                 val expanded=query.isNotBlank()||(folds[part.id]?:items.any{it.id==activeConversationId})
@@ -578,7 +604,9 @@ private fun PartitionConversationList(
                         Text(part.name,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.bodyMedium)
                         Icon(if(expanded)Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,if(expanded)"收起分区" else "展开分区",modifier=Modifier.size(18.dp))
                     }
-                    OrganizationMenu(enabled=enabled,onRename={edit=part;draft=part.name;editOpen=true},onRemove={remove=part},onImport=if(projectOperationsEnabled){{partitionImportTarget=part.id;importRequest++}}else null)
+                    OrganizationMenu(enabled=enabled,onRename={edit=part;draft=part.name;editOpen=true},onRemove={remove=part},onImport=if(projectOperationsEnabled){{partitionImportTarget=part.id;importRequest++}}else null,
+                        onUp=if(index>0){{shiftPartition(index,-1)}}else null,
+                        onDown=if(index<ordered.lastIndex){{shiftPartition(index,1)}}else null)
                 }
                 if(expanded){
                     if(items.isEmpty())Text("暂无窗口",modifier=Modifier.padding(horizontal=12.dp,vertical=8.dp),color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.bodySmall)
@@ -673,7 +701,7 @@ private fun PartitionConversationList(
         }){Text("保存")}},dismissButton={MigrationAction(onClick={editOpen=false}){Text("取消")}})
     remove?.let{part->MigrationDialog(onDismissRequest={remove=null},title={Text("移除分区？")},
         text={Text("「${part.name}」中的窗口会回到主分区，聊天正文不会删除。")},
-        confirmButton={MigrationAction(enabled=enabled,onClick={remove=null;write{repository.deleteChatPartition(part.id);folds=folds-part.id}}){Text("确认移除")}},
+        confirmButton={MigrationAction(enabled=enabled,onClick={remove=null;write{repository.deleteChatPartition(part.id);folds=folds-part.id;partitionOrder=partitionOrder.filterNot{it==part.id}}}){Text("确认移除")}},
         dismissButton={MigrationAction(onClick={remove=null}){Text("取消")}})}
     move?.let{c->MigrationDialog(onDismissRequest={move=null},title={Text("移动至分区")},
         text={Column(Modifier.heightIn(max=300.dp).verticalScroll(rememberScrollState())){
@@ -686,13 +714,15 @@ private fun PartitionConversationList(
 }
 
 @Composable
-private fun OrganizationMenu(enabled:Boolean,onRename:()->Unit,onRemove:()->Unit,onImport:(()->Unit)?=null){
+private fun OrganizationMenu(enabled:Boolean,onRename:()->Unit,onRemove:()->Unit,onImport:(()->Unit)?=null,onUp:(()->Unit)?=null,onDown:(()->Unit)?=null){
     var open by remember { mutableStateOf(false) }
     Box{
         IconButton(enabled=enabled,onClick={open=true}){Icon(Icons.Default.MoreVert,"管理",tint=MaterialTheme.colorScheme.onSurfaceVariant)}
         DropdownMenu(expanded=open,onDismissRequest={open=false},containerColor=MaterialTheme.colorScheme.background){
             DropdownMenuItem(text={Text("改名")},onClick={open=false;onRename()})
             if(onImport!=null)DropdownMenuItem(text={Text("导入到此分区")},onClick={open=false;onImport()})
+            if(onUp!=null)DropdownMenuItem(text={Text("向上移动")},onClick={open=false;onUp()})
+            if(onDown!=null)DropdownMenuItem(text={Text("向下移动")},onClick={open=false;onDown()})
             DropdownMenuItem(text={Text("移除",color=MaterialTheme.colorScheme.error)},onClick={open=false;onRemove()})
         }
     }
