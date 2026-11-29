@@ -32,7 +32,7 @@ export function methodNotAllowed(allow) {
 }
 
 export function isRequestBodyError(error) {
-  return error?.message === 'invalid_json' || error?.message === 'body_too_large';
+  return error?.message === 'invalid_json' || error?.message === 'body_too_large' || error?.message === 'invalid_content_length';
 }
 
 export function requestBodyError(error, {
@@ -123,7 +123,7 @@ export function sameOrigin(request, { allowMissingReferer = false } = {}) {
 
 export async function readBoundedBytes(request,limit=MAX_API_BODY_BYTES){
   const declared=request.headers.get('content-length');
-  if(declared!==null&&(!/^\d+$/.test(declared)||!Number.isSafeInteger(Number(declared))))throw new Error('invalid_content_length');
+  if(declared!==null&&(!/^\d+$/.test(declared)||!Number.isSafeInteger(Number(declared))))throw Object.assign(new Error('invalid_content_length'),{status:400});
   const tooLarge=()=>Object.assign(new Error('body_too_large'),{status:413});
   if(declared!==null&&Number(declared)>limit){
     try{await request.body?.cancel();}catch{}
