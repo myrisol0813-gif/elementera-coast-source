@@ -550,8 +550,9 @@ async function writeStateRow(db, conversationId, state, timestamp = nowMs()) {
 export async function readConversationState(db, id) {
   await ensureChatSchema(db);
   const conversationId = sanitizeId(id, 'conversation');
-  await requireActiveConversation(db, conversationId);
+  const active=await requireActiveConversation(db, conversationId);
   await recoverStaleReplyRuns(db,Date.now(),conversationId);
+  if(active?.source==='rikkahub')await (await import('./rikkahub-import-store.js')).migrateLegacyRikkaAttachments(db,conversationId);
   const row = await first(db, 'SELECT state_json, updated_at FROM conversation_states WHERE conversation_id = ?', [conversationId]);
   if (!row?.state_json) {
     throw new ChatStoreError('conversation_state_missing', '聊天记录不存在，未创建替代数据。', 500);

@@ -50,7 +50,10 @@ export function inspectRikkaHubConversation(c){
   if(new TextEncoder().encode(JSON.stringify(c.messages.map(m=>({id:m?.id,content:m?.content,created_at:m?.created_at??m?.createdAt,model_id:m?.model_id??m?.modelId})))).length>1500000)errors.push('正文与元数据超过 1500000 UTF-8 字节；完整状态还需服务端校验');
   const originals=c.attachments??[];
   if(!Array.isArray(originals)||originals.length>40)errors.push('附件原件超过 40 或格式无效');
-  else if([...refs].some(id=>!originals.some(a=>a?.id===id)))errors.push('有缺失附件原件');
+  else {
+    if([...refs].some(id=>!originals.some(a=>a?.id===id)))errors.push('有缺失附件原件');
+    if(originals.some(a=>{const data=a?.data_base64??a?.dataBase64??'';return typeof data!=='string'||!data.length||Math.floor(data.length*3/4)-(data.endsWith('==')?2:data.endsWith('=')?1:0)>8*1024*1024;}))errors.push('单个附件须非空且不超过 8 MiB');
+  }
   if(new TextEncoder().encode(JSON.stringify(c)).length>MAX_WINDOW_BYTES)errors.push('单窗 JSON 超过 14 MiB');
   return [...new Set(errors)];
 }
@@ -75,7 +78,7 @@ export function previewRikkaHubImport(conversations, partitions, existingIds=new
     const dlg=el('dialog',null,'rikka-import-preview');
     dlg.setAttribute('aria-label','RikkaHub 导入预览');
     const heading=el('h3','迁入聊天记录');
-    const info=el('p','选择窗口及归属。只导入兼容包内已提供的正文、身份、时间与附件；不补造思维壤或其他缺失资料。重复来源默认跳过，不覆盖历史。');
+    const info=el('p','选择窗口及归属。只导入兼容包内已提供的正文、身份、时间与附件；不补造思维壤或其他缺失资料。重复来源默认跳过，不覆盖历史。单附件 8 MiB、每窗 40 个引用、单窗请求 14 MiB。');
     const target=el('select');target.setAttribute('aria-label','迁入分区');
     const option=(value,label)=>{const n=el('option',label);n.value=value;target.append(n);};
     option('','主分区');for(const p of partitions)option(p.id,p.name);option('__new__','＋ 新建分区');

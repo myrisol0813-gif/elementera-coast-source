@@ -130,3 +130,20 @@ assert.equal(resolved.messages[0].created_at,'2026-08-01T00:00:00.123456+08:00')
 assert.deepEqual(inspectRikkaHubConversation(resolved),[]);
 assert.equal(resolveRikkaHubTimes(floating,'invalid'),floating);
 assert.ok(inspectRikkaHubConversation({...payload,messages:[{...payload.messages[0],created_at:'unknown'}]}).some(x=>x.includes('时间')));
+
+const {listArchiveAttachments,readArchiveAttachment}=await import('../functions/coast-archive-v2-media.js');
+const {readArchiveChat}=await import('../functions/coast-archive-v2-records.js');
+const {migrateLegacyRikkaAttachments}=await import('../functions/rikkahub-import-store.js');
+const withMedia=await importRikkaHubConversation(db,{...payload,source_window_id:'with-media',messages:[{...payload.messages[0],attachments:[{id:'image1'}]}],attachments:[{id:'image1',name:'fixture.png',mime_type:'image/png',byte_length:3,data_base64:'AQID'}]});
+const mediaState=(await readConversationState(db,withMedia.conversation_id)).turns[0].user.variants[0];
+const ref=mediaState.attachments[0];assert.equal(ref.size,3);assert.equal(ref.storage_key,'chat-attachment:'+ref.id);
+assert.ok((await listArchiveAttachments(db)).items.some(a=>a.id===ref.id));
+assert.deepEqual([...((await readArchiveAttachment(db,withMedia.conversation_id,ref.id)).chunks[0])],[1,2,3]);
+assert.ok(JSON.parse((await readArchiveChat(db,withMedia.conversation_id)).history_json).turns[0].user.variants[0].attachments.some(a=>a.id===ref.id));
+const legacy=await importRikkaHubConversation(db,{...payload,source_window_id:'legacy-media'});
+await db.prepare('INSERT INTO rikkahub_import_attachments (id,conversation_id,message_id,filename,mime_type,byte_length,created_at) VALUES (?,?,?,?,?,?,?)').bind('old-original',legacy.conversation_id,'u1','legacy.png','image/png',3,123).run();
+await db.prepare('INSERT INTO rikkahub_import_attachment_chunks (attachment_id,chunk_index,data_base64) VALUES (?,?,?)').bind('old-original',0,'AQID').run();
+await migrateLegacyRikkaAttachments(db,legacy.conversation_id);
+assert.equal((await readConversationState(db,legacy.conversation_id)).turns[0].user.variants[0].attachments[0].id,'old-original');
+assert.deepEqual([...((await readArchiveAttachment(db,legacy.conversation_id,'old-original')).chunks[0])],[1,2,3]);
+await migrateLegacyRikkaAttachments(db,legacy.conversation_id);

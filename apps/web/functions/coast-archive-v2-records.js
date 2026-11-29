@@ -47,6 +47,7 @@ export async function readArchiveChat(db,conversationId){
   const conversation=await db.prepare(modules.chat.sql+' AND id=?').bind(conversationId).first();
   if(!conversation)throw Object.assign(Error('conversation not found'),{status:404});
   await recoverStaleReplyRuns(db,Date.now(),conversationId);
+  if(conversation.source==='rikkahub')await (await import('./rikkahub-import-store.js')).migrateLegacyRikkaAttachments(db,conversationId);
   // Check the ledger in the same SQL snapshot as the history. Never archive
   // a claimed/pending media slot without the execution state that owns it.
   const row=await db.prepare("SELECT s.state_json,s.updated_at,EXISTS(SELECT 1 FROM chat_reply_runs r WHERE r.conversation_id=s.conversation_id AND r.status='running') AS reply_active FROM conversation_states s WHERE s.conversation_id=?").bind(conversationId).first();
