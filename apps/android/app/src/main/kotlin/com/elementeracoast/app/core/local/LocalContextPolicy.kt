@@ -77,7 +77,7 @@ internal object LocalContextPolicy {
         val over:Boolean get()=estimated>ceiling
     }
     fun assemble(instructions:String,userPortrait:String,selfPortrait:String,soilText:String,memories:List<String>,worldbook:List<String>,
-        dogtalkText:String,crossWindow:String,reality:String,responseMode:String,input:List<RemoteChatMessage>,budget:Int,imageCount:Int=0,basePrompt:String=base,autonomousHistory:List<JsonElement>?=null,autonomousHistoryTotal:Int=0):Result {
+        dogtalkText:String,crossWindow:String,reality:String,responseMode:String,input:List<RemoteChatMessage>,budget:Int,imageCount:Int=0,basePrompt:String=base,autonomousHistory:List<JsonElement>?=null,autonomousHistoryTotal:Int=0,projectInstructions:String=""):Result {
         val recent=input.filter{it.role in setOf("user","assistant")&&it.content.isNotBlank()}.toMutableList()
         val memory=memories.toMutableList();val world=worldbook.toMutableList()
         val wakeHistory=autonomousHistory?.toMutableList()
@@ -86,7 +86,7 @@ internal object LocalContextPolicy {
         fun current()=recent.lastOrNull()?.role=="user"
         fun system():String {
             val count=recent.size-(if(current())1 else 0)
-            return listOf(basePrompt,block("custom",instructions),block("user_portrait",userPortrait),block("global_excerpt",selfPortrait),
+            return listOf(basePrompt,block("custom",instructions),if(projectInstructions.isNotBlank())"【项目自定义】\n"+projectInstructions else "",block("user_portrait",userPortrait),block("global_excerpt",selfPortrait),
                 block("dogtalk",dog),block("cross_window",crossWindow),block("soil",soil),items("memory",memory),items("worldbook",world),
                 block("reality",reality),block("response_mode",responseMode),
                 guides.getValue("external")+"\n本轮没有递入外部材料。",

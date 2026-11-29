@@ -175,7 +175,7 @@ class LocalCoastTransport(private val store: LocalPersistence,
         }
         if(path=="/api/chat/projects"||path.startsWith("/api/chat/projects/")){
             val payload=if(method=="GET"||method=="DELETE")JsonObject(emptyMap())else{
-                if((r.body?.contentLength()?:0)>16*1024)return failure(r,400,"invalid_project_request","项目请求超过 16 KiB。")
+                if((r.body?.contentLength()?:0)>(if(path.endsWith("/settings"))80L else 16L)*1024)return failure(r,400,"invalid_project_request","项目请求超过大小限制。")
                 body(r)
             }
             return response(r,if(method=="POST")201 else 200,LocalChatProjects(store).execute(method,path.removePrefix("/api/chat/projects"),payload))
