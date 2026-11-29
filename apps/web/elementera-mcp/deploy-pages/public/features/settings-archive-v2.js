@@ -54,7 +54,7 @@ export function createV2Transfer({router,toast,chat,storage}){
       const m=incoming.manifest;
       html+=line('归档来源',m.workspace+' · '+m.records.length+' 项记录')+
         m.modules.map(v=>line(labels[v.module]||v.module,v.count+' 项 · '+(v.coverage==='unavailable'?'未采集':'已列入清单'))).join('');
-      html+=choices.map(r=>'<button class="feature-row" type="button" data-action="settings:transfer-v2-select" data-id="'+escapeHtml(r.key)+'" aria-pressed="'+(selected===r.key)+'" '+(busy||preview||result?'disabled':'')+'><span><strong>'+escapeHtml(r.title)+'</strong><small>'+escapeHtml(r.kind==='chat'?'聊天窗口':r.kind==='book'?'书房':labels[r.kind])+'</small></span></button>').join('');
+      html+=choices.map(r=>'<button class="feature-row" type="button" data-action="settings:transfer-v2-select" data-id="'+escapeHtml(r.key)+'" aria-pressed="'+(selected===r.key)+'" '+(busy||preview||result||r.blocked?'disabled':'')+'><span><strong>'+escapeHtml(r.title)+'</strong><small>'+escapeHtml(r.blocked|| (r.kind==='chat'?'聊天窗口':r.kind==='book'?'书房':labels[r.kind]))+'</small></span></button>').join('');
       const deviceChoice=choices.find(r=>r.key===selected)?.deviceBasic;
       html+=line('恢复范围',deviceChoice?'只替换当前浏览器的基本设置，不上传云端；不会修改外观、账户或模型密钥。':'仅上传所选项目及其归档依赖；确认后才写入所选资料。');
       if(!choices.length)html+=line('目标暂不支持','请保留原始归档。');
@@ -92,7 +92,11 @@ export function createV2Transfer({router,toast,chat,storage}){
             }
             if(data.manifest.workspace==='local'&&(!['chat','calendar','daily','model_profile','worldbook','custom_instructions','memory_entries','memory_pockets','user_portrait','self_portrait','thinking_soil','thinking_soil_history','tools','library','vault','dogtalk_records'].includes(r.module)||(['custom_instructions','memory_entries','memory_pockets','user_portrait','self_portrait','thinking_soil','thinking_soil_history','tools','vault','dogtalk_records'].includes(r.module)&&data.manifest.application_id!==APP)))continue;
             if(data.manifest.workspace==='backend'&&!(r.module==='chat'&&data.manifest.application_id===APP)&&!(r.module==='library'&&r.id.startsWith('library_books:'))&&!['calendar','worldbook','model_profile'].includes(r.module)&&!(data.manifest.application_id===APP&&['memory_entries','memory_pockets','user_portrait','self_portrait','daily','vault','custom_instructions','tools','dogtalk_records'].includes(r.module)))continue;
-            const d=objects.get(r.record_object);if(!d||d.size>1800000)continue;
+            const d=objects.get(r.record_object);
+            if(!d||d.size>1800000){
+              options.push({key:'blocked:'+r.module+':'+r.id,kind:r.module,id:r.id,title:(labels[r.module]||r.module)+' · '+r.id,blocked:'记录超过当前云端恢复容量，保留原归档'});
+              continue;
+            }
             const raw=new Uint8Array(d.size);let at=0;
             for await(const b of data.objectChunks(d)){raw.set(b,at);at+=b.length;}
             const v=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
@@ -117,15 +121,15 @@ export function createV2Transfer({router,toast,chat,storage}){
           }
         }
         if(token!==revision)return;
-        incoming=data;choices=options;selected=options.find(r=>!r.deviceBasic)?.key||'';
+        incoming=data;choices=options;selected=options.find(r=>!r.deviceBasic&&!r.blocked)?.key||'';
         preview=null;result=null;uploaded=false;progress='原件校验完成';
       });
   }
   async function handle(name,target){
     if(!current()||busy)return;
-    if(name==='v2-select'&&incoming&&!preview&&!result){const id=target.dataset.id;if(choices.some(r=>r.key===id))selected=id;return refresh();}
+    if(name==='v2-select'&&incoming&&!preview&&!result){const id=target.dataset.id;if(choices.some(r=>r.key===id&&!r.blocked))selected=id;return refresh();}
     if(name==='v2-back'&&preview&&!result){preview=null;failure='';return refresh();}
-    if(name==='v2-next'&&result){choices=choices.filter(r=>r.key!==selected);selected=choices[0]?.key||'';preview=null;result=null;failure='';return refresh();}
+    if(name==='v2-next'&&result){choices=choices.filter(r=>r.key!==selected);selected=choices.find(r=>!r.blocked)?.key||'';preview=null;result=null;failure='';return refresh();}
     if(name==='v2-clear')return operate(async()=>{await reset();});
     if(name==='v2-preview'&&incoming&&selected&&!result)return operate(async token=>{
       const choice=choices.find(r=>r.key===selected);if(!choice)throw Error('请选择资料');
@@ -139,7 +143,18 @@ export function createV2Transfer({router,toast,chat,storage}){
         session=null;stagedChoice='';stagedManifest=null;uploaded=false;
       }
       if(!stagedManifest){stagedManifest=await selectedArchiveManifest(incoming.manifest,choice);stagedChoice=choice.key;}
-      if(!session)session=(await api.createSession()).session.id;
+      if(!session){
+        const kind=choice.kind==='book'?'book':choice.kind==='chat'?'chat':'record';
+        const id=kind==='record'?choice.kind+'/'+choice.id:choice.id;
+        const caps=await api.restoreCapacity(stagedManifest,kind,id);
+        if(!caps.within_known_limits){
+          const labels={group_records:'关联记录数量',group_bytes:'恢复原件总量',record_bytes:'单条记录大小',request_bytes:'恢复请求大小',missing_root:'缺少主记录',missing_group_dependency:'缺少关联记录'};
+          throw Error('当前目标暂不能完整恢复：'+caps.blockers.map(b=>(labels[b.code]||'容量限制')+(b.maximum!=null?' '+b.actual+' / 上限 '+b.maximum:'')).join('；')+'。原始归档请保留，尚未上传。');
+        }
+        progress='容量初检通过 · 仍需校验原件与原子写入预算';
+        if(token!==revision)return;
+        session=(await api.createSession()).session.id;
+      }
       if(!uploaded){
         progress='本次上传 '+stagedManifest.records.length+' 项 · '+stagedManifest.objects.reduce((n,o)=>n+o.size,0)+' 字节';
         let n=0;
