@@ -1,3 +1,4 @@
+import { archiveRestoreCapacity, RESTORE_CAPACITY } from './coast-archive-v2-capacity.js';
 import { apiError, json, readJson, securityHeaders, safeLogError } from './http.js';
 import { listArchiveAttachments, readArchiveAttachment, listArchiveDogtalk } from './coast-archive-v2-media.js';
 import { STAGING_LIMITS, createArchiveSession, listArchiveSessions, cancelArchiveSession, registerArchiveObject, putArchiveChunk, archiveObjectStatus, preflightArchiveSession } from './coast-archive-v2-stage.js';
@@ -51,8 +52,14 @@ export async function routeArchiveV2(request,env,session){
   if(!db)return apiError('database_unavailable','海岸数据库不可用。',503);
   const url=new URL(request.url),parts=url.pathname.slice(BASE.length).split('/').filter(Boolean),method=request.method;
   try{
-    if(method==='GET'&&parts.length===0)return json({ok:true,limits:STAGING_LIMITS,record_modules:RECORD_MODULES,manifest_modules:MODULES,detail_modules:DETAIL_MODULES,chat_group_restore_supported:true,book_restore_supported:true,record_restore_modules:['chat_layout','dogtalk_records','calendar','worldbook','model_profile','memory_entries','memory_pockets','user_portrait','self_portrait','daily','vault','custom_instructions','thinking_soil','thinking_soil_history','tools'],local_record_restore_modules:['chat_layout','dogtalk_records','chat','calendar','daily','model_profile','worldbook','custom_instructions','memory_entries','memory_pockets','user_portrait','self_portrait','thinking_soil','thinking_soil_history','tools','vault'],restore_supported:false,stage_only:true});
+    if(method==='GET'&&parts.length===0)return json({ok:true,limits:STAGING_LIMITS,restore_limits:RESTORE_CAPACITY,record_modules:RECORD_MODULES,manifest_modules:MODULES,detail_modules:DETAIL_MODULES,chat_group_restore_supported:true,book_restore_supported:true,record_restore_modules:['chat_layout','dogtalk_records','calendar','worldbook','model_profile','memory_entries','memory_pockets','user_portrait','self_portrait','daily','vault','custom_instructions','thinking_soil','thinking_soil_history','tools'],local_record_restore_modules:['chat_layout','dogtalk_records','chat','calendar','daily','model_profile','worldbook','custom_instructions','memory_entries','memory_pockets','user_portrait','self_portrait','thinking_soil','thinking_soil_history','tools','vault'],restore_supported:false,stage_only:true});
     const opts={cursor:url.searchParams.get('cursor')||'',limit:Number(url.searchParams.get('limit')||50)};
+    if(method==='POST'&&parts.join('/')==='restore-capacity'){
+      const body=await readJson(request,RESTORE_CAPACITY.request_bytes);
+      if(!body||!body.manifest)return apiError('invalid_restore','缺少归档清单。',400);
+      await validateArchiveManifest(body.manifest);
+      return json({ok:true,...await archiveRestoreCapacity(body.manifest,body.kind,body.id)});
+    }
     if(method==='POST'&&parts.join('/')==='manifest/validate')return json({ok:true,...await validateArchiveManifest(await readJson(request,2*1024*1024)),restore_supported:false});
     if(method==='GET'&&parts[0]==='details'&&parts.length===2)return json({ok:true,...await archiveDetailPage(db,parts[1],opts)});
     if(method==='GET'&&parts[0]==='library-cover'&&(parts.length===2||parts.length===4&&parts[2]==='chunks')){
