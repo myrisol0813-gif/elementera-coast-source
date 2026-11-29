@@ -56,6 +56,7 @@ export function createV2Transfer({router,toast,chat,storage}){
         m.modules.map(v=>line(labels[v.module]||v.module,v.count+' 项 · '+(v.coverage==='unavailable'?'未采集':'已列入清单'))).join('');
       html+=choices.map(r=>'<button class="feature-row" type="button" data-action="settings:transfer-v2-select" data-id="'+escapeHtml(r.key)+'" aria-pressed="'+(selected===r.key)+'" '+(busy||preview||result||r.blocked?'disabled':'')+'><span><strong>'+escapeHtml(r.title)+'</strong><small>'+escapeHtml(r.blocked|| (r.kind==='chat'?'聊天窗口':r.kind==='book'?'书房':labels[r.kind]))+'</small></span></button>').join('');
       const deviceChoice=choices.find(r=>r.key===selected)?.deviceBasic;
+      html+=line('断点续接','刷新后重新选择同一份归档及资料，可以续接尚未过期的云端暂存。暂存有效期24小时，仍须重新预览和确认。');
       html+=line('恢复范围',deviceChoice?'只替换当前浏览器的基本设置，不上传云端；不会修改外观、账户或模型密钥。':'仅上传所选项目及其归档依赖；确认后才写入所选资料。');
       if(!choices.length)html+=line('目标暂不支持','请保留原始归档。');
       if(preview||result){const p=result||preview;html+=line(result?'已恢复资料':'预览通过',p.scope==='device_basic'?'基本设置 '+p.count+' 项 · 仅当前浏览器':p.scope==='daily_group'?'评论 '+p.comments+' · 点赞 '+p.likes:p.scope==='portrait_group'?'候选 '+p.candidates+' · 历史 '+p.revisions:p.scope==='record_only'?'新增 '+p.ready+' · 已有 '+p.existing:p.scope==='book_only'?'章节 '+p.chapters+' · 批注 '+p.notes:'轮次 '+p.turns+' · 附件 '+p.attachments+' · 语音 '+p.voices+' · 思维壤 '+p.soils+' · 快照 '+p.snapshots);}
@@ -134,12 +135,12 @@ export function createV2Transfer({router,toast,chat,storage}){
     if(name==='v2-preview'&&incoming&&selected&&!result)return operate(async token=>{
       const choice=choices.find(r=>r.key===selected);if(!choice)throw Error('请选择资料');
       if(choice.deviceBasic){
-        if(session)await api.cancelSession(session);
+        // Device settings must not cancel another selected cloud archive.
         session=null;stagedChoice='';stagedManifest=null;uploaded=false;
         preview={scope:'device_basic',count:Object.keys(choice.deviceBasic).length};return;
       }
       if(stagedChoice!==choice.key){
-        if(session)await api.cancelSession(session);
+        // Retain other selections until their explicit cleanup or expiry.
         session=null;stagedChoice='';stagedManifest=null;uploaded=false;
       }
       if(!stagedManifest){stagedManifest=await selectedArchiveManifest(incoming.manifest,choice);stagedChoice=choice.key;}
@@ -153,7 +154,9 @@ export function createV2Transfer({router,toast,chat,storage}){
         }
         progress='容量初检通过 · 仍需校验原件与原子写入预算';
         if(token!==revision)return;
-        session=(await api.createSession()).session.id;
+        const acquired=(await api.acquireSession(stagedManifest)).session;
+        session=acquired.id;
+        if(acquired.resumed)progress='已找到此前暂存的同一份归档，继续核对原件进度';
       }
       if(!uploaded){
         progress='本次上传 '+stagedManifest.records.length+' 项 · '+stagedManifest.objects.reduce((n,o)=>n+o.size,0)+' 字节';
@@ -193,6 +196,8 @@ export function createV2Transfer({router,toast,chat,storage}){
         result={scope:'device_basic',count:Object.keys(choice.deviceBasic).length};toast('当前浏览器基本设置已恢复。');return;
       }
       result=await (choice.kind==='book'?api.restoreBook(session,stagedManifest,choice.id,true):choice.kind==='chat'&&(!choice.local||choice.grouped)?api.restoreChat(session,stagedManifest,choice.id,true):api.restoreRecord(session,stagedManifest,choice.kind,choice.id,true));
+      // Successful publication is distinct from best-effort staging cleanup.
+      try{await api.cancelSession(session);session=null;}catch{progress='资料已恢复；暂存清理尚未确认，可手动清理或等待过期。';}
       await chat.refreshFromCoast();toast('已确认恢复所选资料。');
     });
   }
