@@ -93,6 +93,7 @@ class CoastShellViewModel(
     val crossWindowRepository: CrossWindowRepository get() = backend.crossWindow
     val archive: GlobalArchiveRepository get() = backend.archive
     val dreamApi get() = backend.dreamApi
+    private val exportedRecovery=mutableMapOf<String,Set<String>>()
     private var generationJob: Job? = null
         set(value){
             field=value
@@ -244,6 +245,7 @@ class CoastShellViewModel(
     }
 
     fun logout() {
+        exportedRecovery.clear()
         generationJob?.cancel()
         resetCrossWindow()
         historyJob?.cancel()
@@ -1018,6 +1020,7 @@ class CoastShellViewModel(
                 conversations = conversations,
                 activeRoomType = target?.roomType ?: RoomType.Main,
                 activeConversationId = target?.id.orEmpty(),
+                historyRecovery = null, historyRecoveryExported = false,
                 composerDraft = readComposerDraft(target?.id.orEmpty(), target?.roomType ?: RoomType.Main),
                 messages = history?.let(ChatSyncMapper::toUi).orEmpty(),
                 thoughtSoil = null,
@@ -1026,6 +1029,7 @@ class CoastShellViewModel(
         }
         applyProfile(profile, dailyProfile)
         applyModels(models)
+        refreshHistoryRecovery(target?.id.orEmpty())
     }
 
     private fun applyProfile(profile: RemoteProfile?, daily: DailyProfile) {
@@ -1242,6 +1246,7 @@ class CoastShellViewModel(
             it.copy(
                 conversations = listOf(created) + it.conversations.filterNot { row -> row.id == created.id },
                 activeConversationId = created.id,
+                historyRecovery = null, historyRecoveryExported = false,
                 composerDraft = landingDraft,
                 activeRoomType = created.roomType,
                 contextSettings = empty.contextSettings.normalized(),
@@ -1760,8 +1765,6 @@ class CoastShellViewModel(
         null
     }
 
-    private val exportedRecovery=mutableMapOf<String,Set<String>>()
-
     private fun refreshHistoryRecovery(cid:String):Boolean {
         if(cid.isBlank())return false
         val rows=runCatching{backend.chat.pendingHistory(cid)}
@@ -1782,7 +1785,7 @@ class CoastShellViewModel(
     }
 
     suspend fun exportPendingHistory(cid:String,write:suspend (String)->Unit){
-        if(cid.isBlank()||_state.value.activeConversationId!=cid||generationRun!=null||historyWrites>0)return
+        if(cid.isBlank()||!_state.value.authenticated||_state.value.activeConversationId!=cid||generationRun!=null||historyWrites>0)return
         try{
             val rows=withContext(Dispatchers.IO){backend.chat.pendingHistory(cid)}
             if(rows.isEmpty())return
@@ -1808,7 +1811,7 @@ class CoastShellViewModel(
                 val before=backend.chat.pendingHistory(cid).map{it.ticket}.toSet()
                 if(before.isEmpty()||before!=tickets){showPlaceholder("暂存记录已变化，请重新下载备份。");return@launch}
                 val saved=backend.chat.loadHistory(cid)
-                if(_state.value.activeConversationId!=cid)return@launch
+                if(!_state.value.authenticated||_state.value.activeConversationId!=cid)return@launch
                 if(backend.chat.pendingHistory(cid).map{it.ticket}.toSet()!=tickets){showPlaceholder("暂存记录已变化，请重新下载备份。");return@launch}
                 backend.chat.clearPendingHistory(cid,tickets)
                 exportedRecovery.remove(cid)
