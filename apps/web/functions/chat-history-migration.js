@@ -9,7 +9,7 @@ const valid=x=>typeof x==='string'&&x.length>0&&x.length<=200;
 const q=(db,sql,...args)=>db.prepare(sql).bind(...args);
 const hash=x=>digestBytes(enc.encode(x));
 async function schema(db){
-  await db.prepare('CREATE TABLE IF NOT EXISTS coast_history_migration_runs (migration_id TEXT PRIMARY KEY, source_id TEXT NOT NULL, source_revision TEXT NOT NULL, source_epoch TEXT NOT NULL, header_json TEXT NOT NULL, header_sha256 TEXT NOT NULL, total_turns INTEGER NOT NULL, total_messages INTEGER NOT NULL, target_id TEXT NOT NULL UNIQUE, target_revision TEXT, next_position INTEGER NOT NULL DEFAULT 0, complete INTEGER NOT NULL DEFAULT 0)').run();
+  await db.prepare('CREATE TABLE IF NOT EXISTS coast_history_migration_runs (migration_id TEXT PRIMARY KEY, source_id TEXT NOT NULL, source_revision TEXT NOT NULL, source_epoch TEXT NOT NULL, header_json TEXT NOT NULL, header_sha256 TEXT NOT NULL, total_turns INTEGER NOT NULL, total_messages INTEGER NOT NULL, target_id TEXT NOT NULL UNIQUE, target_revision TEXT, next_position INTEGER NOT NULL DEFAULT 0, complete INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0)').run();
 }
 async function sourceRoot(db,id,revision){
   const row=await q(db,'SELECT r.* FROM coast_history_shadow_roots r JOIN coast_history_shadow_verified v ON v.conversation_id=r.conversation_id AND v.source_revision=r.source_revision AND v.epoch=r.epoch WHERE r.conversation_id=? AND r.source_revision=?',id,revision).first();
@@ -28,17 +28,21 @@ function progress(row){
 export async function beginHistoryMigrationRehearsal(db,{migrationId,sourceId,sourceRevision}){
   check(valid(migrationId)&&valid(sourceId)&&typeof sourceRevision==='string'&&/^[0-9a-f]{64}$/.test(sourceRevision),'invalid_migration_identity');
   await schema(db);
+  const prior=await runRow(db,migrationId);
+  check(!prior?.cancelled,'migration_cancelled');
   const root=await sourceRoot(db,sourceId,sourceRevision);
   // Allocate a unique staging target. A replay resumes the existing run.
   await q(db,'INSERT OR IGNORE INTO coast_history_migration_runs(migration_id,source_id,source_revision,source_epoch,header_json,header_sha256,total_turns,total_messages,target_id) SELECT ?,?,?,?,?,?,?,?,? WHERE '+sourceGate,migrationId,sourceId,sourceRevision,root.epoch,root.header_json,root.header_sha256,root.turn_count,root.message_count,'migration-'+crypto.randomUUID(),sourceId,sourceRevision,root.epoch).run();
   let row=await runRow(db,migrationId);
   check(row&&row.source_id===sourceId&&row.source_revision===sourceRevision,'migration_id_reused_or_source_changed');sameSource(row,root);
+  check(!row.cancelled,'migration_cancelled');
   if(!row.target_revision){
-    const head=await beginIncrementalRehearsal(db,row.target_id);
+    const head=await beginIncrementalRehearsal(db,row.target_id,{migrationId});
     check(head.next_position===0,'migration_target_changed');
-    await q(db,'UPDATE coast_history_migration_runs SET target_revision=? WHERE migration_id=? AND target_revision IS NULL AND '+sourceGate,head.revision,migrationId,sourceId,sourceRevision,row.source_epoch).run();
+    await q(db,'UPDATE coast_history_migration_runs SET target_revision=? WHERE migration_id=? AND cancelled=0 AND target_revision IS NULL AND '+sourceGate,head.revision,migrationId,sourceId,sourceRevision,row.source_epoch).run();
     row=await runRow(db,migrationId);
   }
+  check(!row.cancelled,'migration_cancelled');
   check(row.target_revision,'migration_initialization_unconfirmed');
   sameSource(row,await sourceRoot(db,sourceId,sourceRevision));
   return progress(row);
@@ -46,6 +50,7 @@ export async function beginHistoryMigrationRehearsal(db,{migrationId,sourceId,so
 export async function stepHistoryMigrationRehearsal(db,migrationId){
   check(valid(migrationId),'invalid_migration_identity');
   const row=await runRow(db,migrationId);
+  check(!row?.cancelled,'migration_cancelled');
   check(row?.target_revision,'migration_not_initialized');
   sameSource(row,await sourceRoot(db,row.source_id,row.source_revision));
   if(row.complete){await completedRun(db,migrationId);return progress(row);}
@@ -54,8 +59,9 @@ export async function stepHistoryMigrationRehearsal(db,migrationId){
     const turns=await q(db,'SELECT COUNT(*) AS n FROM coast_history_inc_turns WHERE conversation_id=? AND deleted=0',row.target_id).first();
     const messages=await q(db,'SELECT COUNT(*) AS n FROM coast_history_inc_message_ids WHERE conversation_id=?',row.target_id).first();
     check(turns.n===row.total_turns&&messages.n===row.total_messages,'migration_final_count_mismatch');
-    const result=await q(db,'UPDATE coast_history_migration_runs SET complete=1 WHERE migration_id=? AND complete=0 AND next_position=total_turns AND target_revision=? AND '+sourceGate+' AND '+targetGate,migrationId,row.target_revision,row.source_id,row.source_revision,row.source_epoch,row.target_id,row.target_revision,row.total_turns).run();
+    const result=await q(db,'UPDATE coast_history_migration_runs SET complete=1 WHERE migration_id=? AND cancelled=0 AND complete=0 AND next_position=total_turns AND target_revision=? AND '+sourceGate+' AND '+targetGate,migrationId,row.target_revision,row.source_id,row.source_revision,row.source_epoch,row.target_id,row.target_revision,row.total_turns).run();
     const current=await runRow(db,migrationId);
+    check(!current.cancelled,'migration_cancelled');
     check(result.meta?.changes===1||current.complete===1,'migration_completion_unconfirmed');
     sameSource(current,await sourceRoot(db,row.source_id,row.source_revision));
     const head=await q(db,'SELECT revision,next_position FROM coast_history_inc_heads WHERE conversation_id=?',row.target_id).first();
@@ -74,14 +80,16 @@ export async function stepHistoryMigrationRehearsal(db,migrationId){
   const receipt=await publishIncrementalOperation(db,row.target_id,op.operationId);
   const restored=await readIncrementalTurn(db,row.target_id,receipt.revision,slot.turn_id);
   check(restored.position===row.next_position&&JSON.stringify(restored.turn)===JSON.stringify(original.turn),'migration_turn_compare_failed');
-  const result=await q(db,'UPDATE coast_history_migration_runs SET next_position=next_position+1,target_revision=? WHERE migration_id=? AND complete=0 AND next_position=? AND target_revision=? AND '+sourceGate+' AND '+targetGate,receipt.revision,migrationId,row.next_position,row.target_revision,row.source_id,row.source_revision,row.source_epoch,row.target_id,receipt.revision,row.next_position+1).run();
+  const result=await q(db,'UPDATE coast_history_migration_runs SET next_position=next_position+1,target_revision=? WHERE migration_id=? AND cancelled=0 AND complete=0 AND next_position=? AND target_revision=? AND '+sourceGate+' AND '+targetGate,receipt.revision,migrationId,row.next_position,row.target_revision,row.source_id,row.source_revision,row.source_epoch,row.target_id,receipt.revision,row.next_position+1).run();
   const current=await runRow(db,migrationId);
+  check(!current.cancelled,'migration_cancelled');
   check(result.meta?.changes===1||(current.next_position===row.next_position+1&&current.target_revision===receipt.revision),'migration_checkpoint_unconfirmed');
   sameSource(current,await sourceRoot(db,row.source_id,row.source_revision));
   return progress(current);
 }
 export async function readCompletedHistoryMigrationRehearsal(db,migrationId){
   const row=await runRow(db,migrationId);
+  check(!row?.cancelled,'migration_cancelled');
   check(row?.complete===1,'migration_not_complete');
   sameSource(row,await sourceRoot(db,row.source_id,row.source_revision));
   const head=await q(db,'SELECT revision,next_position FROM coast_history_inc_heads WHERE conversation_id=?',row.target_id).first();
@@ -93,7 +101,7 @@ export async function readCompletedHistoryMigrationRehearsal(db,migrationId){
 // This receipt is deliberately separate from the copy-complete checkpoint.
 async function completedRun(db,id){
   check(valid(id),'invalid_migration_identity');
-  const row=await runRow(db,id);check(row?.complete===1,'migration_not_complete');
+  const row=await runRow(db,id);check(!row?.cancelled,'migration_cancelled');check(row?.complete===1,'migration_not_complete');
   sameSource(row,await sourceRoot(db,row.source_id,row.source_revision));
   const head=await q(db,'SELECT revision,next_position FROM coast_history_inc_heads WHERE conversation_id=?',row.target_id).first();
   check(head?.revision===row.target_revision&&head.next_position===row.total_turns,'migration_target_changed');
@@ -110,7 +118,7 @@ function checkBinding(row,v){
 function verificationProgress(row,v){
   return {...progress(row),checked_turns:v.checked_turns,verification_failed:v.failed===1,verified:v.verified===1&&v.failed===0&&v.checked_turns===row.total_turns};
 }
-const copyGate='EXISTS(SELECT 1 FROM coast_history_migration_runs m WHERE m.migration_id=? AND m.complete=1 AND m.source_epoch=? AND m.target_revision=?)';
+const copyGate='EXISTS(SELECT 1 FROM coast_history_migration_runs m WHERE m.migration_id=? AND m.cancelled=0 AND m.complete=1 AND m.source_epoch=? AND m.target_revision=?)';
 function gates(row){
   return [row.migration_id,row.source_epoch,row.target_revision,row.source_id,row.source_revision,row.source_epoch,row.target_id,row.target_revision,row.total_turns];
 }
@@ -172,4 +180,38 @@ export async function readVerifiedHistoryMigrationRehearsal(db,migrationId){
   const row=await completedRun(db,migrationId),v=await verificationRow(db,migrationId);checkBinding(row,v);
   check(v.verified===1&&v.failed===0&&v.checked_turns===row.total_turns,'migration_verification_incomplete');
   return {...verificationProgress(row,v),target_id:row.target_id,header:JSON.parse(row.header_json)};
+}
+
+// Cancellation is an explicit destructive action on a disposable target only.
+// Keep the run ID as a tombstone so delayed initializers cannot resurrect it.
+export async function cancelHistoryMigrationRehearsal(db,migrationId){
+  check(valid(migrationId),'invalid_migration_identity');
+  const row=await runRow(db,migrationId);check(row,'migration_not_initialized');
+  check(row.target_id!==row.source_id&&/^migration-[a-f0-9-]{36}$/.test(row.target_id),'migration_target_not_disposable');
+  await verificationSchema(db);
+  const gate='EXISTS(SELECT 1 FROM coast_history_migration_runs WHERE migration_id=? AND target_id=? AND cancelled=1)';
+  await db.batch([
+    q(db,'UPDATE coast_history_migration_runs SET cancelled=1 WHERE migration_id=? AND target_id=?',migrationId,row.target_id),
+    q(db,'DELETE FROM coast_history_inc_heads WHERE conversation_id=? AND '+gate,row.target_id,migrationId,row.target_id),
+    q(db,'DELETE FROM coast_history_migration_checks WHERE migration_id=? AND '+gate,migrationId,migrationId,row.target_id)
+  ]);
+  const current=await runRow(db,migrationId);
+  check(current.cancelled===1,'migration_cancellation_unconfirmed');
+  return {migration_id:migrationId,cancelled:true,cleanup_pending:true,rehearsal_only:true};
+}
+const cleanupTables=['parts','ops','turns','message_ids'];
+export async function cleanupCancelledHistoryMigration(db,migrationId,{limit=32}={}){
+  check(valid(migrationId)&&Number.isSafeInteger(limit)&&limit>=1&&limit<=64,'invalid_migration_cleanup_limit');
+  const row=await runRow(db,migrationId);
+  check(row?.cancelled===1&&row.target_id!==row.source_id&&/^migration-[a-f0-9-]{36}$/.test(row.target_id),'migration_not_cancelled');
+  const gate='EXISTS(SELECT 1 FROM coast_history_migration_runs WHERE migration_id=? AND target_id=? AND cancelled=1) AND NOT EXISTS(SELECT 1 FROM coast_history_inc_heads WHERE conversation_id=?)';
+  // Each invocation deletes at most one bounded batch, with no large BLOB reads.
+  for(const table of cleanupTables){
+    const name='coast_history_inc_'+table;
+    const result=await q(db,'DELETE FROM '+name+' WHERE rowid IN (SELECT rowid FROM '+name+' WHERE conversation_id=? LIMIT ?) AND '+gate,row.target_id,limit,migrationId,row.target_id,row.target_id).run();
+    if(result.meta?.changes>0)return {migration_id:migrationId,cancelled:true,removed:result.meta.changes,cleanup_pending:true,rehearsal_only:true};
+  }
+  const head=await q(db,'SELECT revision FROM coast_history_inc_heads WHERE conversation_id=?',row.target_id).first();
+  check(!head,'migration_cleanup_target_changed');
+  return {migration_id:migrationId,cancelled:true,removed:0,cleanup_pending:false,rehearsal_only:true};
 }

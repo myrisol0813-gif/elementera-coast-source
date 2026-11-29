@@ -18,10 +18,18 @@ async function schema(db){
     'CREATE TABLE IF NOT EXISTS coast_history_inc_message_ids (conversation_id TEXT NOT NULL, message_id TEXT NOT NULL, turn_id TEXT NOT NULL, role TEXT NOT NULL, parent_id TEXT NOT NULL, PRIMARY KEY(conversation_id,message_id))'
   ])await db.prepare(sql).run();
 }
-export async function beginIncrementalRehearsal(db,id){
+export async function beginIncrementalRehearsal(db,id,{migrationId=null}={}){
   check(identity(id),'invalid_incremental_id');await schema(db);
-  await q(db,'INSERT OR IGNORE INTO coast_history_inc_heads(conversation_id,revision,next_position) VALUES(?,?,0)',id,crypto.randomUUID()).run();
-  return q(db,'SELECT revision,next_position FROM coast_history_inc_heads WHERE conversation_id=?',id).first();
+  if(migrationId!==null){
+    check(identity(migrationId),'invalid_migration_identity');
+    await q(db,'INSERT OR IGNORE INTO coast_history_inc_heads(conversation_id,revision,next_position) SELECT ?,?,0 WHERE EXISTS(SELECT 1 FROM coast_history_migration_runs WHERE migration_id=? AND target_id=? AND cancelled=0)',id,crypto.randomUUID(),migrationId,id).run();
+  }else{
+    // Migration targets can only be initialized by their owning active run.
+    check(!id.startsWith('migration-'),'incremental_reserved_id');
+    await q(db,'INSERT OR IGNORE INTO coast_history_inc_heads(conversation_id,revision,next_position) VALUES(?,?,0)',id,crypto.randomUUID()).run();
+  }
+  const head=await q(db,'SELECT revision,next_position FROM coast_history_inc_heads WHERE conversation_id=?',id).first();
+  check(head,'incremental_initialization_unconfirmed');return head;
 }
 async function describe(input){
   const {operationId,baseRevision,kind,turnId,turn}=input;

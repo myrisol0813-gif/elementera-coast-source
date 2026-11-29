@@ -608,3 +608,43 @@ assert.equal(normalizeServerHistory(retryHistory).turns[0].assistant.variantsByU
   await assert.rejects(()=>publishIncrementalOperation(db,id,'forged'),/incremental_part_digest/);
   assert.equal((await beginIncrementalRehearsal(db,id)).revision,receipt.revision);
 }
+
+{
+  const {D1Database}=await import('./d1-helper.mjs');
+  const {beginHistoryShadow,stageHistoryShadowPart,verifyHistoryShadow}=await import('../functions/chat-history-shadow.js');
+  const {beginIncrementalRehearsal,describeIncrementalOperation,stageIncrementalManifest,stageIncrementalPart,publishIncrementalOperation}=await import('../functions/chat-history-incremental.js');
+  const {beginHistoryMigrationRehearsal,stepHistoryMigrationRehearsal,readCompletedHistoryMigrationRehearsal,cancelHistoryMigrationRehearsal,cleanupCancelledHistoryMigration}=await import('../functions/chat-history-migration.js');
+  const db=new D1Database(),sourceId='cancel-source',id='cancel-run';
+  const turns=Array.from({length:3},(_,i)=>({id:'t-'+i,user:{variants:[{id:'u-'+i,content:'user'}]},assistant:{variantsByUserVariant:{0:[{id:'a-'+i,content:'reply'}]}}}));
+  const raw=JSON.stringify({version:4,turns});
+  const plan=await beginHistoryShadow(db,sourceId,raw);
+  for(const t of plan.turns)for(let i=0;i<t.parts;i++)await stageHistoryShadowPart(db,sourceId,raw,t.position,i);
+  const source=await verifyHistoryShadow(db,sourceId,raw),args={migrationId:id,sourceId,sourceRevision:source.source_revision};
+  await beginHistoryMigrationRehearsal(db,args);
+  const step=await stepHistoryMigrationRehearsal(db,id);
+  const target=db.database.prepare('SELECT target_id FROM coast_history_migration_runs WHERE migration_id=?').get(id).target_id;
+  const other=await beginIncrementalRehearsal(db,'unrelated');
+  const op=await describeIncrementalOperation({operationId:'late',baseRevision:step.target_revision,kind:'append',turnId:turns[1].id,turn:turns[1]});
+  await stageIncrementalManifest(db,target,op);
+  await assert.rejects(()=>cleanupCancelledHistoryMigration(db,id),/migration_not_cancelled/);
+  assert.equal((await cancelHistoryMigrationRehearsal(db,id)).cancelled,true);
+  await assert.rejects(()=>beginHistoryMigrationRehearsal(db,args),/migration_cancelled/);
+  await assert.rejects(()=>stepHistoryMigrationRehearsal(db,id),/migration_cancelled/);
+  await assert.rejects(()=>readCompletedHistoryMigrationRehearsal(db,id),/migration_cancelled/);
+  await assert.rejects(()=>beginIncrementalRehearsal(db,target,{migrationId:id}),/incremental_initialization_unconfirmed/);
+  await assert.rejects(()=>beginIncrementalRehearsal(db,target),/incremental_reserved_id/);
+  await assert.rejects(()=>stageIncrementalPart(db,target,'late',0,new TextEncoder().encode(JSON.stringify(turns[1]))),/incremental_part_unconfirmed/);
+  await assert.rejects(()=>publishIncrementalOperation(db,target,'late'),/incremental_parts_incomplete/);
+  let removed=0,done=false;
+  for(let i=0;i<32;i++){
+    const p=await cleanupCancelledHistoryMigration(db,id,{limit:1});assert.ok(p.removed<=1);removed+=p.removed;
+    if(!p.cleanup_pending){done=true;break;}
+  }
+  assert.equal(done,true);assert.ok(removed>0);
+  for(const t of ['heads','parts','ops','turns','message_ids'])assert.equal(db.database.prepare('SELECT COUNT(*) AS n FROM coast_history_inc_'+t+' WHERE conversation_id=?').get(target).n,0);
+  assert.equal((await cleanupCancelledHistoryMigration(db,id)).removed,0);
+  assert.equal((await beginIncrementalRehearsal(db,'unrelated')).revision,other.revision);
+  assert.equal(db.database.prepare('SELECT COUNT(*) AS n FROM coast_history_shadow_turns WHERE conversation_id=?').get(sourceId).n,3);
+  await beginHistoryMigrationRehearsal(db,{...args,migrationId:'new-run'});
+  assert.equal((await stepHistoryMigrationRehearsal(db,'new-run')).completed_turns,1);
+}
