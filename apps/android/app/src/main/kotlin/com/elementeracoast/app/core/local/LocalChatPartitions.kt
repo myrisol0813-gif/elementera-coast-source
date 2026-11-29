@@ -79,6 +79,18 @@ internal class LocalChatPartitions(private val store:LocalPersistence) {
         if(p.get(KEY)!=next)p.put(KEY,next)
         JsonObject(result+("ok" to JsonPrimitive(true)))
     }
+    // Caller already owns the workspace transaction. Do not nest atomic writes.
+    fun prepareImport(target:String?){
+        val old=read(store)
+        if(target!=null&&rows(old,"partitions").none{it.s("id")==target})fail(409,"partition_not_found","目标分区不存在。")
+        if(store.get(KEY).isBlank())store.put(KEY,old.toString())
+    }
+    fun attachImported(cid:String,target:String?){
+        val old=read(store);val parts=rows(old,"partitions")
+        if(target!=null&&parts.none{it.s("id")==target})fail(409,"partition_not_found","目标分区不存在。")
+        val members=rows(old,"memberships").filterNot{it.s("conversation_id")==cid}+(if(target==null)emptyList()else listOf(membership(cid,target)))
+        store.put(KEY,pack(parts,members).toString())
+    }
     fun removeConversation(id:String){
         val raw=store.get(KEY);if(raw.isBlank())return
         val old=Json.parseToJsonElement(raw).jsonObject

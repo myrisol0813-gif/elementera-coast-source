@@ -205,6 +205,7 @@ class SideRoomsRepository(private val config: CoastApiConfig, private val client
     }
 
     // Shared Coast Vault API. No local duplicate database and no paid audio regeneration.
+    suspend fun importRikkaWindow(value:JsonObject):JsonObject=request("/api/rikkahub/import","POST",value)
     suspend fun chatPartitions(): JsonObject = request("/api/chat/partitions")
     suspend fun saveChatPartition(id:String?,name:String):JsonObject =
         request(id?.let{"/api/chat/partitions/"+path(it)}?:"/api/chat/partitions",if(id==null)"POST" else "PATCH",JsonObject(mapOf("name" to kotlinx.serialization.json.JsonPrimitive(name))))

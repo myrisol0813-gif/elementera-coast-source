@@ -167,6 +167,12 @@ class LocalCoastTransport(private val store: LocalPersistence,
             dreamChanged?.invoke()
             return response(r,200,payload(saved))
         }
+        if(path=="/api/rikkahub/import"){
+            if(method!="POST")return failure(r,405,"method_not_allowed","仅支持 POST。")
+            if((r.body?.contentLength()?:0)>14*1024*1024)return failure(r,413,"rikkahub_import_limit","单窗请求超过 14 MiB。")
+            val result=LocalRikkaImport(store).importWindow(body(r))
+            return response(r,if(result["status"]==JsonPrimitive("imported"))201 else 200,buildJsonObject{put("ok",true);put("import",result)})
+        }
         if(path=="/api/chat/partitions"||path.startsWith("/api/chat/partitions/")){
             val payload=if(method=="GET"||method=="DELETE")JsonObject(emptyMap())else{
                 if((r.body?.contentLength()?:0)>16*1024)return failure(r,400,"invalid_partition_request","分区请求超过 16 KiB。")
@@ -203,6 +209,7 @@ class LocalCoastTransport(private val store: LocalPersistence,
                     LocalDreamArchive(staged).remove(cid)
                     val c=RemoteCacheStore(staged,strictReads=true)
                     c.putConversations(all.filterNot{it.id==cid});c.removeHistory(cid)
+                    LocalRikkaImport(staged).deletedSource(current)
                     LocalChatPartitions(staged).removeConversation(cid)
                     LocalAttachmentStore(staged).deleteConversation(cid)
                     val s=LocalSoilStore(staged);val old=s.read()

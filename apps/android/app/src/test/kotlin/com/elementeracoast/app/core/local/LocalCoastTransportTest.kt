@@ -191,4 +191,28 @@ class LocalCoastTransportTest {
         assertEquals(3,call(reopened,"/api/chat/conversations").second.getValue("conversations").jsonArray.size)
         assertEquals(0,call(client(MemoryLocalPersistence()),root).second.getValue("partitions").jsonArray.size)
     }
+
+    @Test fun rikkaImportPreservesLongTextAndOriginalsAndNeverResurrects(){
+        val store=MemoryLocalPersistence();val a=client(store);val root="/api/rikkahub/import"
+        val part=call(a,"/api/chat/partitions","POST","""{"name":"旧信"}""").second.getValue("partition").jsonObject.getValue("id").jsonPrimitive.content
+        val text="原文".repeat(10000);val time="2026-08-01T00:00:00.123456+08:00"
+        val payload=buildJsonObject{
+            put("source_window_id","fixture");put("title","旧信");put("partition_id",part)
+            putJsonArray("messages"){add(buildJsonObject{put("id","u1");put("role","user");put("content",text);put("created_at",time);putJsonArray("attachments"){add(buildJsonObject{put("id","file")})}})}
+            putJsonArray("attachments"){add(buildJsonObject{put("id","file");put("name","x.txt");put("mime_type","text/plain");put("byte_length",5);put("data_base64","aGVsbG8=")})}
+        }
+        val result=call(a,root,"POST",payload.toString());assertEquals(201,result.first)
+        val cid=result.second.getValue("import").jsonObject.getValue("conversation_id").jsonPrimitive.content
+        val history=com.elementeracoast.app.core.remote.RemoteCacheStore(store).history(cid)!!
+        assertEquals(text,history.turns[0].user.variants[0].content);assertEquals(time,history.turns[0].user.variants[0].createdAt)
+        val files=LocalAttachmentStore(store);assertArrayEquals("hello".encodeToByteArray(),files.bytes(files.entries().single()))
+        assertEquals(part,call(client(store),"/api/chat/partitions").second.getValue("memberships").jsonArray.single().jsonObject.getValue("partition_id").jsonPrimitive.content)
+        assertEquals("skipped",call(a,root,"POST",payload.toString()).second.getValue("import").jsonObject.getValue("status").jsonPrimitive.content)
+        val invalid=JsonObject(payload+mapOf("source_window_id" to JsonPrimitive("invalid"),"attachments" to JsonArray(emptyList())))
+        assertEquals(400,call(a,root,"POST",invalid.toString()).first)
+        assertEquals(1,call(a,"/api/chat/conversations").second.getValue("conversations").jsonArray.size)
+        assertEquals(200,call(a,"/api/chat/conversations/"+cid,"DELETE").first)
+        assertEquals("source_deleted",call(client(store),root,"POST",payload.toString()).second.getValue("import").jsonObject.getValue("reason").jsonPrimitive.content)
+        assertEquals(0,call(a,"/api/chat/conversations").second.getValue("conversations").jsonArray.size)
+    }
 }
