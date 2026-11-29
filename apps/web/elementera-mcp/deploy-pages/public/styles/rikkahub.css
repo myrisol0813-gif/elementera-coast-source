@@ -155,3 +155,18 @@
 .chat-project-section { margin-top: 5px; border-radius: 10px; background: var(--surface-soft); padding: 3px; }
 
 .rikka-import-preview textarea { display:block; width:100%; box-sizing:border-box; min-height:12em; resize:vertical; font:inherit; padding:10px; border-radius:10px; }
+
+/* Project / import controls follow the current palette; separate actions from long titles. */
+.chat-project-section,.chat-partition-section { padding:6px; }
+.chat-project-section .chat-partition-head,.chat-partition-section .chat-partition-head { display:flex;flex-wrap:wrap;gap:5px; }
+.chat-project-section .chat-partition-head .rikkahub-section-toggle,.chat-partition-section .chat-partition-head .rikkahub-section-toggle { flex:1 0 100%;width:100%;background:var(--surface); }
+.chat-project-section .partition-small,.chat-partition-section .partition-small { flex:1;min-height:32px;white-space:nowrap;background:var(--surface);color:var(--text-soft);border:1px solid var(--line);padding:5px 7px; }
+.rikkahub-import-button { background:var(--surface-soft);border:1px solid var(--line);color:var(--text-soft);min-height:36px; }
+.chat-project-section .rikkahub-import-button,.chat-partition-section .rikkahub-import-button { background:var(--surface); }
+.chat-partition-confirm button { margin:4px 3px 0 0;background:var(--surface);border:1px solid var(--line); }
+.rikka-import-preview { box-sizing:border-box;max-width:calc(100vw - 24px);padding:16px;overflow-wrap:anywhere; }
+.rikka-import-preview textarea { background:var(--surface-soft);color:var(--text);border:1px solid var(--line);margin:6px 0; }
+.rikka-import-preview button { border:1px solid var(--line);min-height:38px; }
+.rikka-preview-actions { flex-wrap:wrap; }
+.rikka-preview-actions button { flex:1;min-width:90px; }
+.rikka-import-preview button:focus-visible,.rikkahub-import-button:focus-visible,.partition-small:focus-visible { outline:2px solid var(--text-soft);outline-offset:2px; }
