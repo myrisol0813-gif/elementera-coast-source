@@ -747,6 +747,43 @@ assert.equal(normalizeServerHistory(retryHistory).turns[0].assistant.variantsByU
   assert.equal(receipt.preflight_passed,true);assert.equal(receipt.publication_allowed,false);assert.equal(receipt.write_freeze_acquired,false);
   assert.equal(receipt.total_turns,1);assert.equal(receipt.total_messages,2);assert.equal(Object.hasOwn(receipt,'raw'),false);
   assert.equal(db.database.prepare('SELECT state_json FROM conversation_states WHERE conversation_id=?').get(cv.id).state_json,rawBefore);
+
+  const {installHistoryFreezeRehearsal,acquireHistoryFreezeRehearsal,releaseHistoryFreezeRehearsal}=await import('../functions/chat-history-cutover.js');
+  await installHistoryFreezeRehearsal(db);
+  await installHistoryFreezeRehearsal(db);
+  const freeze=await acquireHistoryFreezeRehearsal(db,args);
+  assert.equal(freeze.write_freeze_acquired,true);assert.equal(freeze.publication_allowed,false);
+  await assert.rejects(()=>acquireHistoryFreezeRehearsal(db,args),/cutover_freeze_conflict/);
+  const direct=async(sql,...params)=>db.prepare(sql).bind(...params).run();
+  await assert.rejects(()=>direct('UPDATE conversation_states SET state_json=? WHERE conversation_id=?','{}',cv.id),/history_frozen_rehearsal/);
+  await assert.rejects(()=>direct('DELETE FROM conversation_states WHERE conversation_id=?',cv.id),/history_frozen_rehearsal/);
+  await assert.rejects(()=>direct('INSERT OR REPLACE INTO conversation_states VALUES(?,?,?)',cv.id,'{}',0),/history_frozen_rehearsal/);
+  await assert.rejects(()=>direct('UPDATE conversations SET deleted_at=1 WHERE id=?',cv.id),/history_frozen_rehearsal/);
+  await assert.rejects(()=>acquireSingleChatRun(db,cv.id),/history_frozen_rehearsal/);
+  await assert.rejects(()=>direct("INSERT INTO chat_reply_runs(sequence_id,conversation_id,turn_id,user_variant_id,status,max_messages,tool_budget,token_budget,updated_at) VALUES(?,?,?,?, 'running',1,1,1,0)",'freeze-reply',cv.id,'bridge-turn','bridge-user'),/history_frozen_rehearsal/);
+  await assert.rejects(()=>direct("INSERT INTO dream_tide_runs(conversation_id,slot_key,local_day,kind,arm_revision,claim_id,model_id,status,started_at,updated_at) VALUES(?,?,?,'daily',?,?,'fixture','running',0,0)",cv.id,'slot','2026-01-01','arm','freeze-dream'),/history_frozen_rehearsal/);
+  const unrelated=await createConversation(db,'Unfrozen fixture','main');
+  const otherClaim=await acquireSingleChatRun(db,unrelated.id);assert.ok(otherClaim);await releaseSingleChatRun(db,otherClaim);
+  await assert.rejects(()=>releaseHistoryFreezeRehearsal(db,cv.id,'wrong-token'),/cutover_freeze_not_owned/);
+  assert.equal(db.database.prepare('SELECT state_json FROM conversation_states WHERE conversation_id=?').get(cv.id).state_json,rawBefore);
+  assert.equal((await releaseHistoryFreezeRehearsal(db,cv.id,freeze.token)).released,true);
+  await assert.rejects(()=>releaseHistoryFreezeRehearsal(db,cv.id,freeze.token),/cutover_freeze_not_owned/);
+  // A writer that wins between preflight and atomic freeze admission is not overwritten.
+  const prepareFreeze=db.prepare.bind(db);let raced=false;
+  db.prepare=sql=>{
+    const stmt=prepareFreeze(sql);
+    if(!raced&&sql.startsWith('INSERT OR IGNORE INTO coast_history_freeze_rehearsal')){
+      const bind=stmt.bind.bind(stmt);
+      stmt.bind=(...params)=>{const bound=bind(...params),run=bound.run.bind(bound);bound.run=async()=>{raced=true;await direct('UPDATE conversation_states SET state_json=? WHERE conversation_id=?',rawBefore+' ',cv.id);return run();};return bound;};
+    }
+    return stmt;
+  };
+  try{await assert.rejects(()=>acquireHistoryFreezeRehearsal(db,args),/cutover_freeze_conflict/);}
+  finally{db.prepare=prepareFreeze;}
+  assert.equal(raced,true);
+  assert.equal(db.database.prepare('SELECT COUNT(*) AS n FROM coast_history_freeze_rehearsal').get().n,0);
+  await direct('UPDATE conversation_states SET state_json=? WHERE conversation_id=?',rawBefore,cv.id);
+
   const claim=await acquireSingleChatRun(db,cv.id);assert.ok(claim);
   await assert.rejects(()=>inspectHistoryCutoverCandidate(db,args),/cutover_active_run/);
   await releaseSingleChatRun(db,claim);

@@ -1,5 +1,5 @@
 // EC-27 bridge from the existing canonical V4 row to a verified rehearsal.
-// No route registers this module. Read-only; never claims a lock or switches authority.
+// No route registers this module. Preflight is read-only; optional disposable freeze never switches authority.
 import {digestBytes} from './coast-archive-v2-chunks.js';
 import {readVerifiedHistoryMigrationRehearsal} from './chat-history-migration.js';
 const check=(ok,code)=>{if(!ok)throw Error(code);};
@@ -42,4 +42,52 @@ export async function inspectHistoryCutoverCandidate(db,{conversationId,expected
   return {conversation_id:conversationId,source_revision:expectedRevision,target_revision:verified.target_revision,
     total_turns:verified.total_turns,total_messages:verified.total_messages,preflight_passed:true,
     write_freeze_acquired:false,publication_allowed:false,rehearsal_only:true};
+}
+
+// Explicit disposable-database setup only. Never called by live schema initialization.
+// SQLite triggers cover direct SQL writers, not just callers of chat-store.js.
+export async function installHistoryFreezeRehearsal(db){
+  await db.prepare('CREATE TABLE IF NOT EXISTS coast_history_freeze_rehearsal (conversation_id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, source_revision TEXT NOT NULL, migration_id TEXT NOT NULL, target_revision TEXT NOT NULL)').run();
+  const frozen=(side,col)=>'EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal f WHERE f.conversation_id='+side+'.'+col+')';
+  const specs=[];
+  for(const [table,col] of [['conversation_states','conversation_id'],['conversations','id']]){
+    specs.push([table,'INSERT',frozen('NEW',col)],[table,'UPDATE',frozen('OLD',col)+' OR '+frozen('NEW',col)],[table,'DELETE',frozen('OLD',col)]);
+  }
+  for(const table of ['chat_single_runs','chat_reply_runs','dream_tide_runs']){
+    const guard=frozen('NEW','conversation_id')+(table==='chat_single_runs'?'':" AND NEW.status='running'");
+    specs.push([table,'INSERT',guard],[table,'UPDATE',guard]);
+  }
+  // A failed statement rolls back its containing D1 batch.
+  for(const [table,event,guard] of specs){
+    await db.prepare("CREATE TRIGGER IF NOT EXISTS coast_freeze_"+table+"_"+event.toLowerCase()+" BEFORE "+event+" ON "+table+" WHEN "+guard+" BEGIN SELECT RAISE(ABORT,'history_frozen_rehearsal'); END").run();
+  }
+}
+export async function acquireHistoryFreezeRehearsal(db,args){
+  const {conversationId,expectedRevision,migrationId}=args;
+  const candidate=await inspectHistoryCutoverCandidate(db,args);
+  const source=await legacySnapshot(db,conversationId,expectedRevision);
+  const token=crypto.randomUUID();
+  // The old row and activity ledgers are checked again atomically at admission.
+  // Bind the independently verified migration to the exact window, not only its digest.
+  const result=await db.prepare(`INSERT OR IGNORE INTO coast_history_freeze_rehearsal(conversation_id,token,source_revision,migration_id,target_revision)
+    SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM conversations c JOIN conversation_states s ON s.conversation_id=c.id
+      WHERE c.id=? AND c.user_id='owner' AND c.deleted_at IS NULL AND s.state_json=?)
+    AND NOT EXISTS(SELECT 1 FROM chat_single_runs WHERE conversation_id=?)
+    AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running')
+    AND NOT EXISTS(SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND status='running')
+    AND EXISTS(SELECT 1 FROM coast_history_migration_runs m
+      JOIN coast_history_migration_checks v ON v.migration_id=m.migration_id AND v.source_epoch=m.source_epoch AND v.target_revision=m.target_revision
+      JOIN coast_history_inc_heads h ON h.conversation_id=m.target_id AND h.revision=m.target_revision AND h.next_position=m.total_turns
+      JOIN coast_history_shadow_roots r ON r.conversation_id=m.source_id AND r.source_revision=m.source_revision AND r.epoch=m.source_epoch
+      JOIN coast_history_shadow_verified sv ON sv.conversation_id=r.conversation_id AND sv.source_revision=r.source_revision AND sv.epoch=r.epoch
+      WHERE m.migration_id=? AND m.source_revision=? AND m.target_revision=? AND m.complete=1 AND m.cancelled=0 AND v.verified=1 AND v.failed=0 AND v.checked_turns=m.total_turns)`)
+      .bind(conversationId,token,expectedRevision,migrationId,candidate.target_revision,conversationId,source.raw,conversationId,conversationId,conversationId,migrationId,expectedRevision,candidate.target_revision).run();
+  check(result.meta?.changes===1,'cutover_freeze_conflict');
+  return {...candidate,token,write_freeze_acquired:true,publication_allowed:false};
+}
+export async function releaseHistoryFreezeRehearsal(db,conversationId,token){
+  check(validId(conversationId)&&validId(token),'cutover_invalid_freeze');
+  const result=await db.prepare('DELETE FROM coast_history_freeze_rehearsal WHERE conversation_id=? AND token=?').bind(conversationId,token).run();
+  check(result.meta?.changes===1,'cutover_freeze_not_owned');
+  return {conversation_id:conversationId,released:true,rehearsal_only:true};
 }
