@@ -41,7 +41,7 @@ export function inspectRikkaHubConversation(c){
     if(m.role==='user'){turns++;userPending=true;}else{if(!userPending)turns++;userPending=false;}
     const when=m.created_at??m.createdAt;
     if(typeof when!=='string'||!when.trim())errors.push('有缺失的消息时间');
-    else if(LOCAL_TIME.test(when)&&Number.isFinite(Date.parse(when+'Z')))errors.push('部分消息缺少时区，请先确认原始时区');
+    else if(LOCAL_TIME.test(when)&&Number.isFinite(Date.parse(when+'Z')))errors.push('部分消息时间缺少时区，请先确认原始时区');
     else if(!(/T.*(?:Z|[+-]\d{2}:\d{2})$/.test(when))||!Number.isFinite(Date.parse(when)))errors.push('有无法解析的消息时间');
     const attachments=m.attachments??[];
     if(!Array.isArray(attachments)||attachments.length>12||attachments.some(a=>!id(a?.id)))errors.push('消息附件引用无效或超过 12');
