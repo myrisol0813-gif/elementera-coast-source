@@ -60,6 +60,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
     openMenuId: '',
     deletedIds: new Set(),
     saveChains: new Map(),
+    historyConflicts: new Map(),
     recallHistory: new Map(),
     profileChain: Promise.resolve(),
     profile: emptyProfile(),
@@ -616,7 +617,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
 
   let wakeChecking=false;
   const latestWake=state=>[...(state?.turns||[])].reverse().find(t=>t.turn_type==='dream_tide')?.id||null;
-  const canRefreshWake=cid=>runtime.currentId===cid&&runtime.composerReady&&!runtime.generation&&!runtime.finalizing&&!runtime.pendingComposerSend&&!runtime.attachmentUploading&&!runtime.saveChains.has(cid)&&!runtime.searchPreview.has(cid)&&!runtime.deletedIds.has(cid)&&!document.hidden&&ui.root?.getClientRects().length>0;
+  const canRefreshWake=cid=>runtime.currentId===cid&&runtime.composerReady&&!runtime.generation&&!runtime.finalizing&&!runtime.pendingComposerSend&&!runtime.attachmentUploading&&!runtime.saveChains.has(cid)&&!runtime.historyConflicts.has(cid)&&!runtime.searchPreview.has(cid)&&!runtime.deletedIds.has(cid)&&!document.hidden&&ui.root?.getClientRects().length>0;
   async function checkWakeArrival(){
     const cid=runtime.currentId,room=runtime.conversations.find(x=>x.id===cid);
     if(wakeChecking||!cid||room?.room_type!=='main'||room?.source!=='coast'||!canRefreshWake(cid))return;
