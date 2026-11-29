@@ -8,7 +8,7 @@ import java.util.UUID
 
 /** Separate device-only journal. Supply a dedicated no-backup store, never
  * the authoritative workspace or the ordinary archive store. No replay. */
-internal class PendingHistoryJournal(private val store:LocalPersistence) {
+class PendingHistoryJournal(private val store:LocalPersistence) {
     @Serializable data class Entry(val ticket:String,val conversationId:String,val history:RemoteHistory)
     private val json=Json { ignoreUnknownKeys=false; explicitNulls=false; encodeDefaults=true }
     private val codec=ListSerializer(Entry.serializer())
