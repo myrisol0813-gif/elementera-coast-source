@@ -488,3 +488,13 @@ assert.equal(missing.reply_sequence_receipt.continue_requested,false);
 globalThis.fetch = originalFetch;
 
 console.log('backend: ok');
+
+{
+  const {logApiDiagnostic}=await import('../elementera-mcp/deploy-pages/public/core/api.js');
+  const calls=[],warn=console.warn;
+  try{
+    console.warn=(...args)=>calls.push(args);
+    logApiDiagnostic('memory:soil-auto',{type:'SecretPrivateMessage',message:'PrivateFixture',details:{body:'HiddenFixture'},status:502});
+  }finally{console.warn=warn;}
+  assert.deepEqual(calls,[['[memory:soil-auto]',{type:'request_failed',status:502}]]);
+}
