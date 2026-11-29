@@ -2,7 +2,7 @@ import { fetchModelCatalog } from './models/model-catalog.js';
 import {canUseReplyMedia,replyMediaGuard} from './reply-media-guard.js';
 import { ModelRequestError } from './models/model-validation.js';
 import { discoverImageModels, generateIndependentImage, prepareGeneratedImageReadback } from './independent-image.js';
-import { ensureChatSchema, getConversation, normalizeState, readConversationState, readProfile, sanitizeId } from './chat-store.js';
+import { ensureChatSchema, getConversation, normalizeState, readConversationState, readVersionedHistory, readProfile, sanitizeId } from './chat-store.js';
 
 export const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 export const MAX_TEXT_ATTACHMENT_BYTES = 1024 * 1024;
@@ -560,7 +560,7 @@ export async function runManualImageGeneration(env,input,{generate=generateIndep
     const generated=await generate({key,model,allowPaid:true},{prompt:prompt.trim()});
     const result=await saveGeneratedImageOriginal(db,{conversationId:cid,turnId:tid,messageId:mid,generated,visionSupported,reservedUserId:uid,modelTool,sequenceId});
     if(onSaved)onSaved(result);
-    return {ok:true,attachment:result.attachment,readback:result.readback.receipt,history:{...await readConversationState(db,cid),conversation_id:cid}};
+    return {ok:true,attachment:result.attachment,readback:result.readback.receipt,history:{...await readVersionedHistory(db,cid),conversation_id:cid}};
   }catch(error){
     // Never retry a provider request. Preserve a committed picture, and only
     // mark the still-pending exact branch failed if it remains present.
