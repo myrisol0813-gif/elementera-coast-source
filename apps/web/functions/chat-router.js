@@ -196,13 +196,13 @@ async function attachments(request, env, pathname) {
 async function history(request, env) {
   const conversationId = sanitizeId(new URL(request.url).searchParams.get('conversation_id') || '', 'conversation');
   if (request.method === 'GET') {
-    const value = await readConversationState(env.COAST_CHAT_DB, conversationId);
-    return json({ ok: true, source: 'd1-json-v4', history: { ...value, conversation_id: conversationId } });
+    const {state,revision}=await readConversationState(env.COAST_CHAT_DB,conversationId,{withRevision:true});
+    return json({ok:true,source:'d1-json-v4',history_revision:revision,history:{...state,conversation_id:conversationId}});
   }
   if (request.method === 'PUT') {
     requireSameOrigin(request);
-    const value = await writeConversationState(env.COAST_CHAT_DB, conversationId, await body(request), {deleteRevision:request.headers.get('X-Coast-Delete-Revision')});
-    return json({ ok: true, source: 'd1-json-v4', history: { ...value, conversation_id: conversationId } });
+    const {state,revision}=await writeConversationState(env.COAST_CHAT_DB,conversationId,await body(request),{deleteRevision:request.headers.get('X-Coast-Delete-Revision'),baseRevision:request.headers.get('X-Coast-Base-Revision'),withRevision:true});
+    return json({ok:true,source:'d1-json-v4',history_revision:revision,history:{...state,conversation_id:conversationId}});
   }
   return methodNotAllowed('GET, PUT');
 }
