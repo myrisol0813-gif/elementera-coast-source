@@ -60,7 +60,7 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
                 }
                 if(!isZip){legacyUri=uri;return@launch}
                 val input=operations.open(uri)
-                choices=operations.cloudChoices(input);chosen=choices.firstOrNull()
+                choices=operations.cloudChoices(input);chosen=choices.firstOrNull{it.blocked==null}
                 incoming=input;selected=operations.localModules(input.manifest)-"appearance"
                 session=null;stagedChoice=null;uploaded=false;preview=null;committed=false;failure=""
             }catch(e:CancellationException){throw e}catch(e:Exception){onSnackbar("无法读取 V2 ZIP：格式、空间或完整性校验失败。")}
@@ -116,9 +116,9 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
                     } else Text("$label · "+m.count+" · "+if(m.coverage=="unavailable")"未采集" else if(m.module=="chat"&&choices.any { it.kind=="chat" })"可逐窗口恢复" else if(m.module=="library"&&choices.any { it.kind=="book" })"可逐本恢复" else if(choices.any { it.kind==m.module })"可逐项恢复" else "本次不恢复")
                 }
                 if(!localMode&&choices.isNotEmpty()) {
-                    Text("选择一项资料：云端资料仅上传所选项目及其归档依赖；设备基本设置只写本机。")
+                    Text("选择一项资料：仅上传所选项目及其归档依赖；设备基本设置只写本机。重新选择同一归档可续接24小时内的暂存；仍需重新预览与确认。")
                     choices.forEach { item->Row(verticalAlignment=Alignment.CenterVertically){
-                        RadioButton(chosen==item,enabled=!busy&&preview==null,onClick={chosen=item});Text((if(item.kind=="book")"书房" else v2Labels[item.kind]?:item.kind)+" · "+item.title)
+                        RadioButton(chosen==item,enabled=!busy&&preview==null&&item.blocked==null,onClick={chosen=item});Text((if(item.kind=="book")"书房" else v2Labels[item.kind]?:item.kind)+" · "+item.title+(item.blocked?.let{" · "+it}?:""))
                     }}
                 }
                 preview?.let { p->
@@ -139,7 +139,7 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
             }
         },
         confirmButton={
-            TextButton(enabled=!busy&&(committed||allowed&&(if(localMode)selected.isNotEmpty() else chosen!=null)),onClick={
+            TextButton(enabled=!busy&&(committed||allowed&&(if(localMode)selected.isNotEmpty() else chosen?.let{it.blocked==null}==true)),onClick={
                 if(committed){dismiss();return@TextButton}
                 busy=true;failure=""
                 scope.launch{
@@ -152,18 +152,29 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
                                 preview=operations.restoreDeviceBasic(input,confirm)
                             }else{
                             if(session!=null&&stagedChoice!=choice){
-                                operations.cancelSession(requireNotNull(session))
+                                // Retain other staged selections until explicit cleanup or expiry.
                                 session=null;stagedChoice=null;uploaded=false
                             }
                             val manifest=operations.cloudManifest(input,choice)
-                            val sid=session?:operations.createSession().also { session=it;stagedChoice=choice }
+                            val sid=session?:operations.acquireSession(input,choice).let { (id,resumed)->
+                                session=id;stagedChoice=choice
+                                if(resumed)status="已找到此前暂存的同一份归档，继续核对原件进度"
+                                id
+                            }
                             if(!uploaded){
                                 status="本次上传 "+manifest.records.size+" 项 · "+manifest.objects.sumOf { it.size }+" 字节"
                                 val p=operations.upload(input,sid,choice){n->scope.launch { status="已上传 $n 个新分块 · 仅所选资料" }}
                                 require(p["ready_for_byte_verification"]?.jsonPrimitive?.booleanOrNull==true)
                                 uploaded=true
                             }
+                            if(!confirm)operations.verifyCloud(input,sid,choice){n,total->scope.launch { status="云端原件已校验 $n / $total 项；尚未恢复" }}
                             preview=operations.cloudRestore(input,sid,choice,confirm)
+                            if(confirm){
+                                committed=true
+                                try{operations.cancelSession(sid);session=null;stagedChoice=null;uploaded=false}
+                                catch(e:CancellationException){throw e}
+                                catch(e:Exception){failure="资料已恢复；暂存清理尚未确认，可重试清理或等待过期。"}
+                            }
                             }
                         }
                         if(confirm)committed=true
@@ -172,6 +183,6 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
                 }
             }){Text(if(committed)"关闭并清理暂存" else if(preview!=null)"确认恢复" else if(localMode||chosen?.kind=="appearance")"预览" else "上传并预览")}
         },
-        dismissButton={if(committed&&!localMode)TextButton(enabled=!busy,onClick={choices=choices.filter { it!=chosen };chosen=choices.firstOrNull();committed=false;preview=null;failure=""}){Text("继续恢复其他资料")} else if(!committed)TextButton(enabled=!busy,onClick={if(preview!=null){preview=null;failure=""}else dismiss()}){Text(if(preview!=null)"返回选择" else "取消并清理")}}
+        dismissButton={if(committed&&!localMode)TextButton(enabled=!busy,onClick={choices=choices.filter { it!=chosen };chosen=choices.firstOrNull{it.blocked==null};committed=false;preview=null;failure=""}){Text("继续恢复其他资料")} else if(!committed)TextButton(enabled=!busy,onClick={if(preview!=null){preview=null;failure=""}else dismiss()}){Text(if(preview!=null)"返回选择" else "取消并清理")}}
     )
 }
