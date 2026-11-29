@@ -101,3 +101,30 @@ test('staged verification resumes by manifest and never publishes live records',
  await cancelArchiveSession(db,session.id);
  assert.equal(db.database.prepare('SELECT count(*) AS n FROM coast_archive_verified_objects').get().n,0);
 });
+
+test('reopening the same selected manifest resumes exact staging without publishing',async()=>{
+ const {MODULES,encodeRecordObject}=await import('../functions/coast-archive-v2-manifest.js');
+ const {registerArchiveObject,putArchiveChunk,archiveObjectStatus,acquireArchiveSession,cancelArchiveSession}=await import('../functions/coast-archive-v2-stage.js');
+ const {verifyArchiveObjectBatch,archiveVerificationStatus}=await import('../functions/coast-archive-v2-verification.js');
+ const db=new D1Database(),env={COAST_CHAT_DB:db},owner={v:3};
+ const obj=await encodeRecordObject({kind:'chat',data:{fixture:'resume'}});
+ const manifest={format:'elementera-coast-archive',version:2,workspace:'backend',application_id:'com.elementeracoast.source',exported_at:'2026-01-01T00:00:00Z',modules:MODULES.map(module=>({module,coverage:module==='chat'?'partial':'unavailable',count:module==='chat'?1:0})),records:[{module:'chat',id:'fixture',record_object:obj.descriptor.object_sha256,media_objects:[],dependencies:[]}],objects:[obj.descriptor]};
+ const acquire=async m=>routeApi(new Request(origin+'/api/archive/v2/sessions/acquire',{method:'POST',headers:{Origin:origin},body:JSON.stringify({manifest:m})}),env,owner);
+ const firstResponse=await acquire(manifest);assert.equal(firstResponse.status,201);
+ const first=(await firstResponse.json()).session;assert.equal(first.resumed,false);
+ await registerArchiveObject(db,first.id,obj.descriptor);
+ await putArchiveChunk(db,first.id,obj.descriptor.object_sha256,0,obj.chunks[0]);
+ await verifyArchiveObjectBatch(db,first.id,manifest,[obj.descriptor.object_sha256]);
+ const reopened=await acquire({...manifest});assert.equal(reopened.status,200);
+ const second=(await reopened.json()).session;assert.equal(second.id,first.id);assert.equal(second.resumed,true);
+ assert.equal((await archiveObjectStatus(db,second.id,obj.descriptor.object_sha256)).complete,true);
+ assert.equal((await archiveVerificationStatus(db,second.id,manifest)).all_objects_verified,true);
+ const changed={...manifest,exported_at:'2026-01-02T00:00:00Z'};
+ const distinct=await acquireArchiveSession(db,changed);assert.notEqual(distinct.id,first.id);
+ await cancelArchiveSession(db,distinct.id);
+ const afterCancel=await acquireArchiveSession(db,changed);assert.notEqual(afterCancel.id,distinct.id);
+ await db.prepare('UPDATE coast_archive_sessions SET expires_at=1 WHERE id=?').bind(first.id).run();
+ const expired=await acquireArchiveSession(db,manifest);assert.notEqual(expired.id,first.id);
+ assert.equal(db.database.prepare('SELECT count(*) AS n FROM coast_archive_resume_keys').get().n,2);
+ assert.equal(db.database.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name='conversation_states'").get().n,0);
+});
