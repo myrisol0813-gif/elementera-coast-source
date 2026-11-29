@@ -150,3 +150,6 @@
 .rikka-preview-actions { display:flex;justify-content:flex-end;gap:8px; }
 .rikka-import-preview button { border:0;background:var(--surface-soft);color:var(--text);border-radius:9px;padding:8px 14px;cursor:pointer; }
 .rikka-import-preview button:disabled { opacity:.45;cursor:default; }
+
+.chat-project-area { margin-bottom: 12px; padding: 4px 0; }
+.chat-project-section { margin-top: 5px; border-radius: 10px; background: var(--surface-soft); padding: 3px; }

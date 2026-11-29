@@ -38,6 +38,10 @@ export function createChat({ storage, toast, dogtalk }) {
     searchPreview: new Map(),
     rikkahubAttachments: new Map(),
     rikkahubExpanded: false,
+    projectCatalog: null,
+    projectError: false,
+    projectExpanded: new Map(),
+    projectPendingDelete: null,
     partitionCatalog: null,
     partitionError: false,
     partitionExpanded: new Map(),
@@ -276,6 +280,41 @@ export function createChat({ storage, toast, dogtalk }) {
     toast,
   });
 
+  async function projectAction(action,target) {
+    const id=target.dataset.id,base='/api/chat/projects',catalog=runtime.projectCatalog;
+    if(action==='project-toggle'){runtime.projectExpanded.set(id,target.getAttribute('aria-expanded')!=='true');renderConversationList();return;}
+    if(action==='project-delete-cancel'){runtime.projectPendingDelete=null;renderConversationList();return;}
+    if(!catalog||runtime.projectError)return toast('项目服务暂不可用，请刷新。');
+    if(action==='project-delete'){runtime.projectPendingDelete=id;renderConversationList();return;}
+    try {
+      if(action==='project-create'||action==='project-rename'){
+        const current=catalog.projects.find(p=>p.id===id);
+        const name=prompt('项目名称（1–80 字符）',current?.name||'');
+        if(name==null)return;
+        if(!name.trim()||name.trim().length>80)return toast('项目名称须为 1–80 字符。');
+        const create=action==='project-create';
+        const data=await requestJson(create?base:base+'/'+encodeURIComponent(id),{method:create?'POST':'PATCH',body:JSON.stringify({name:name.trim()})});
+        if(data.project?.id)runtime.projectExpanded.set(data.project.id,true);
+      }else if(action==='project-delete-confirm'){
+        if(runtime.projectPendingDelete!==id)return;
+        await requestJson(base+'/'+encodeURIComponent(id),{method:'DELETE'});
+        runtime.projectExpanded.delete(id);runtime.projectPendingDelete=null;
+      }else if(action==='project-move'){
+        if(runtime.generation?.conversationId===id||runtime.pendingComposerSend===id||runtime.finalizingConversationId===id)return toast('请先结束这个窗口的生成任务。');
+        const destination=target.value||null;
+        await requestJson(base+'/membership',{method:'PUT',body:JSON.stringify({conversation_id:id,project_id:destination})});
+        if(destination)runtime.projectExpanded.set(destination,true);
+      }else if(action==='project-new-chat'){
+        const data=await requestJson(base+'/conversation',{method:'POST',body:JSON.stringify({project_id:id})});
+        if(!data.conversation?.id)throw Error('未确认新窗口。');
+        runtime.projectExpanded.set(id,true);
+        await fetchConversations();await loadConversation(data.conversation.id);return;
+      }else return;
+      await fetchConversations();renderConversationList();
+      if(runtime.projectError)toast('项目操作已提交，但刷新失败。');
+    }catch(error){renderConversationList();toast('项目操作失败：'+error.message);}
+  }
+
   async function partitionAction(action, target) {
     const id = target.dataset.id;
     const base = '/api/chat/partitions';
@@ -424,6 +463,7 @@ export function createChat({ storage, toast, dogtalk }) {
     deleteConversation,
     toggleRikkaHub,
     partitionAction,
+    projectAction,
     importRikkaHub,
     attachments: chatAttachments,
     voice,

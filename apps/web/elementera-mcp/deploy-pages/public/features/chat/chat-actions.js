@@ -32,6 +32,7 @@ export function createChatActions({
   deleteConversation,
   toggleRikkaHub,
   partitionAction,
+  projectAction,
   importRikkaHub,
   attachments,
   voice,
@@ -87,12 +88,14 @@ export function createChatActions({
   }
 
   function handleChange(name, target) {
+    if (name === 'project-move') return projectAction?.(name,target);
     if (name === 'partition-move') return partitionAction?.(name, target);
     return attachments?.handleChange?.(name, target);
   }
 
   async function handleAction(name, target) {
     const conversationId = target.dataset.id;
+    if (name.startsWith('project-')) return projectAction?.(name,target);
     if (name.startsWith('partition-')) return partitionAction?.(name, target);
     if (name.startsWith('window-')) return windowSettings?.handleAction?.(name, target);
     if (name === 'composer-primary') return submitComposer();

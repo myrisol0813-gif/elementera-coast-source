@@ -112,7 +112,7 @@ export function createShell({ storage }) {
   function observeEvent(event, context) {
     if (event.type !== 'click' || !context.route || context.namespace === 'shell') return;
     if (!context.target?.closest?.(ROOTS.sidebar)) return;
-    if (SIDEBAR_LOCAL_ACTIONS.has(context.route) || context.route.startsWith('chat:partition-')) return;
+    if (SIDEBAR_LOCAL_ACTIONS.has(context.route) || context.route.startsWith('chat:partition-') || (context.route.startsWith('chat:project-') && context.route !== 'chat:project-new-chat')) return;
     closeSidebar();
   }
 
