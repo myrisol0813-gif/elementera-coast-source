@@ -44,7 +44,18 @@ data class RemoteDeskSlip(
     @SerialName("context_budget") val contextBudget: RemoteDeskContextBudget = RemoteDeskContextBudget(),
     @SerialName("reply_sequence_previous") val replySequencePrevious:List<RemoteDeskSequenceMessage> = emptyList(),
     @SerialName("wake_receipt") val wakeReceipt: RemoteWakeDeskReceipt? = null,
-    @Transient val archivedJson: JsonObject? = null
+    @Transient val archivedJson: JsonObject? = null,
+    @SerialName("project_instructions") val projectInstructions: RemoteDeskProjectInstructions? = null
+)
+
+@Serializable
+data class RemoteDeskProjectInstructions(
+    val label:String="项目自定义",
+    @SerialName("project_id") val projectId:String="",
+    val name:String="",val mode:String="inherit",val status:String="未设置",
+    val injection:String="empty",val delivered:Boolean=false,
+    @SerialName("estimated_tokens") val estimatedTokens:Int=0,
+    val length:Int=0,val content:String=""
 )
 
 @Serializable

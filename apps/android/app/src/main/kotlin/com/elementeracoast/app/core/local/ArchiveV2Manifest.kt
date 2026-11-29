@@ -21,7 +21,7 @@ data class ArchiveV2Manifest(
 )
 data class ArchiveV2ManifestSummary(val bytes: Long, val records: Int, val objects: Int, val declaredComplete: Boolean)
 object ArchiveV2Manifests {
-    val modules = listOf("chat","attachments","dogtalk_records","dogtalk_snapshots","voice","memory_entries","memory_pockets","thinking_soil","thinking_soil_history","calendar","daily","model_profile","user_portrait","self_portrait","worldbook","custom_instructions","vault","library","appearance","tools")
+    val modules = listOf("chat","attachments","dogtalk_records","dogtalk_snapshots","voice","memory_entries","memory_pockets","thinking_soil","thinking_soil_history","calendar","daily","model_profile","user_portrait","self_portrait","worldbook","custom_instructions","vault","library","appearance","tools","chat_layout")
     private val id = Regex("[A-Za-z0-9_.:-]{1,200}")
     /** Match cloud restore group boundaries, then include declared dependencies.
      * Never include unrelated archive objects; each choice gets its own staging session. */
@@ -63,7 +63,8 @@ object ArchiveV2Manifests {
         require(m.format=="elementera-coast-archive" && m.version==2 && m.workspace in setOf("local","backend") &&
             m.applicationId in setOf("com.elementeracoast.app","com.elementeracoast.source"))
         require(runCatching { java.time.Instant.parse(m.exportedAt) }.isSuccess)
-        require(m.modules.size==modules.size && m.modules.map { it.module }.toSet()==modules.toSet())
+        val declared=m.modules.map{it.module}.toSet()
+        require(m.modules.size==declared.size&&(declared==modules.toSet()||declared==modules.toSet()-"chat_layout"))
         require(m.modules.all { it.coverage in setOf("complete","partial","unavailable") && it.count>=0 })
         require(m.objects.size<=maxObjects && m.records.size<=maxRecords)
         val objects=m.objects.associateBy { it.objectSha256 };require(objects.size==m.objects.size)
@@ -73,13 +74,13 @@ object ArchiveV2Manifests {
         val used=mutableSetOf<String>()
         val counts=m.records.groupingBy { it.module }.eachCount()
         for(r in m.records) {
-            require(r.module in modules && id.matches(r.id) && r.recordObject in objects &&
+            require(r.module in declared && id.matches(r.id) && r.recordObject in objects &&
                 r.mediaObjects.distinct().size==r.mediaObjects.size && r.mediaObjects.all { it in objects })
             require(r.dependencies.distinct().size==r.dependencies.size && r.dependencies.all { it.length<=250 && it!=r.module+"/"+r.id && it in records })
             used.add(r.recordObject);used.addAll(r.mediaObjects)
         }
         require(used.size==objects.size)
         require(m.modules.all { it.count==(counts[it.module]?:0) && (it.coverage!="unavailable"||it.count==0) })
-        return ArchiveV2ManifestSummary(bytes,records.size,objects.size,m.modules.all { it.coverage=="complete" })
+        return ArchiveV2ManifestSummary(bytes,records.size,objects.size,"chat_layout" in declared&&m.modules.all { it.coverage=="complete" })
     }
 }

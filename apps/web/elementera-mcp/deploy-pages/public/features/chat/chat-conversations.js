@@ -21,6 +21,20 @@ export function createChatConversations({
 }) {
   async function fetchConversations() {
     const data = await requestJson(API.conversations);
+    try {
+      const catalog = await requestJson('/api/chat/projects');
+      if (!Array.isArray(catalog.projects) || !Array.isArray(catalog.memberships)) throw new Error('项目服务尚不可用');
+      runtime.projectCatalog = catalog;
+      runtime.projectError = false;
+    } catch { runtime.projectError = true; }
+    try {
+      const catalog = await requestJson('/api/chat/partitions');
+      if (!Array.isArray(catalog.partitions) || !Array.isArray(catalog.memberships)) throw new Error('分区服务尚不可用');
+      runtime.partitionCatalog = catalog;
+      runtime.partitionError = false;
+    } catch {
+      runtime.partitionError = true; // Do not make chat history depend on the navigation catalog.
+    }
     const seen = new Set();
     runtime.conversations = (Array.isArray(data.conversations) ? data.conversations : [])
       .filter((conversation) => conversation?.id && conversation.source !== 'sticker_library' && !seen.has(conversation.id) && seen.add(conversation.id))

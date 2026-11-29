@@ -170,4 +170,103 @@ class LocalCoastTransportTest {
         assertEquals("",store.get("local.dream.settings."+cid))
     }
 
+
+    @Test fun chatPartitionsPersistWithoutChangingConversationHistory(){
+        val store=MemoryLocalPersistence();val a=client(store);val root="/api/chat/partitions"
+        fun create(room:String="main")=call(a,"/api/chat/conversations","POST",buildJsonObject{put("title","同名");put("room_type",room)}.toString()).second.getValue("conversation").jsonObject.getValue("id").jsonPrimitive.content
+        val first=create();val second=create();val radio=create("radio")
+        val history="/api/chat/history?conversation_id="+first
+        assertEquals(200,call(a,history,"PUT","""{"turns":[{"id":"t","user":{"variants":[{"id":"u","content":"原文"}]}}]}""").first)
+        val part=call(a,root,"POST","""{"name":"旧信"}""")
+        assertEquals(201,part.first)
+        val pid=part.second.getValue("partition").jsonObject.getValue("id").jsonPrimitive.content
+        fun move(cid:String,p:String?)=call(a,root+"/membership","PUT",buildJsonObject{put("conversation_id",cid);put("partition_id",p?.let(::JsonPrimitive)?:JsonNull)}.toString())
+        assertEquals(200,move(first,pid).first);assertEquals(400,move(radio,pid).first);assertEquals(409,move(second,"missing").first)
+        val reopened=client(store)
+        assertEquals(first,call(reopened,root).second.getValue("memberships").jsonArray.single().jsonObject.getValue("conversation_id").jsonPrimitive.content)
+        assertEquals(200,call(reopened,root+"/"+pid,"PATCH","""{"name":"新名字"}""").first)
+        assertEquals(200,call(reopened,root+"/"+pid,"DELETE").first)
+        assertEquals(0,call(reopened,root).second.getValue("memberships").jsonArray.size)
+        assertTrue(call(reopened,history).second.toString().contains("原文"))
+        assertEquals(3,call(reopened,"/api/chat/conversations").second.getValue("conversations").jsonArray.size)
+        assertEquals(0,call(client(MemoryLocalPersistence()),root).second.getValue("partitions").jsonArray.size)
+    }
+
+    @Test fun rikkaImportPreservesLongTextAndOriginalsAndNeverResurrects(){
+        val store=MemoryLocalPersistence();val a=client(store);val root="/api/rikkahub/import"
+        val part=call(a,"/api/chat/partitions","POST","""{"name":"旧信"}""").second.getValue("partition").jsonObject.getValue("id").jsonPrimitive.content
+        val text="原文".repeat(10000);val time="2026-08-01T00:00:00.123456+08:00"
+        val payload=buildJsonObject{
+            put("source_window_id","fixture");put("title","旧信");put("partition_id",part)
+            putJsonArray("messages"){add(buildJsonObject{put("id","u1");put("role","user");put("content",text);put("created_at",time);putJsonArray("attachments"){add(buildJsonObject{put("id","file")})}})}
+            putJsonArray("attachments"){add(buildJsonObject{put("id","file");put("name","x.txt");put("mime_type","text/plain");put("byte_length",5);put("data_base64","aGVsbG8=")})}
+        }
+        val result=call(a,root,"POST",payload.toString());assertEquals(201,result.first)
+        val cid=result.second.getValue("import").jsonObject.getValue("conversation_id").jsonPrimitive.content
+        val history=com.elementeracoast.app.core.remote.RemoteCacheStore(store).history(cid)!!
+        assertEquals(text,history.turns[0].user.variants[0].content);assertEquals(time,history.turns[0].user.variants[0].createdAt)
+        val files=LocalAttachmentStore(store);assertArrayEquals("hello".encodeToByteArray(),files.bytes(files.entries().single()))
+        assertEquals(part,call(client(store),"/api/chat/partitions").second.getValue("memberships").jsonArray.single().jsonObject.getValue("partition_id").jsonPrimitive.content)
+        assertEquals("skipped",call(a,root,"POST",payload.toString()).second.getValue("import").jsonObject.getValue("status").jsonPrimitive.content)
+        val invalid=JsonObject(payload+mapOf("source_window_id" to JsonPrimitive("invalid"),"attachments" to JsonArray(emptyList())))
+        assertEquals(400,call(a,root,"POST",invalid.toString()).first)
+        assertEquals(1,call(a,"/api/chat/conversations").second.getValue("conversations").jsonArray.size)
+        assertEquals(200,call(a,"/api/chat/conversations/"+cid,"DELETE").first)
+        assertEquals("source_deleted",call(client(store),root,"POST",payload.toString()).second.getValue("import").jsonObject.getValue("reason").jsonPrimitive.content)
+        assertEquals(0,call(a,"/api/chat/conversations").second.getValue("conversations").jsonArray.size)
+    }
+
+    @Test fun projectsKeepCanonicalHistoryAndReleaseWindowsToMain(){
+        val store=MemoryLocalPersistence();val a=client(store);val root="/api/chat/projects"
+        val cid=call(a,"/api/chat/conversations","POST","""{"title":"同名"}""").second.getValue("conversation").jsonObject.getValue("id").jsonPrimitive.content
+        val history="/api/chat/history?conversation_id="+cid
+        assertEquals(200,call(a,history,"PUT","""{"turns":[{"id":"t","user":{"variants":[{"id":"u","content":"原文"}]}}]}""").first)
+        val part=call(a,"/api/chat/partitions","POST","""{"name":"旧信"}""").second.getValue("partition").jsonObject.getValue("id").jsonPrimitive.content
+        fun assign(path:String,key:String,value:String?)=call(a,path,"PUT",buildJsonObject{put("conversation_id",cid);put(key,value?.let(::JsonPrimitive)?:JsonNull)}.toString())
+        assertEquals(200,assign("/api/chat/partitions/membership","partition_id",part).first)
+        val project=call(a,root,"POST","""{"name":"研究"}""");assertEquals(201,project.first)
+        val pid=project.second.getValue("project").jsonObject.getValue("id").jsonPrimitive.content
+        assertEquals(200,assign(root+"/membership","project_id",pid).first)
+        assertEquals(0,call(a,"/api/chat/partitions").second.getValue("memberships").jsonArray.size)
+        assertEquals(409,assign("/api/chat/partitions/membership","partition_id",part).first)
+        assertEquals(201,call(a,root+"/conversation","POST",buildJsonObject{put("project_id",pid)}.toString()).first)
+        assertEquals(2,call(client(store),root).second.getValue("memberships").jsonArray.size)
+        assertEquals(200,call(a,root+"/"+pid,"DELETE").first)
+        assertEquals(0,call(a,root).second.getValue("memberships").jsonArray.size)
+        assertTrue(call(a,history).second.toString().contains("原文"))
+        assertEquals(2,call(a,"/api/chat/conversations").second.getValue("conversations").jsonArray.size)
+        assertEquals(200,assign("/api/chat/partitions/membership","partition_id",part).first)
+    }
+
+    @Test fun projectSettingsScopeAndActualLocalContext(){
+        val store=MemoryLocalPersistence();val a=client(store);val root="/api/chat/projects"
+        val cid=call(a,"/api/chat/conversations","POST","""{"title":"项目内"}""").second.getValue("conversation").jsonObject.getValue("id").jsonPrimitive.content
+        val other=call(a,"/api/chat/conversations","POST","""{"title":"项目外"}""").second.getValue("conversation").jsonObject.getValue("id").jsonPrimitive.content
+        val pid=call(a,root,"POST","""{"name":"研究"}""").second.getValue("project").jsonObject.getValue("id").jsonPrimitive.content
+        val key=root+"/"+pid+"/settings"
+        val knowledge=LocalKnowledgeStore(store)
+        knowledge.saveInstructions(com.elementeracoast.app.core.remote.RemoteCustomInstructionsPutRequest(content="GLOBAL_FIXTURE_79"))
+        fun move(dest:String?)=call(a,root+"/membership","PUT",buildJsonObject{put("conversation_id",cid);put("project_id",dest?.let(::JsonPrimitive)?:JsonNull)}.toString())
+        fun settings(text:String,mode:String)=call(a,key,"PUT",buildJsonObject{put("instructions",text);put("instruction_mode",mode)}.toString())
+        fun context(id:String)=knowledge.context(listOf(com.elementeracoast.app.core.remote.RemoteChatMessage("user","测试")),6000,"main_chat",id)
+        assertEquals("inherit",call(a,key).second.getValue("settings").jsonObject.getValue("instruction_mode").jsonPrimitive.content)
+        assertEquals(200,move(pid).first)
+        val text="【原始标题】\nPROJECT_FIXTURE_79"
+        assertEquals(200,settings(text,"inherit").first)
+        val ctx=context(cid)
+        assertTrue(ctx.messages.first().content.contains("GLOBAL_FIXTURE_79"))
+        assertTrue(ctx.messages.first().content.contains(text))
+        assertEquals(text,ctx.receipt.projectInstructions?.content)
+        assertTrue(!context(other).messages.first().content.contains(text))
+        assertEquals(200,settings("ONLY_PROJECT_79","project_only").first)
+        assertTrue(!context(cid).messages.first().content.contains("GLOBAL_FIXTURE_79"))
+        assertTrue(context(cid).messages.first().content.contains("ONLY_PROJECT_79"))
+        assertEquals(400,settings("","project_only").first)
+        assertEquals("ONLY_PROJECT_79",call(client(store),key).second.getValue("settings").jsonObject.getValue("instructions").jsonPrimitive.content)
+        assertEquals(200,move(null).first)
+        assertTrue(context(cid).messages.first().content.contains("GLOBAL_FIXTURE_79"))
+        assertTrue(context(cid).receipt.projectInstructions==null)
+        assertEquals(200,call(a,root+"/"+pid,"DELETE").first)
+        assertEquals(404,call(a,key).first)
+    }
 }

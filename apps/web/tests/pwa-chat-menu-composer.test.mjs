@@ -78,6 +78,7 @@ let releaseProfile;
 let profileRequested = false;
 const profileGate = new Promise((resolvePromise) => { releaseProfile = resolvePromise; });
 const fetchCalls = [];
+let partitionMemberships = [];
 globalThis.fetch = async (url, options = {}) => {
   const path = String(url);
   const method = options.method || 'GET';
@@ -92,6 +93,8 @@ globalThis.fetch = async (url, options = {}) => {
       model_box: { chat: ['openai/gpt-4.1-nano'], free: [], image: [] },
     } }), { status: 200 });
   }
+  if (path === '/api/chat/partitions' && method === 'GET') return new Response(JSON.stringify({partitions:[{id:'group-1',name:'旧信'}],memberships:partitionMemberships}),{status:200});
+  if (path === '/api/chat/partitions/membership' && method === 'PUT') { const value=JSON.parse(options.body); partitionMemberships=[value]; return new Response(JSON.stringify({membership:value}),{status:200}); }
   if (path === '/api/chat/conversations' && method === 'GET') {
     return new Response(JSON.stringify({ conversations: [
       { id: 'conversation-1', title: 'First', title_manual: true },
@@ -162,6 +165,14 @@ let menu = document.querySelector('[data-conversation-id="conversation-1"] [data
 assert.equal(menu.hidden, false, 'kebab opens rename/delete menu');
 assert.ok(menu.querySelector('[data-action="chat:rename"]'));
 assert.ok(menu.querySelector('[data-action="chat:delete-conversation"]'));
+const partitionSelect=menu.querySelector('[data-change="chat:partition-move"]');
+assert.ok(partitionSelect);
+partitionSelect.value='group-1';
+await spine.dispatch(event('change', partitionSelect));
+assert.ok(fetchCalls.some(call=>call.path==='/api/chat/partitions/membership' && call.method==='PUT'));
+assert.ok(document.querySelector('[data-partition-id="group-1"] [data-conversation-id="conversation-1"]'));
+await spine.dispatch(event('click', document.querySelector('[data-conversation-id="conversation-1"] [data-action="chat:menu"]')));
+menu=document.querySelector('[data-conversation-id="conversation-1"] [data-conversation-menu]');
 
 await spine.dispatch(event('click', menu.querySelector('[data-action="chat:rename"]')));
 assert.equal(document.body.classList.contains('sidebar-open'), true, 'rename is owned locally instead of being pre-closed by Shell');

@@ -11,8 +11,8 @@ import kotlinx.serialization.json.*
 internal object ArchiveV2Local {
     private val json=Json { ignoreUnknownKeys=false }
     private val modules=CoastTransferCodec.supportedModules
-    val localModules=modules+ArchiveV2Knowledge.modules+setOf("attachments","appearance")+LocalSideRecords.modules+LocalDogtalkStore.modules
-    val cloudModules get()=ArchiveV2CloudToLocal.supportedModules+ArchiveV2Knowledge.modules+setOf("attachments","appearance")+LocalSideRecords.modules+LocalDogtalkStore.modules
+    val localModules=modules+ArchiveV2Knowledge.modules+setOf("attachments","appearance",ArchiveV2ChatLayout.MODULE)+LocalSideRecords.modules+LocalDogtalkStore.modules
+    val cloudModules get()=ArchiveV2CloudToLocal.supportedModules+ArchiveV2Knowledge.modules+setOf("attachments","appearance",ArchiveV2ChatLayout.MODULE)+LocalSideRecords.modules+LocalDogtalkStore.modules
     private fun describe(bytes:ByteArray):ArchiveV2Object {
         val chunk=ArchiveV2Chunks.CHUNK_BYTES
         val hashes=(bytes.indices step chunk).map { ArchiveV2Chunks.digest(bytes.copyOfRange(it,minOf(it+chunk,bytes.size))) }
@@ -50,6 +50,7 @@ internal object ArchiveV2Local {
                     val dream=LocalDreamArchive(store).export(cid)
                     add("chat",cid,"local_chat",if(dream==null)row else JsonObject(row+("dream_tide" to dream)))
                 }
+                add(ArchiveV2ChatLayout.MODULE,ArchiveV2ChatLayout.ID,ArchiveV2ChatLayout.MODULE,ArchiveV2ChatLayout.capture(store))
                 list("calendar","calendar","local_calendar"){it.getValue("id").jsonPrimitive.content}
                 list("daily","moments","local_moment"){"moment:"+it.getValue("id").jsonPrimitive.content}
                 list("daily","diaries","local_diary"){"diary:"+it.getValue("id").jsonPrimitive.content}
@@ -148,7 +149,12 @@ internal object ArchiveV2Local {
             }
         }else emptyList()
         val extra=selection.intersect(ArchiveV2Knowledge.modules)
-        val base=selection-extra-setOf("attachments","appearance")-LocalSideRecords.modules-LocalDogtalkStore.modules
+        val base=selection-extra-setOf("attachments","appearance",ArchiveV2ChatLayout.MODULE)-LocalSideRecords.modules-LocalDogtalkStore.modules
+        val layout=ArchiveV2ChatLayout.read(manifest,stage,selection)
+        val incomingChatRows=if("chat" in selection)manifest.records.filter{it.module=="chat"}.map{r->
+            val raw=Json.parseToJsonElement(stage.verify(objects.getValue(r.recordObject),1800000).readBytes().decodeToString(throwOnInvalidSequence=true)).jsonObject
+            raw.getValue("data").jsonObject.getValue("conversation").jsonObject
+        }else emptyList()
         val dogtalk=ArchiveV2Dogtalk.read(manifest,stage,selection,applicationId)
         val snapshots=dogtalk.filter{it.module=="dogtalk_snapshots"}.associate{it.id to it.data}
         require("appearance" !in selection||appearanceRoot!=null){"外观恢复缺少设备文件目录。"}
@@ -172,6 +178,9 @@ internal object ArchiveV2Local {
             val existing=cache.conversations().map{it.id}.toSet()
             require(existing.none{LocalReplyRunStore(target).active(it)||LocalDreamLedger(target).active(it)}){"本机有窗口正在连续回复，请结束本组后再恢复归档。"}
             val histories=if(extra.any{it in LocalSoilStore.modules}||"attachments" in selection||selection.any{it in LocalSideRecords.modules||it in LocalDogtalkStore.modules})bytes?.let{LocalTransferRestore.plannedHistories(it,applicationId,base,target,attachmentMeta,snapshots)}?:existing.associateWith{requireNotNull(cache.history(it))} else emptyMap()
+            val main=cache.conversations().filter{it.deletedAt==null&&it.roomType=="main"}.map{it.id}.toSet()+incomingChatRows.filter{it["room_type"]==JsonPrimitive("main")}.map{it.getValue("id").jsonPrimitive.content}
+            val sources=cache.conversations().filter{it.deletedAt==null&&it.source=="rikkahub"}.mapNotNull{it.sourceWindowId}.toSet()+incomingChatRows.filter{it["source"]==JsonPrimitive("rikkahub")}.mapNotNull{it["source_window_id"]?.jsonPrimitive?.contentOrNull}
+            val layoutCounts=if(layout!=null)mapOf(ArchiveV2ChatLayout.MODULE to ArchiveV2ChatLayout.apply(layout,target,main,sources,parents?.second.orEmpty(),write))else emptyMap()
             val report=bytes?.let{if(write)LocalTransferRestore.restoreStaged(it,applicationId,base,target,attachmentMeta,snapshots) else LocalTransferRestore.preview(it,applicationId,base,target,attachmentMeta,snapshots)}
             for((cid,value) in dreams){
                 require(cid in (parents?.first?:existing)&&cid !in parents?.second.orEmpty()){"自主唤醒所属窗口存在冲突，未恢复。"}
@@ -205,7 +214,7 @@ internal object ArchiveV2Local {
             }else emptyMap()
             val dogtalkCounts=if(selection.any{it in LocalDogtalkStore.modules})ArchiveV2Dogtalk.apply(dogtalk,selection,target,histories,parents?.second.orEmpty(),write)else emptyMap()
             val appearanceCounts=if("appearance" in selection)mapOf("appearance" to ArchiveV2Appearance.apply(appearance,target,requireNotNull(appearanceRoot),write))else emptyMap()
-            return LocalRestorePreview(manifest.workspace,report?.counts.orEmpty()+extras+files+sideCounts+dogtalkCounts+appearanceCounts,report?.unsupportedModules.orEmpty())
+            return LocalRestorePreview(manifest.workspace,report?.counts.orEmpty()+extras+files+sideCounts+dogtalkCounts+appearanceCounts+layoutCounts,report?.unsupportedModules.orEmpty())
         }
         return if(confirm)store.atomic{run(it,true)}else store.readConsistent{run(it,false)}
     }

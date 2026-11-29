@@ -88,8 +88,8 @@ export function createShell({ storage }) {
 
   function filterSidebar(value) {
     const needle = String(value || '').trim().toLocaleLowerCase('zh-CN');
-    qa(`${ROOTS.conversations} .conversation-row`).forEach((item) => {
-      item.hidden = Boolean(needle) && !item.textContent.toLocaleLowerCase('zh-CN').includes(needle);
+    qa(`${ROOTS.conversations} .conversation-row, #chatProjectList .conversation-row`).forEach((item) => {
+      item.hidden = Boolean(needle) && !(item.querySelector('.conversation-title')?.textContent || item.textContent).toLocaleLowerCase('zh-CN').includes(needle);
     });
   }
 
@@ -112,11 +112,32 @@ export function createShell({ storage }) {
   function observeEvent(event, context) {
     if (event.type !== 'click' || !context.route || context.namespace === 'shell') return;
     if (!context.target?.closest?.(ROOTS.sidebar)) return;
-    if (SIDEBAR_LOCAL_ACTIONS.has(context.route)) return;
+    if (SIDEBAR_LOCAL_ACTIONS.has(context.route) || context.route.startsWith('chat:partition-') || (context.route.startsWith('chat:project-') && context.route !== 'chat:project-new-chat')) return;
     closeSidebar();
   }
 
+  function restoreSideRooms() {
+    const toggle = q('#sideRoomsToggle');
+    const list = q('#sideRoomsList');
+    if (!toggle || !list) return;
+    let expanded = toggle.getAttribute('aria-expanded') === 'true';
+    try { expanded ||= globalThis.window?.localStorage?.getItem('coast.sidebar.sideRoomsExpanded') === 'true'; } catch { /* UI preference only */ }
+    toggle.setAttribute('aria-expanded', String(expanded));
+    list.hidden = !expanded;
+  }
+
+  function toggleSideRooms() {
+    const toggle = q('#sideRoomsToggle');
+    const list = q('#sideRoomsList');
+    if (!toggle || !list) return;
+    const expanded = toggle.getAttribute('aria-expanded') !== 'true';
+    toggle.setAttribute('aria-expanded', String(expanded));
+    list.hidden = !expanded;
+    try { globalThis.window?.localStorage?.setItem('coast.sidebar.sideRoomsExpanded', String(expanded)); } catch { /* UI preference only */ }
+  }
+
   function handleAction(name) {
+    if (name === 'toggle-side-rooms') return toggleSideRooms();
     if (name === 'open-sidebar') return openSidebar();
     if (name === 'close-sidebar') return closeSidebar();
   }
@@ -127,6 +148,7 @@ export function createShell({ storage }) {
 
   function mount(context = {}) {
     bindViewportHeight();
+    restoreSideRooms();
     applyPreferences();
     updateActiveNavigation(context.router?.current?.());
   }

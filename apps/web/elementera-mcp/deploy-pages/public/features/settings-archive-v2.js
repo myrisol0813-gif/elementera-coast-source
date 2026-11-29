@@ -5,7 +5,7 @@ import {decodeDeviceBasic,restoreDeviceBasic} from '../core/archive-v2-device-se
 const APP='com.elementeracoast.source';
 const line=(title,body)=>'<div class="feature-row static"><span><strong>'+escapeHtml(title)+'</strong><small>'+escapeHtml(body)+'</small></span></div>';
 const action=(key,label,disabled)=>'<button class="primary-wide" type="button" data-action="settings:transfer-v2-'+key+'" '+(disabled?'disabled':'')+'>'+escapeHtml(label)+'</button>';
-const labels={chat:'聊天',attachments:'附件',voice:'语音',dogtalk_records:'私人草稿',dogtalk_snapshots:'历史快照',thinking_soil:'思维壤',thinking_soil_history:'思维壤历史',memory_entries:'记忆',memory_pockets:'候选',calendar:'日历',daily:'日常',model_profile:'模型资料',user_portrait:'用户画像',self_portrait:'自我画像',worldbook:'世界书',custom_instructions:'自定义',vault:'拾潮',library:'书房',appearance:'设备外观与基本设置',tools:'工具历史（脱敏）'};
+const labels={chat_layout:'聊天组织（项目、分区及迁入标识）',chat:'聊天',attachments:'附件',voice:'语音',dogtalk_records:'私人草稿',dogtalk_snapshots:'历史快照',thinking_soil:'思维壤',thinking_soil_history:'思维壤历史',memory_entries:'记忆',memory_pockets:'候选',calendar:'日历',daily:'日常',model_profile:'模型资料',user_portrait:'用户画像',self_portrait:'自我画像',worldbook:'世界书',custom_instructions:'自定义',vault:'拾潮',library:'书房',appearance:'设备外观与基本设置',tools:'工具历史（脱敏）'};
 // Match the server's restore-group rules, then include the declared dependency
 // closure. Every choice uses a separate staging session; unrelated originals
 // never leave the device.
@@ -84,6 +84,10 @@ export function createV2Transfer({router,toast,chat,storage}){
               const raw=new Uint8Array(d.size);let at=0;for await(const b of data.objectChunks(d)){raw.set(b,at);at+=b.length;}
               const deviceBasic=decodeDeviceBasic(r,JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw)));
               if(deviceBasic&&storage)options.push({key:'device:'+r.id,kind:'appearance',id:r.id,title:'当前浏览器基本设置（需单独确认）',deviceBasic});
+              continue;
+            }
+            if(r.module==='chat_layout'){
+              if(r.id==='owner')options.push({key:'chat_layout:owner',kind:'chat_layout',id:'owner',title:'聊天组织 · 请先恢复所属聊天窗口'});
               continue;
             }
             if(data.manifest.workspace==='local'&&(!['chat','calendar','daily','model_profile','worldbook','custom_instructions','memory_entries','memory_pockets','user_portrait','self_portrait','thinking_soil','thinking_soil_history','tools','library','vault','dogtalk_records'].includes(r.module)||(['custom_instructions','memory_entries','memory_pockets','user_portrait','self_portrait','thinking_soil','thinking_soil_history','tools','vault','dogtalk_records'].includes(r.module)&&data.manifest.application_id!==APP)))continue;

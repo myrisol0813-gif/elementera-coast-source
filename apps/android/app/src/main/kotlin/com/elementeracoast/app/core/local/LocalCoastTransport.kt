@@ -55,6 +55,8 @@ class LocalCoastTransport(private val store: LocalPersistence,
             failure(request,error.status,error.type,error.message)
         } catch (error: VoiceFailure) {
             failure(request,error.status,error.type,error.message)
+        } catch (error: PartitionFailure) {
+            failure(request,error.status,error.type,error.message)
         } catch (error: LocalCalendarError) {
             failure(request, error.status, error.type, error.message.orEmpty())
         } catch (error: IllegalArgumentException) {
@@ -165,6 +167,26 @@ class LocalCoastTransport(private val store: LocalPersistence,
             dreamChanged?.invoke()
             return response(r,200,payload(saved))
         }
+        if(path=="/api/rikkahub/import"){
+            if(method!="POST")return failure(r,405,"method_not_allowed","仅支持 POST。")
+            if((r.body?.contentLength()?:0)>14*1024*1024)return failure(r,413,"rikkahub_import_limit","单窗请求超过 14 MiB。")
+            val result=LocalRikkaImport(store).importWindow(body(r))
+            return response(r,if(result["status"]==JsonPrimitive("imported"))201 else 200,buildJsonObject{put("ok",true);put("import",result)})
+        }
+        if(path=="/api/chat/projects"||path.startsWith("/api/chat/projects/")){
+            val payload=if(method=="GET"||method=="DELETE")JsonObject(emptyMap())else{
+                if((r.body?.contentLength()?:0)>(if(path.endsWith("/settings"))80L else 16L)*1024)return failure(r,400,"invalid_project_request","项目请求超过大小限制。")
+                body(r)
+            }
+            return response(r,if(method=="POST")201 else 200,LocalChatProjects(store).execute(method,path.removePrefix("/api/chat/projects"),payload))
+        }
+        if(path=="/api/chat/partitions"||path.startsWith("/api/chat/partitions/")){
+            val payload=if(method=="GET"||method=="DELETE")JsonObject(emptyMap())else{
+                if((r.body?.contentLength()?:0)>16*1024)return failure(r,400,"invalid_partition_request","分区请求超过 16 KiB。")
+                body(r)
+            }
+            return response(r,if(method=="POST"&&path=="/api/chat/partitions")201 else 200,LocalChatPartitions(store).execute(method,path.removePrefix("/api/chat/partitions"),payload))
+        }
         if (path == "/api/chat/conversations") {
             if (method == "GET") return ok(r, "conversations" to array(RemoteConversation.serializer(), cache.conversations()))
             if (method == "POST") {
@@ -194,6 +216,9 @@ class LocalCoastTransport(private val store: LocalPersistence,
                     LocalDreamArchive(staged).remove(cid)
                     val c=RemoteCacheStore(staged,strictReads=true)
                     c.putConversations(all.filterNot{it.id==cid});c.removeHistory(cid)
+                    LocalRikkaImport(staged).deletedSource(current)
+                    LocalChatProjects(staged).removeConversation(cid)
+                    LocalChatPartitions(staged).removeConversation(cid)
                     LocalAttachmentStore(staged).deleteConversation(cid)
                     val s=LocalSoilStore(staged);val old=s.read()
                     s.write(LocalSoilStore.Rows(old.current.filterNot{it["conversation_id"]?.jsonPrimitive?.content==cid},old.history.filterNot{it["conversation_id"]?.jsonPrimitive?.content==cid}))

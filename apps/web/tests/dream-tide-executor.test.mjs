@@ -72,12 +72,15 @@ test('explicit autonomous modules and ordinary registered reading, independent l
   const {createLibraryBook,listLibraryNotes,writeLibraryNote}=await import('../functions/tidal-library.js');
   const {claimDreamTide}=await import('../functions/dream-tide-ledger.js');
   await writeCustomInstructions(db,{content:'explicit-custom-fixture'});
+  const {createChatProject,moveChatProject,writeProjectSettings}=await import('../functions/chat-projects.js');
+  const project=await createChatProject(db,'wake-project');await moveChatProject(db,cid,project.id);await writeProjectSettings(db,project.id,{instructions:'wake-project-fixture',instruction_mode:'inherit'});
   const book=await createLibraryBook(db,{title:'fixture-book',format:'txt',chapters:[{title:'Chapter',body:'original page fixture'}]});
   let n=0;
   const out=await executeDreamTide(env,cid,{...opts,invoke:async(_,payload)=>{
     n++;const wire=JSON.stringify(payload.messages);
     if(n===1){
       assert.ok(wire.includes('explicit-custom-fixture'));assert.ok(wire.includes('未取得设备'));
+    assert.ok(JSON.stringify(payload).includes('wake-project-fixture'));
       const names=payload.tools.map(t=>t.function.name);
       assert.ok(names.includes('library_read')&&names.includes('library_write')&&names.includes('calendar_list'));
       assert.ok(!names.includes('memory_search')&&!names.includes('independent_web_search')&&!names.includes('read_mystic_dogtalk'));
@@ -102,6 +105,8 @@ test('disabled modules never attach documents or expose unapproved common tools'
   const {env,db,cid,opts}=await fixture({includeCustom:false,allowLibrary:false,allowMemory:false});
   const {writeCustomInstructions}=await import('../functions/memory-store.js');
   await writeCustomInstructions(db,{content:'must-not-inject'});
+  const {createChatProject,moveChatProject,writeProjectSettings}=await import('../functions/chat-projects.js');
+  const project=await createChatProject(db,'wake-project');await moveChatProject(db,cid,project.id);await writeProjectSettings(db,project.id,{instructions:'must-not-inject-project',instruction_mode:'inherit'});
   const out=await executeDreamTide(env,cid,{...opts,invoke:async(_,payload)=>{
     assert.ok(!JSON.stringify(payload).includes('must-not-inject'));
     assert.ok(!payload.tools.some(t=>['memory_search','library_read','library_write'].includes(t.function.name)));

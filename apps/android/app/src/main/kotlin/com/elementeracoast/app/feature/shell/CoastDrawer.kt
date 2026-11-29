@@ -25,6 +25,9 @@ import androidx.compose.material.icons.filled.MailOutline
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pets
 import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Today
 import androidx.compose.material3.HorizontalDivider
@@ -44,10 +47,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextField
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import kotlinx.coroutines.CancellationException
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +82,7 @@ internal fun CoastDrawer(
     state: CoastShellState,
     drawerOpen: Boolean,
     onSnackbar: (String) -> Unit,
+    onRefresh: () -> Unit,
     onClose: () -> Unit,
     onOpenRoomType: (RoomType) -> Unit,
     onSelectConversation: (String) -> Unit,
@@ -81,8 +93,14 @@ internal fun CoastDrawer(
     onCycleTheme: () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
+    var sideRoomsExpanded by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state.activeRoomType, state.activeFeature) {
+        if (state.activeFeature == null && (state.activeRoomType == RoomType.Radio || state.activeRoomType == RoomType.Lighthouse)) {
+            sideRoomsExpanded = true
+        }
+    }
     val context = LocalContext.current
-    val repository = remember(context.applicationContext) {
+    val repository = remember(context.applicationContext, state.localMode) {
         SideRoomsRepository.production(context.applicationContext)
     }
     val scope = rememberCoroutineScope()
@@ -224,17 +242,27 @@ internal fun CoastDrawer(
                 }
                 item {
                     DrawerEntry(
-                        Icons.Default.Radio,
-                        RoomType.Radio.drawerLabel,
-                        state.activeRoomType == RoomType.Radio && state.activeFeature == null && state.activeConversationId.isBlank()
-                    ) { onOpenRoomType(RoomType.Radio) }
+                        Icons.Default.Forum,
+                        "多功能副聊天室",
+                        !sideRoomsExpanded && state.activeFeature == null && state.activeRoomType != RoomType.Main,
+                        expanded = sideRoomsExpanded
+                    ) { sideRoomsExpanded = !sideRoomsExpanded }
                 }
-                item {
-                    DrawerEntry(
-                        Icons.Default.MailOutline,
-                        RoomType.Lighthouse.drawerLabel,
-                        state.activeRoomType == RoomType.Lighthouse && state.activeFeature == null && state.activeConversationId.isBlank()
-                    ) { onOpenRoomType(RoomType.Lighthouse) }
+                if (sideRoomsExpanded) {
+                    item {
+                        Column(modifier = Modifier.padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            DrawerEntry(
+                                Icons.Default.Radio,
+                                RoomType.Radio.drawerLabel,
+                                state.activeRoomType == RoomType.Radio && state.activeFeature == null
+                            ) { onOpenRoomType(RoomType.Radio) }
+                            DrawerEntry(
+                                Icons.Default.MailOutline,
+                                RoomType.Lighthouse.drawerLabel,
+                                state.activeRoomType == RoomType.Lighthouse && state.activeFeature == null
+                            ) { onOpenRoomType(RoomType.Lighthouse) }
+                        }
+                    }
                 }
                 item {
                     DrawerEntry(
@@ -308,9 +336,13 @@ internal fun CoastDrawer(
                         }
                     }
                 }
-                item { DrawerSectionLabel("聊天窗口") }
                 item {
-                    ConversationList(
+                    PartitionConversationList(
+                        repository = repository,
+                        drawerOpen = drawerOpen,
+                        onSnackbar = onSnackbar,
+                        onRefresh = onRefresh,
+                        projectOperationsEnabled = !state.isStreaming,
                         conversations = state.conversations,
                         query = query,
                         activeConversationId = state.activeConversationId,
@@ -320,6 +352,7 @@ internal fun CoastDrawer(
                         onDeleteConversation = onDeleteConversation
                     )
                 }
+                item { RikkaImportEntry(repository,onRefresh,onSnackbar,enabled=!state.isStreaming) }
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -446,12 +479,198 @@ fun ConversationList(
     }
 }
 
+private data class DrawerPartition(val id:String,val name:String)
+private data class DrawerPartitionCatalog(val parts:List<DrawerPartition>,val memberships:Map<String,String>)
+private fun decodeDrawerPartitions(value:JsonObject,project:Boolean=false):DrawerPartitionCatalog {
+    fun rows(key:String)=(value[key] as? JsonArray ?: error("分区服务尚不可用")).map{it as? JsonObject ?: error("分区数据格式异常")}
+    fun JsonObject.s(key:String)=get(key)?.jsonPrimitive?.contentOrNull ?: error("分区字段缺失")
+    val parts=rows(if(project)"projects" else "partitions").map{DrawerPartition(it.s("id"),it.s("name"))}
+    val ids=parts.map{it.id}.toSet()
+    return DrawerPartitionCatalog(parts,rows("memberships").associate{it.s("conversation_id") to it.s(if(project)"project_id" else "partition_id")}.filterValues{it in ids})
+}
+
+@Composable
+private fun PartitionConversationList(
+    repository:SideRoomsRepository,drawerOpen:Boolean,onSnackbar:(String)->Unit,onRefresh:()->Unit,projectOperationsEnabled:Boolean,
+    conversations:List<ConversationSummary>,query:String,activeConversationId:String,featureActive:Boolean,
+    onSelectConversation:(String)->Unit,onRenameConversation:(String,String)->Unit,onDeleteConversation:(String)->Unit
+){
+    val scope=rememberCoroutineScope()
+    var catalog by remember(repository){mutableStateOf<DrawerPartitionCatalog?>(null)}
+    var projectCatalog by remember(repository){mutableStateOf<DrawerPartitionCatalog?>(null)}
+    var projectFailed by remember(repository){mutableStateOf(false)}
+    var projectFolds by remember(repository){mutableStateOf<Map<String,Boolean>>(emptyMap())}
+    var projectEdit by remember(repository){mutableStateOf<DrawerPartition?>(null)}
+    var projectEditOpen by remember(repository){mutableStateOf(false)}
+    var projectDraft by remember(repository){mutableStateOf("")}
+    var projectRemove by remember(repository){mutableStateOf<DrawerPartition?>(null)}
+    var projectMove by remember(repository){mutableStateOf<ConversationSummary?>(null)}
+    var projectSettings by remember(repository){mutableStateOf<DrawerPartition?>(null)}
+    var failed by remember(repository){mutableStateOf(false)}
+    var busy by remember(repository){mutableStateOf(false)}
+    var folds by remember(repository){mutableStateOf<Map<String,Boolean>>(emptyMap())}
+    var edit by remember(repository){mutableStateOf<DrawerPartition?>(null)}
+    var editOpen by remember(repository){mutableStateOf(false)}
+    var draft by remember(repository){mutableStateOf("")}
+    var remove by remember(repository){mutableStateOf<DrawerPartition?>(null)}
+    var move by remember(repository){mutableStateOf<ConversationSummary?>(null)}
+    suspend fun refresh(){
+        try { projectCatalog=decodeDrawerPartitions(repository.chatProjects(),true);projectFailed=false }
+        catch(e:CancellationException){throw e}
+        catch(e:Exception){projectFailed=true}
+        try { catalog=decodeDrawerPartitions(repository.chatPartitions());failed=false }
+        catch(e:CancellationException){throw e}
+        catch(e:Exception){failed=true}
+    }
+    LaunchedEffect(repository,drawerOpen,conversations.map{it.id}){
+        if(drawerOpen&&!busy)refresh()
+    }
+    fun write(action:suspend ()->Unit){
+        if(busy||failed)return
+        busy=true
+        scope.launch {
+            try{action();refresh();if(failed)onSnackbar("分区已提交，但刷新失败，请重新打开侧栏。")}
+            catch(e:CancellationException){throw e}
+            catch(e:Exception){onSnackbar(e.message?:"分区操作失败。");refresh()}
+            finally{busy=false}
+        }
+    }
+    val current=catalog
+    if(current==null){
+        Text(if(failed)"分区暂不可用，显示旧版列表。" else "正在读取分区…",
+            modifier=Modifier.padding(horizontal=10.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        if(failed)MigrationAction(onClick={scope.launch{refresh()}}){Text("重试")}
+        ConversationList(conversations,query,activeConversationId,featureActive,onSelectConversation,onRenameConversation,onDeleteConversation)
+        return
+    }
+    val filtered=filterConversations(conversations,query)
+    val enabled=!busy&&!failed
+    val projects=projectCatalog
+    val projectEnabled=enabled&&!projectFailed&&projects!=null&&projectOperationsEnabled
+    val assignedProjects=projects?.memberships.orEmpty()
+    Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
+        DrawerSectionLabel("项目")
+        projects?.parts?.forEach{part->
+            androidx.compose.runtime.key(part.id){
+                val items=filtered.filter{assignedProjects[it.id]==part.id}
+                val expanded=query.isNotBlank()||(projectFolds[part.id]?:items.any{it.id==activeConversationId})
+                Column(Modifier.fillMaxWidth().coastSurfaceBackground(MaterialTheme.colorScheme.surfaceVariant,RoundedCornerShape(10.dp)).padding(4.dp)){
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Row(Modifier.weight(1f).clickable{projectFolds=projectFolds+(part.id to !expanded)}.padding(8.dp),verticalAlignment=Alignment.CenterVertically){
+                            Icon(if(expanded)Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,if(expanded)"收起项目" else "展开项目",modifier=Modifier.size(18.dp))
+                            Text(part.name,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    if(expanded) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        MigrationAction(enabled=projectEnabled,modifier=Modifier.weight(1f),onClick={projectEdit=part;projectDraft=part.name;projectEditOpen=true}){Text("改名",style=MaterialTheme.typography.labelSmall)}
+                        MigrationAction(enabled=projectEnabled,modifier=Modifier.weight(1f),onClick={projectRemove=part}){Text("移除",style=MaterialTheme.typography.labelSmall)}
+                    }
+                    if(expanded){
+                        MigrationAction(enabled=projectEnabled,modifier=Modifier.fillMaxWidth(),onClick={projectSettings=part}){Text("项目设置")}
+                        MigrationAction(enabled=projectEnabled,modifier=Modifier.fillMaxWidth(),onClick={write{
+                            repository.createProjectConversation(part.id)
+                            projectFolds=projectFolds+(part.id to true)
+                            onRefresh()
+                        }}){Text("＋ 项目内新聊天")}
+                        if(items.isEmpty())Text("暂无窗口",modifier=Modifier.padding(10.dp),color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.bodySmall)
+                        items.forEach{c->androidx.compose.runtime.key(c.id){
+                            ConversationRow(c,c.id==activeConversationId&&!featureActive,{onSelectConversation(c.id)},onRenameConversation,onDeleteConversation,
+                                onProject=if(projectEnabled){{projectMove=c}}else null)
+                        }}
+                    }
+                }
+            }
+        }
+        if(projectFailed){Text("项目同步失败，暂时不能修改。",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall);MigrationAction(onClick={scope.launch{refresh()}}){Text("重试")}}
+        MigrationAction(enabled=projectEnabled,modifier=Modifier.fillMaxWidth(),onClick={projectEdit=null;projectDraft="";projectEditOpen=true}){Text("＋ 新建项目")}
+        DrawerSectionLabel("聊天窗口")
+        Text("主分区",modifier=Modifier.padding(horizontal=10.dp),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        val main=filtered.filter{it.roomType!=RoomType.Main||(it.id !in current.memberships&&it.id !in assignedProjects)}
+        if(main.isEmpty())Text("暂无窗口",modifier=Modifier.padding(10.dp),color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.bodySmall)
+        main.forEach{c->
+            androidx.compose.runtime.key(c.id){
+                ConversationRow(c,c.id==activeConversationId&&!featureActive,{onSelectConversation(c.id)},onRenameConversation,onDeleteConversation,
+                    onMove=if(enabled&&c.roomType==RoomType.Main){{move=c}}else null,
+                    onProject=if(projectEnabled&&c.roomType==RoomType.Main){{projectMove=c}}else null)
+            }
+        }
+        current.parts.forEach{part->
+            androidx.compose.runtime.key(part.id){
+                val items=filtered.filter{current.memberships[it.id]==part.id&&it.roomType==RoomType.Main&&it.id !in assignedProjects}
+                val expanded=query.isNotBlank()||(folds[part.id]?:items.any{it.id==activeConversationId})
+                Column(Modifier.fillMaxWidth().coastSurfaceBackground(MaterialTheme.colorScheme.surfaceVariant,RoundedCornerShape(10.dp)).padding(4.dp)){
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Row(Modifier.weight(1f).clickable{folds=folds+(part.id to !expanded)}.padding(8.dp),verticalAlignment=Alignment.CenterVertically){
+                            Icon(if(expanded)Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,if(expanded)"收起分区" else "展开分区",modifier=Modifier.size(18.dp))
+                            Text(part.name,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    if(expanded) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        MigrationAction(enabled=enabled,modifier=Modifier.weight(1f),onClick={edit=part;draft=part.name;editOpen=true}){Text("改名",style=MaterialTheme.typography.labelSmall)}
+                        MigrationAction(enabled=enabled,modifier=Modifier.weight(1f),onClick={remove=part}){Text("移除",style=MaterialTheme.typography.labelSmall)}
+                    }
+                    if(expanded){
+                        if(items.isEmpty())Text("暂无窗口",modifier=Modifier.padding(10.dp),color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.bodySmall)
+                        items.forEach{c->
+                            androidx.compose.runtime.key(c.id){
+                                ConversationRow(c,c.id==activeConversationId&&!featureActive,{onSelectConversation(c.id)},onRenameConversation,onDeleteConversation,
+                                    onMove=if(enabled){{move=c}}else null,
+                                    onProject=if(projectEnabled){{projectMove=c}}else null)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if(failed){Text("分区同步失败，暂时不能修改。",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall);MigrationAction(onClick={scope.launch{refresh()}}){Text("重试")}}
+        MigrationAction(enabled=enabled,modifier=Modifier.fillMaxWidth(),onClick={edit=null;draft="";editOpen=true}){Text("＋ 新建分区")}
+    }
+    projectSettings?.let{part->ProjectSettingsDialog(repository,part.id,part.name,onDismiss={projectSettings=null},onSaved={onSnackbar("项目自定义已保存，下次生成时生效。");projectSettings=null})}
+    if(projectEditOpen)MigrationDialog(onDismissRequest={projectEditOpen=false},title={Text(if(projectEdit==null)"新建项目" else "项目改名")},
+        text={TextField(value=projectDraft,onValueChange={projectDraft=it},singleLine=true,label={Text("项目名称（1–80 字符）")})},
+        confirmButton={MigrationAction(enabled=projectEnabled&&projectDraft.trim().length in 1..80,onClick={
+            val pid=projectEdit?.id;val name=projectDraft.trim();projectEditOpen=false
+            write{val saved=repository.saveChatProject(pid,name);val key=(saved["project"] as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull;if(key!=null)projectFolds=projectFolds+(key to true)}
+        }){Text("保存")}},dismissButton={MigrationAction(onClick={projectEditOpen=false}){Text("取消")}})
+    projectRemove?.let{part->MigrationDialog(onDismissRequest={projectRemove=null},title={Text("移除项目？")},
+        text={Text("项目中的窗口回到主分区，聊天正文不会删除。")},
+        confirmButton={MigrationAction(enabled=projectEnabled,onClick={projectRemove=null;write{repository.deleteChatProject(part.id);projectFolds=projectFolds-part.id}}){Text("确认移除")}},
+        dismissButton={MigrationAction(onClick={projectRemove=null}){Text("取消")}})}
+    projectMove?.let{c->MigrationDialog(onDismissRequest={projectMove=null},title={Text("移动至项目")},
+        text={Column(Modifier.heightIn(max=300.dp).verticalScroll(rememberScrollState())){
+            val assigned=assignedProjects[c.id]
+            MigrationAction(enabled=projectEnabled&&assigned!=null,onClick={projectMove=null;write{repository.moveChatProject(c.id,null)}}){Text("移出项目，回主分区")}
+            projects?.parts?.forEach{part->
+                MigrationAction(enabled=projectEnabled,onClick={projectMove=null;write{repository.moveChatProject(c.id,part.id);projectFolds=projectFolds+(part.id to true)}}){Text(part.name+if(assigned==part.id)" · 当前" else "")}
+            }
+        }},confirmButton={MigrationAction(onClick={projectMove=null}){Text("取消")}})}
+    if(editOpen)MigrationDialog(onDismissRequest={editOpen=false},title={Text(if(edit==null)"新建分区" else "分区改名")},
+        text={TextField(value=draft,onValueChange={draft=it},singleLine=true,label={Text("分区名称（1–80 字符）")},supportingText={Text("${draft.length}/80")})},
+        confirmButton={MigrationAction(enabled=enabled&&draft.trim().length in 1..80&&draft.none{it=='\r'||it=='\n'||it=='\t'},onClick={
+            val id=edit?.id;val name=draft.trim();editOpen=false
+            write{val saved=repository.saveChatPartition(id,name);val pid=(saved["partition"] as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull;if(pid!=null)folds=folds+(pid to true)}
+        }){Text("保存")}},dismissButton={MigrationAction(onClick={editOpen=false}){Text("取消")}})
+    remove?.let{part->MigrationDialog(onDismissRequest={remove=null},title={Text("移除分区？")},
+        text={Text("「${part.name}」中的窗口会回到主分区，聊天正文不会删除。")},
+        confirmButton={MigrationAction(enabled=enabled,onClick={remove=null;write{repository.deleteChatPartition(part.id);folds=folds-part.id}}){Text("确认移除")}},
+        dismissButton={MigrationAction(onClick={remove=null}){Text("取消")}})}
+    move?.let{c->MigrationDialog(onDismissRequest={move=null},title={Text("移动至分区")},
+        text={Column(Modifier.heightIn(max=300.dp).verticalScroll(rememberScrollState())){
+            val assigned=current.memberships[c.id]
+            MigrationAction(enabled=enabled,onClick={move=null;write{repository.moveChatPartition(c.id,null)}}){Text(if(assigned==null)"主分区 · 当前" else "主分区")}
+            current.parts.forEach{part->
+                MigrationAction(enabled=enabled,onClick={move=null;write{repository.moveChatPartition(c.id,part.id);folds=folds+(part.id to true)}}){Text(part.name+if(assigned==part.id)" · 当前" else "")}
+            }
+        }},confirmButton={MigrationAction(onClick={move=null}){Text("取消")}})}
+}
+
 @Composable
 private fun DrawerEntry(
     icon: ImageVector,
     title: String,
     selected: Boolean,
     subtitle: String? = null,
+    expanded: Boolean? = null,
     onClick: () -> Unit
 ) {
     Row(
@@ -494,6 +713,14 @@ private fun DrawerEntry(
                     )
                 )
             }
+        }
+        if (expanded != null) {
+            Icon(
+                if (expanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,
+                contentDescription = if (expanded) "收起副聊天室" else "展开副聊天室",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }
@@ -557,7 +784,9 @@ private fun ConversationRow(
     selected: Boolean,
     onClick: () -> Unit,
     onRename: (String, String) -> Unit,
-    onDelete: (String) -> Unit
+    onDelete: (String) -> Unit,
+    onMove: (() -> Unit)? = null,
+    onProject: (() -> Unit)? = null
 ) {
     Row(
         modifier = Modifier
@@ -586,7 +815,9 @@ private fun ConversationRow(
         ConversationActionsButton(
             conversation = conversation,
             onRename = onRename,
-            onDelete = onDelete
+            onDelete = onDelete,
+            onMove = onMove,
+            onProject = onProject
         )
     }
 }

@@ -88,6 +88,7 @@ function assembleText(value, messages) {
   return [
     value.basePrompt,
     sourceBlock(SOURCE_GUIDES.custom, value.customInstructionsText),
+    value.projectInstructionsText.trim() ? '【项目自定义】\n'+value.projectInstructionsText : '',
     sourceBlock(SOURCE_GUIDES.user_portrait, value.userPortraitText),
     sourceBlock(SOURCE_GUIDES.global_excerpt, value.globalExcerptText),
     sourceBlock(SOURCE_GUIDES.dogtalk, value.dogtalkText),
@@ -108,6 +109,7 @@ function assembleText(value, messages) {
 export function trimContextToComfortRange({
   basePrompt = '',
   customInstructionsText = '',
+  projectInstructionsText = '',
   userPortraitText = '',
   globalExcerptText = '',
   soilText = '',
@@ -130,6 +132,7 @@ export function trimContextToComfortRange({
     autonomousHistory:Array.isArray(autonomousHistory)?[...autonomousHistory]:null,
     autonomousHistoryTotal:Math.max(0,Number(autonomousHistoryTotal)||0),
     customInstructionsText: rawCustomInstructions.trim() ? rawCustomInstructions : '',
+    projectInstructionsText: String(projectInstructionsText??''),
     userPortraitText: String(userPortraitText ?? '').trim(),
     globalExcerptText: String(globalExcerptText ?? '').trim(),
     soilText: String(soilText || '').trim(),
@@ -181,6 +184,7 @@ export function trimContextToComfortRange({
     ],
     kept: {
       custom_instructions: Boolean(value.customInstructionsText),
+      project_instructions: Boolean(value.projectInstructionsText.trim()),
       user_portrait: Boolean(value.userPortraitText),
       global_excerpt: Boolean(value.globalExcerptText),
       soil: Boolean(value.soilText),
@@ -196,6 +200,9 @@ export function trimContextToComfortRange({
     keptAutonomousHistory:value.autonomousHistory,
     omittedAutonomousTurns:value.autonomousHistory===null?0:Math.max(0,value.autonomousHistoryTotal-value.autonomousHistory.length),
     keptCustomInstructionsText: value.customInstructionsText,
+    keptProjectInstructionsText: value.projectInstructionsText.trim()?value.projectInstructionsText:'',
+    projectInstructionsTokens: estimateContextTokens(value.projectInstructionsText),
+    projectInstructionsStatus: value.projectInstructionsText.trim()?(estimatedTokens>ceiling?'over_budget':'complete'):'empty',
     keptUserPortraitText: value.userPortraitText,
     keptGlobalExcerptText: value.globalExcerptText,
     keptSoilText: sourceBody(value.soilText),

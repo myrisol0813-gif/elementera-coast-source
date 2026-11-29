@@ -23,7 +23,7 @@ globalThis.FormData = window.FormData;
 document.head.innerHTML = '<meta name="theme-color" content="#ffffff">';
 document.body.innerHTML = `
   <button id="scrim" hidden></button>
-  <aside id="sidebar"><button id="chatRoomButton" data-action="chat:open-type" data-kind="radio">radio</button><button data-action="daily:home">daily</button><div id="chatConversationList"></div></aside>
+  <aside id="sidebar"><button id="sideRoomsToggle" aria-expanded="false" aria-controls="sideRoomsList"></button><div id="sideRoomsList" hidden></div><button id="chatRoomButton" data-action="chat:open-type" data-kind="radio">radio</button><button data-action="daily:home">daily</button><div id="chatConversationList"></div></aside>
   <span id="themeLabel"></span><b id="orbitDays"></b><b id="sampleMilestoneDays"></b><b id="projectDateDays"></b>
   <button id="modelButton" data-action="models:quick" aria-expanded="false"></button><span id="modelName"></span><div id="modelQuickPicker" hidden></div>
   <section id="chatWindow"></section>
@@ -56,6 +56,20 @@ const shell = createShell({
 shell.mount({ router: { current: () => null } });
 shell.openSidebar();
 assert.equal(document.body.classList.contains('sidebar-open'), true);
+const sideToggle = document.querySelector('#sideRoomsToggle');
+const sideList = document.querySelector('#sideRoomsList');
+assert.equal(sideList.hidden, true);
+shell.handleAction('toggle-side-rooms');
+assert.equal(sideList.hidden, false);
+assert.equal(sideToggle.getAttribute('aria-expanded'), 'true');
+assert.equal(document.body.classList.contains('sidebar-open'), true);
+shell.destroy();
+sideToggle.setAttribute('aria-expanded','false'); sideList.hidden = true;
+shell.mount({ router: { current: () => null } });
+assert.equal(sideList.hidden, false, 'secondary rooms preference survives mount');
+shell.handleAction('toggle-side-rooms');
+assert.equal(sideList.hidden, true);
+shell.openSidebar();
 const chatRoomButton = document.querySelector('#chatRoomButton');
 shell.observeEvent({ type: 'click' }, {
   route: 'chat:open-type',

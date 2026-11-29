@@ -101,7 +101,8 @@ internal class LocalDreamExecutor(
             val entries=LocalKnowledgeStore(store).match(e.invitation,recent,"main_chat")
             worldbook=entries.map{it.entry.title+"："+it.entry.content}
         }
-        if(e.includeCustom)custom=LocalKnowledgeStore(store).instructions()?.content.orEmpty()
+        val project=if(e.includeCustom)LocalChatProjects(store).context(c.cid)else null
+        if(e.includeCustom&&project?.mode!="project_only")custom=LocalKnowledgeStore(store).instructions()?.content.orEmpty()
         if(e.includeUserPortrait)userPortrait=LocalPortraitStore(store).body("user_portrait")
         if(e.includeSelfPortrait)selfPortrait=LocalPortraitStore(store).body("self_portrait")
         val h=RemoteCacheStore(store,strictReads=true).history(c.cid)
@@ -125,10 +126,10 @@ internal class LocalDreamExecutor(
         }
         val limit=(e.tokenBudget-minOf(e.outputLimit,(e.tokenBudget/4).coerceAtLeast(1))).coerceAtLeast(1)
         val dogtalk=if(e.includeDogtalk)LocalDogtalkStore(store).pendingWake(c.cid)else null
-        val comfort=LocalContextPolicy.assemble(custom,userPortrait,selfPortrait,soilText,memories,worldbook,dogtalk?.text.orEmpty(),"","","",emptyList(),limit,basePrompt=parts.joinToString("\n\n"),autonomousHistory=historyBlocks,autonomousHistoryTotal=historyTotal)
+        val comfort=LocalContextPolicy.assemble(custom,userPortrait,selfPortrait,soilText,memories,worldbook,dogtalk?.text.orEmpty(),"","","",emptyList(),limit,basePrompt=parts.joinToString("\n\n"),autonomousHistory=historyBlocks,autonomousHistoryTotal=historyTotal,projectInstructions=project?.instructions.orEmpty())
         return Triple(comfort.messages.single().content,buildJsonObject{
             put("stage","prepared_not_confirmed_delivery");put("estimated_tokens",comfort.estimated);put("comfort_ceiling",comfort.ceiling);put("trimmed_count",comfort.trimmed);put("omitted_turns",comfort.omittedAutonomousTurns);put("over_budget",comfort.over)
-            putJsonObject("kept"){put("custom_instructions",custom.isNotBlank());put("user_portrait",userPortrait.isNotBlank());put("global_excerpt",selfPortrait.isNotBlank());put("soil",comfort.soil.isNotBlank());put("memory",comfort.memoryCount);put("worldbook",comfort.worldbookCount);put("dogtalk",comfort.dogtalk.isNotBlank())}
+            putJsonObject("kept"){put("custom_instructions",custom.isNotBlank());put("project_instructions",!project?.instructions.isNullOrBlank());put("user_portrait",userPortrait.isNotBlank());put("global_excerpt",selfPortrait.isNotBlank());put("soil",comfort.soil.isNotBlank());put("memory",comfort.memoryCount);put("worldbook",comfort.worldbookCount);put("dogtalk",comfort.dogtalk.isNotBlank())}
         },dogtalk?.takeIf{comfort.dogtalk.isNotBlank()})
     }
     private fun history(c:LocalDreamLedger.Claim,a:JsonObject,previous:JsonObject?):JsonObject{

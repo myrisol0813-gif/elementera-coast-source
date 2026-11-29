@@ -1,3 +1,4 @@
+import { projectContextForConversation } from './chat-projects.js';
 import { cleanMessages, trimContextToComfortRange } from './context-comfort-range.js';
 import { contextBudgetForModel } from './context-budget.js';
 import {
@@ -174,14 +175,15 @@ export async function assembleCleanContext(env, {
   const access = roomAccess(surface, { permission, visitorId }); const request = requestSettings(settings);
   const recentTurns = effectiveRecentTurns(request, access);
   const ownerLongContext = permission === 'owner' && OWNER_CUSTOM_INSTRUCTION_SURFACES.has(surface);
-  const [ownerCustomInstructions, userPortrait, globalExcerpt, conversationState] = await Promise.all([
+  const [ownerCustomInstructions, userPortrait, globalExcerpt, conversationState, project] = await Promise.all([
     ownerLongContext ? readCustomInstructions(env.COAST_CHAT_DB) : Promise.resolve(null),
     ownerLongContext ? readUserPortrait(env.COAST_CHAT_DB) : Promise.resolve(null),
     ownerLongContext ? readGlobalExcerpt(env.COAST_CHAT_DB) : Promise.resolve(null),
     permission === 'owner' && conversationId ? readConversationState(env.COAST_CHAT_DB, conversationId) : Promise.resolve(null),
+    ownerLongContext && conversationId && ['main_chat','landing'].includes(surface) ? projectContextForConversation(env.COAST_CHAT_DB,conversationId) : Promise.resolve(null),
   ]);
   const contextSettings = REALITY_CONTEXT_SURFACES.has(surface) ? (conversationState?.context_settings || {}) : {};
-  const customInstructionsText = String(ownerCustomInstructions?.content ?? ''); const hasCustomInstructions = Boolean(customInstructionsText.trim());
+  const customInstructionsText = project?.instruction_mode==='project_only'?'':String(ownerCustomInstructions?.content ?? ''); const hasCustomInstructions = Boolean(customInstructionsText.trim());
   const userPortraitText = String(userPortrait?.body ?? '');
   const globalExcerptText = String(globalExcerpt?.body ?? '');
   let recent = cleanHistory(messages, recentTurns);
@@ -222,7 +224,7 @@ export async function assembleCleanContext(env, {
   const dogtalk = papers.dogtalk || directDogtalk; const worldbookItems = worldbook.map((entry) => `${entry.title}：${entry.content}`); const workbenchText = workbenchPrompt(query, modelVisibleTools.length, permission === 'owner' && conversationId && REALITY_CONTEXT_SURFACES.has(surface) ? contextSettings : null);
   const comfort = trimContextToComfortRange({
     basePrompt: surface === 'mailbox_visitor' ? String(baseSystemPrompt || '').trim() || VISITOR_PROMPT : OWNER_CUSTOM_INSTRUCTION_SURFACES.has(surface) ? OWNER_TECHNICAL_PROMPT : String(baseSystemPrompt || '').trim() || OWNER_TECHNICAL_PROMPT,
-    customInstructionsText: hasCustomInstructions ? customInstructionsText : '', userPortraitText, globalExcerptText, soilText, memoryItems, worldbookItems, dogtalkText: dogtalk?.context || '',
+    customInstructionsText: hasCustomInstructions ? customInstructionsText : '', projectInstructionsText:project?.instructions||'', userPortraitText, globalExcerptText, soilText, memoryItems, worldbookItems, dogtalkText: dogtalk?.context || '',
     crossWindowItems: manualCrossWindowItems(manualCrossWindow), workbenchText,
     realityText: reality.text, responseModeText: responseMode.text, messages: recent,
     recentTurns, maxTokens: budgetPolicy.ceiling,
@@ -248,6 +250,7 @@ export async function assembleCleanContext(env, {
   const deskSlip = () => createDeskSlip({
     ownerVisible: permission === 'owner', currentMessage: currentDelivered ? deliveredMessages.at(-1).content : query, recentMessages: deliveredRecent,
     customInstructions: comfort.keptCustomInstructionsText, customInstructionsDelivered: comfort.kept.custom_instructions,
+    projectInstructions:project?{id:project.project_id,name:project.name,mode:project.instruction_mode,content:comfort.keptProjectInstructionsText,estimated_tokens:comfort.projectInstructionsTokens,injection:comfort.projectInstructionsStatus}:null,
     userPortrait: comfort.keptUserPortraitText, userPortraitStatus: comfort.userPortraitStatus, userPortraitTokens: comfort.userPortraitTokens,
     globalExcerpt: comfort.keptGlobalExcerptText, globalExcerptStatus: comfort.globalExcerptStatus, globalExcerptTokens: comfort.globalExcerptTokens,
     estimatedTokens: comfort.estimatedTokens, comfortCeiling: comfort.comfortCeiling, exceedsComfortCeiling: comfort.exceedsComfortCeiling, budgetNote: budgetPolicy.note,

@@ -1,3 +1,4 @@
+import {restoreChatLayout} from './coast-archive-v2-layout.js';
 import { prepareArchiveDogtalk } from './coast-archive-v2-media.js';
 import { restoreSafeTool } from './coast-archive-v2-tool-audit.js';
 import { SOIL_MODULES,restoreArchiveSoil } from './coast-archive-v2-restore-soil.js';
@@ -29,6 +30,7 @@ const specs={
 };
 const roles={owner:'owner',assistant:'assistant'};
 export async function restoreArchiveRecord(db,sessionId,manifest,module,recordId,confirm=false){
+ if(module==='chat_layout')return restoreChatLayout(db,sessionId,manifest,recordId,confirm);
  if(module==='tools')return restoreSafeTool(db,sessionId,manifest,recordId,confirm);
  if(SOIL_MODULES.includes(module))return restoreArchiveSoil(db,sessionId,manifest,module,recordId,confirm);
  const localKnowledge=manifest?.workspace==='local'&&['worldbook','custom_instructions','vault','dogtalk_records',...MEMORY_RESTORE_MODULES,...PORTRAIT_RESTORE_MODULES].includes(module);

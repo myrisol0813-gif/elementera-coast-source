@@ -125,3 +125,48 @@
 .rikka-attachment-link.is-missing {
   opacity: .65;
 }
+
+.chat-partition-label { color: var(--muted); font-size: 12px; margin: 6px 10px; }
+.chat-partition-section { margin-top: 6px; border-radius: 10px; background: var(--surface-soft); padding: 3px; }
+.chat-partition-head { display:flex; align-items:center; gap:2px; }
+.chat-partition-head .rikkahub-section-toggle { flex:1; min-width:0; }
+.chat-partition-head .rikkahub-section-toggle span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.partition-small, .chat-partition-confirm button { border:0; background:transparent; color:var(--muted); font-size:12px; padding:7px 5px; cursor:pointer; border-radius:7px; }
+.partition-small:hover,.chat-partition-confirm button:hover { background:var(--surface); color:var(--text); }
+.chat-partition-confirm { font-size:12px; color:var(--muted); padding:6px 10px; }
+.partition-move-label { display:grid; gap:3px; padding:5px 8px; color:var(--muted); font-size:12px; }
+.partition-move-label select { width:100%; min-width:0; border:0; background:var(--surface-soft); color:var(--text); border-radius:6px; padding:5px; }
+
+.rikka-import-preview { width:min(92vw,540px);max-height:85dvh;overflow:auto;border:0;border-radius:20px;background:var(--surface);color:var(--text);padding:20px;box-shadow:0 12px 48px #0003;font-size:13px;line-height:1.65; }
+.rikka-import-preview::backdrop { background:#0005; }
+.rikka-import-preview h3 { margin:0 0 10px;font-size:17px; }
+.rikka-import-preview p { color:var(--text-soft); }
+.rikka-import-preview select,.rikka-import-preview input[type=text] { width:100%;box-sizing:border-box;border:0;background:var(--surface-soft);color:var(--text);padding:10px;border-radius:10px;margin:5px 0; }
+.rikka-preview-rows { display:grid;gap:5px;max-height:42dvh;overflow:auto;margin:12px 0; }
+.rikka-preview-row { display:flex;align-items:flex-start;gap:9px;padding:10px;background:var(--surface-soft);border-radius:12px; }
+.rikka-preview-row span { min-width:0;overflow-wrap:anywhere; }
+.rikka-preview-row small { display:block;color:var(--muted); }
+.rikka-preview-row small.rikka-preview-error { color:var(--danger,#ad5d5d); }
+.rikka-preview-actions { display:flex;justify-content:flex-end;gap:8px; }
+.rikka-import-preview button { border:0;background:var(--surface-soft);color:var(--text);border-radius:9px;padding:8px 14px;cursor:pointer; }
+.rikka-import-preview button:disabled { opacity:.45;cursor:default; }
+
+.chat-project-area { margin-bottom: 12px; padding: 4px 0; }
+.chat-project-section { margin-top: 5px; border-radius: 10px; background: var(--surface-soft); padding: 3px; }
+
+.rikka-import-preview textarea { display:block; width:100%; box-sizing:border-box; min-height:12em; resize:vertical; font:inherit; padding:10px; border-radius:10px; }
+
+/* Project / import controls follow the current palette; separate actions from long titles. */
+.chat-project-section,.chat-partition-section { padding:6px; }
+.chat-project-section .chat-partition-head,.chat-partition-section .chat-partition-head { display:flex;flex-wrap:wrap;gap:5px; }
+.chat-project-section .chat-partition-head .rikkahub-section-toggle,.chat-partition-section .chat-partition-head .rikkahub-section-toggle { flex:1 0 100%;width:100%;background:var(--surface); }
+.chat-project-section .partition-small,.chat-partition-section .partition-small { flex:1;min-height:32px;white-space:nowrap;background:var(--surface);color:var(--text-soft);border:1px solid var(--line);padding:5px 7px; }
+.rikkahub-import-button { background:var(--surface-soft);border:1px solid var(--line);color:var(--text-soft);min-height:36px; }
+.chat-project-section .rikkahub-import-button,.chat-partition-section .rikkahub-import-button { background:var(--surface); }
+.chat-partition-confirm button { margin:4px 3px 0 0;background:var(--surface);border:1px solid var(--line); }
+.rikka-import-preview { box-sizing:border-box;max-width:calc(100vw - 24px);padding:16px;overflow-wrap:anywhere; }
+.rikka-import-preview textarea { background:var(--surface-soft);color:var(--text);border:1px solid var(--line);margin:6px 0; }
+.rikka-import-preview button { border:1px solid var(--line);min-height:38px; }
+.rikka-preview-actions { flex-wrap:wrap; }
+.rikka-preview-actions button { flex:1;min-width:90px; }
+.rikka-import-preview button:focus-visible,.rikkahub-import-button:focus-visible,.partition-small:focus-visible { outline:2px solid var(--text-soft);outline-offset:2px; }

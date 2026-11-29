@@ -24,7 +24,7 @@ internal object TurnDeskMapper {
             "prepared_not_confirmed_delivery"->"已准备，递送未确认"
             else->"无上下文确认记录"
         }
-        val labels=mapOf("custom_instructions" to "核心自定义","user_portrait" to "用户画像","global_excerpt" to "自我画像","soil" to "思维壤","memory" to "记忆","worldbook" to "世界书","dogtalk" to "私人草稿","cross_window" to "跨窗口","workbench" to "工作台","reality" to "现实上下文","response_mode" to "回应节奏")
+        val labels=mapOf("custom_instructions" to "核心自定义","project_instructions" to "项目自定义","user_portrait" to "用户画像","global_excerpt" to "自我画像","soil" to "思维壤","memory" to "记忆","worldbook" to "世界书","dogtalk" to "私人草稿","cross_window" to "跨窗口","workbench" to "工作台","reality" to "现实上下文","response_mode" to "回应节奏")
         val details=buildList{
             for((key,label) in listOf("estimated_tokens" to "估算 token","comfort_ceiling" to "舒服区间","trimmed_count" to "裁剪处数","omitted_turns" to "省略历史轮次")){
                 (context[key] as? JsonPrimitive)?.longOrNull?.let{add(TurnDeskDetail(label,it.toString()))}
@@ -283,6 +283,7 @@ internal object TurnDeskMapper {
                 details = detail("", value.externalTide.content.ifBlank { "本轮没有递入外部材料。" })
             )
         ) + listOfNotNull(
+            value.projectInstructions?.let{p->section("项目自定义",p.status+" · "+p.estimatedTokens+" tok","",listOf(TurnDeskDetail("项目",p.name),TurnDeskDetail("模式",if(p.mode=="project_only")"仅项目自定义" else "继承全局并追加"))+detail("全文",p.content))},
             attachmentSection(value.attachments),
             webSearchSection(value.webSearch)
         )
