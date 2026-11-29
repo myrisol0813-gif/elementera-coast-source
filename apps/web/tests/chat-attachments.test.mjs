@@ -141,6 +141,7 @@ await writeProfile(jobDb,{current_image_model:'fixture/missing',model_box:{image
 await assert.rejects(()=>runManualImageGeneration(jobEnv,jobInput,{generate:mockGenerate,discover:mockDiscover}),e=>e.type==='image_model_unavailable');
 await writeProfile(jobDb,{current_image_model:'fixture/paid',model_box:{image:['fixture/paid']}});
 const jobResult=await runManualImageGeneration(jobEnv,jobInput,{generate:mockGenerate,discover:mockDiscover});
+assert.match(jobResult.history.history_revision,/^[a-f0-9]{64}$/);
 assert.equal(jobResult.history.turns[0].assistant.variantsByUserVariant['0'][0].content,'');
 assert.equal(jobResult.history.turns[0].assistant.variantsByUserVariant['0'][0].finish_reason,'stop');
 assert.deepEqual(jobResult.history.turns[0].assistant.variantsByUserVariant['0'][0].attachments,[jobResult.attachment]);
