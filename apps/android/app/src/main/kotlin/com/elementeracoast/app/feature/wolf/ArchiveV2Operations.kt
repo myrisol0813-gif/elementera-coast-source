@@ -61,7 +61,7 @@ internal class ArchiveV2Operations(private val api:CoastApiClient, private val c
     }
     fun cloudChats(m:ArchiveV2Manifest):List<String> =
         if(!local&&m.workspace=="backend"&&m.applicationId==BuildConfig.APPLICATION_ID) m.records.filter { it.module=="chat" }.map { it.id } else emptyList()
-    data class Choice(val kind:String,val id:String,val title:String,val fromLocal:Boolean=false,val grouped:Boolean=false){
+    data class Choice(val kind:String,val id:String,val title:String,val fromLocal:Boolean=false,val grouped:Boolean=false,val blocked:String?=null){
         val key get()=kind+":"+id
     }
     suspend fun cloudChoices(input:Imported):List<Choice> = withContext(Dispatchers.IO) {
@@ -74,7 +74,7 @@ internal class ArchiveV2Operations(private val api:CoastApiClient, private val c
                 if(m.workspace=="local"&&((r.module !in ArchiveV2Local.localModules||r.module in setOf("attachments","appearance"))||r.module in setOf("custom_instructions","memory_entries","memory_pockets","user_portrait","self_portrait","thinking_soil","thinking_soil_history","tools","vault","dogtalk_records","dogtalk_snapshots")&&m.applicationId!=BuildConfig.APPLICATION_ID))continue
                 if(m.workspace=="backend"&&!(r.module=="chat"&&m.applicationId==BuildConfig.APPLICATION_ID)&&!(r.module=="library"&&r.id.startsWith("library_books:"))&&r.module !in setOf("calendar","worldbook","model_profile")&&!(m.applicationId==BuildConfig.APPLICATION_ID&&r.module in setOf("memory_entries","memory_pockets","user_portrait","self_portrait","daily","vault","custom_instructions","thinking_soil","thinking_soil_history","tools","dogtalk_records")))continue
                 val d=objects.getValue(r.recordObject)
-                if(d.size>1800000)continue
+                if(d.size>1800000){add(Choice(r.module,r.id,r.module+" · "+r.id,blocked="记录超过当前云端恢复容量，请保留原归档"));continue}
                 val value=Json.parseToJsonElement(input.stage.verify(d,1800000).readText()).jsonObject
                 val kind=value.getValue("kind").jsonPrimitive.content
                 val data=value.getValue("data").jsonObject
@@ -113,16 +113,52 @@ internal class ArchiveV2Operations(private val api:CoastApiClient, private val c
         buildJsonObject{put("scope","device_basic_settings");put("ready",report.ready);put("existing",report.existing);put("conflicts",report.conflicts);put("committed",confirm)}
     }
     fun cloudManifest(input:Imported,choice:Choice):ArchiveV2Manifest=ArchiveV2Manifests.forRestore(input.manifest,choice.kind,choice.id)
-    suspend fun createSession():String {
+    suspend fun acquireSession(input:Imported,choice:Choice):Pair<String,Boolean> {
+        require(!local && choice.blocked==null)
+        val manifest=cloudManifest(input,choice)
+        val kind=when(choice.kind){"book"->"book";"chat"->"chat";else->"record"}
+        val id=if(kind=="record")choice.kind+"/"+choice.id else choice.id
+        val caps=api.archiveV2RestoreCapacity(manifest,kind,id)
+        require(caps["within_known_limits"]?.jsonPrimitive?.booleanOrNull==true){
+            val labels=mapOf("group_records" to "关联记录数量","group_bytes" to "恢复原件总量","record_bytes" to "单条记录大小","request_bytes" to "恢复请求大小","missing_root" to "缺少主记录","missing_group_dependency" to "缺少关联记录")
+            "当前目标暂不能完整恢复："+caps["blockers"]?.jsonArray.orEmpty().joinToString("；"){b->
+                val v=b.jsonObject;val code=v["code"]?.jsonPrimitive?.contentOrNull
+                (labels[code]?:"容量限制")+(v["maximum"]?.let{" "+v["actual"]+" / 上限 "+it}?:"")
+            }+"。原始归档请保留，尚未上传。"
+        }
+        val session=api.archiveV2AcquireSession(manifest).getValue("session").jsonObject
+        return session.getValue("id").jsonPrimitive.content to (session["resumed"]?.jsonPrimitive?.booleanOrNull==true)
+    }
+    suspend fun verifyCloud(input:Imported,session:String,choice:Choice,progress:(Int,Int)->Unit) {
         require(!local)
-        return api.archiveV2CreateSession().getValue("session").jsonObject.getValue("id").jsonPrimitive.content
+        val manifest=cloudManifest(input,choice)
+        val objects=manifest.objects.associateBy{it.objectSha256}
+        var report=api.archiveV2Verification(session,manifest)
+        while(report["all_objects_verified"]?.jsonPrimitive?.booleanOrNull!=true){
+            val limits=report.getValue("limits").jsonObject
+            val maxObjects=limits.getValue("objects_per_batch").jsonPrimitive.int
+            val maxBytes=limits.getValue("bytes_per_batch").jsonPrimitive.long
+            require(maxObjects in 1..100 && maxBytes>0)
+            val batch=mutableListOf<String>();var bytes=0L
+            for(h in report.getValue("pending_objects").jsonArray){
+                val hash=h.jsonPrimitive.content;val size=objects.getValue(hash).size
+                if(batch.isNotEmpty()&&(batch.size>=maxObjects||size>maxBytes-bytes))break
+                batch.add(hash);bytes+=size
+            }
+            require(batch.isNotEmpty()){"原件校验未能继续"}
+            val prior=report.getValue("verified_objects").jsonPrimitive.int
+            report=api.archiveV2Verification(session,manifest,batch)
+            val count=report.getValue("verified_objects").jsonPrimitive.int
+            require(count>prior){"原件校验进度未确认，请重试"}
+            progress(count,report.getValue("total_objects").jsonPrimitive.int)
+        }
     }
     suspend fun upload(input:Imported,session:String,choice:Choice,progress:(Int)->Unit):JsonObject {
         require(!local)
         return ArchiveV2NativeCollector.upload(api,session,cloudManifest(input,choice),input.stage,progress)
     }
     suspend fun cloudRestore(input:Imported,session:String,choice:Choice,confirm:Boolean):JsonObject {
-        require(!local&&choice in cloudChoices(input))
+        require(!local&&choice.blocked==null&&choice in cloudChoices(input))
         return if(choice.kind=="book")api.archiveV2RestoreBook(session,cloudManifest(input,choice),choice.id,confirm)
             else if(choice.kind=="chat"&&(!choice.fromLocal||choice.grouped))api.archiveV2RestoreChat(session,cloudManifest(input,choice),choice.id,confirm)
             else api.archiveV2RestoreRecord(session,cloudManifest(input,choice),choice.kind,choice.id,confirm)
