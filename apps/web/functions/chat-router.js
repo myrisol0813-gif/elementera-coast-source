@@ -12,6 +12,7 @@ import {
   json,
   methodNotAllowed,
   readJson,
+  readBoundedBytes,
   requestBodyError,
   sameOrigin,
   unexpectedApiError,
@@ -154,18 +155,24 @@ async function attachments(request, env, pathname) {
   if (!suffix) {
     if (request.method !== 'POST') return methodNotAllowed('POST');
     requireSameOrigin(request);
-    const declared = Number(request.headers.get('content-length') || 0);
-    if (declared > 10 * 1024 * 1024) {
-      throw new ChatAttachmentError('file_too_large', '附件请求体超过当前上传上限。', 413);
-    }
+    const limit=10*1024*1024;
+    const contentType=request.headers.get('content-type')||'';
+    if(!/^multipart\/form-data\s*;/i.test(contentType)||contentType.length>512)
+      throw new ChatAttachmentError('attachment_form_invalid','请选择有效的附件上传表单。',400);
     let form;
-    try {
-      form = await request.formData();
-    } catch {
-      throw new ChatAttachmentError('attachment_form_invalid', '附件上传请求无法读取。', 400);
+    try{
+      const bytes=await readBoundedBytes(request,limit);
+      form=await new Response(bytes,{headers:{'Content-Type':contentType}}).formData();
+    }catch(error){
+      if(error?.message==='body_too_large')throw new ChatAttachmentError('file_too_large','单个附件最多 8 MiB，整个上传请求最多 10 MiB。',413,{max_request_bytes:limit});
+      throw new ChatAttachmentError('attachment_form_invalid','附件上传请求无法读取。',400);
     }
-    const targetConversationId = sanitizeId(form.get('conversation_id') || '', 'conversation');
-    const file = form.get('file');
+    const fields=[...form.entries()];
+    const ids=form.getAll('conversation_id'),files=form.getAll('file');
+    if(fields.length!==2||ids.length!==1||files.length!==1||typeof ids[0]!=='string'||ids[0].length>160||typeof files[0]?.arrayBuffer!=='function')
+      throw new ChatAttachmentError('attachment_form_invalid','每次上传仅接受一个文件及其所属窗口。',400);
+    const targetConversationId=sanitizeId(ids[0],'conversation');
+    const file=files[0];
     const attachment = await uploadChatAttachment(env.COAST_CHAT_DB, targetConversationId, file);
     return json({ ok: true, attachment }, 201);
   }
