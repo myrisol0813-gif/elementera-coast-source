@@ -170,4 +170,25 @@ class LocalCoastTransportTest {
         assertEquals("",store.get("local.dream.settings."+cid))
     }
 
+
+    @Test fun chatPartitionsPersistWithoutChangingConversationHistory(){
+        val store=MemoryLocalPersistence();val a=client(store);val root="/api/chat/partitions"
+        fun create(room:String="main")=call(a,"/api/chat/conversations","POST",buildJsonObject{put("title","同名");put("room_type",room)}.toString()).second.getValue("conversation").jsonObject.getValue("id").jsonPrimitive.content
+        val first=create();val second=create();val radio=create("radio")
+        val history="/api/chat/history?conversation_id="+first
+        assertEquals(200,call(a,history,"PUT","""{"turns":[{"id":"t","user":{"variants":[{"id":"u","content":"原文"}]}}]}""").first)
+        val part=call(a,root,"POST","""{"name":"旧信"}""")
+        assertEquals(201,part.first)
+        val pid=part.second.getValue("partition").jsonObject.getValue("id").jsonPrimitive.content
+        fun move(cid:String,p:String?)=call(a,root+"/membership","PUT",buildJsonObject{put("conversation_id",cid);put("partition_id",p?.let(::JsonPrimitive)?:JsonNull)}.toString())
+        assertEquals(200,move(first,pid).first);assertEquals(400,move(radio,pid).first);assertEquals(409,move(second,"missing").first)
+        val reopened=client(store)
+        assertEquals(first,call(reopened,root).second.getValue("memberships").jsonArray.single().jsonObject.getValue("conversation_id").jsonPrimitive.content)
+        assertEquals(200,call(reopened,root+"/"+pid,"PATCH","""{"name":"新名字"}""").first)
+        assertEquals(200,call(reopened,root+"/"+pid,"DELETE").first)
+        assertEquals(0,call(reopened,root).second.getValue("memberships").jsonArray.size)
+        assertTrue(call(reopened,history).second.toString().contains("原文"))
+        assertEquals(3,call(reopened,"/api/chat/conversations").second.getValue("conversations").jsonArray.size)
+        assertEquals(0,call(client(MemoryLocalPersistence()),root).second.getValue("partitions").jsonArray.size)
+    }
 }

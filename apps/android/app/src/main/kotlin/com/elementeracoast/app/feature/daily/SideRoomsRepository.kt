@@ -39,6 +39,7 @@ class SideRoomsRepository(private val config: CoastApiConfig, private val client
             when (method) {
                 "POST" -> builder.post((payload ?: JsonObject(emptyMap())).toString().toRequestBody(contentType))
                 "PATCH" -> builder.patch((payload ?: JsonObject(emptyMap())).toString().toRequestBody(contentType))
+                "PUT" -> builder.put((payload ?: JsonObject(emptyMap())).toString().toRequestBody(contentType))
                 "DELETE" -> builder.delete()
                 else -> builder.get()
             }
@@ -204,6 +205,15 @@ class SideRoomsRepository(private val config: CoastApiConfig, private val client
     }
 
     // Shared Coast Vault API. No local duplicate database and no paid audio regeneration.
+    suspend fun chatPartitions(): JsonObject = request("/api/chat/partitions")
+    suspend fun saveChatPartition(id:String?,name:String):JsonObject =
+        request(id?.let{"/api/chat/partitions/"+path(it)}?:"/api/chat/partitions",if(id==null)"POST" else "PATCH",JsonObject(mapOf("name" to kotlinx.serialization.json.JsonPrimitive(name))))
+    suspend fun deleteChatPartition(id:String):JsonObject=request("/api/chat/partitions/"+path(id),"DELETE")
+    suspend fun moveChatPartition(cid:String,pid:String?):JsonObject=request("/api/chat/partitions/membership","PUT",JsonObject(mapOf(
+        "conversation_id" to kotlinx.serialization.json.JsonPrimitive(cid),
+        "partition_id" to (pid?.let{kotlinx.serialization.json.JsonPrimitive(it)}?:kotlinx.serialization.json.JsonNull)
+    )))
+
     suspend fun chatSearch(query: String, cursor: String = ""): JsonObject =
         request("/api/chat/search?q=" + encode(query) + "&cursor=" + encode(cursor))
 

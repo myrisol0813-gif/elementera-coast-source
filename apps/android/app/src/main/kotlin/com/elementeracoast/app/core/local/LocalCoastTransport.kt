@@ -55,6 +55,8 @@ class LocalCoastTransport(private val store: LocalPersistence,
             failure(request,error.status,error.type,error.message)
         } catch (error: VoiceFailure) {
             failure(request,error.status,error.type,error.message)
+        } catch (error: PartitionFailure) {
+            failure(request,error.status,error.type,error.message)
         } catch (error: LocalCalendarError) {
             failure(request, error.status, error.type, error.message.orEmpty())
         } catch (error: IllegalArgumentException) {
@@ -165,6 +167,13 @@ class LocalCoastTransport(private val store: LocalPersistence,
             dreamChanged?.invoke()
             return response(r,200,payload(saved))
         }
+        if(path=="/api/chat/partitions"||path.startsWith("/api/chat/partitions/")){
+            val payload=if(method=="GET"||method=="DELETE")JsonObject(emptyMap())else{
+                if((r.body?.contentLength()?:0)>16*1024)return failure(r,400,"invalid_partition_request","分区请求超过 16 KiB。")
+                body(r)
+            }
+            return response(r,if(method=="POST"&&path=="/api/chat/partitions")201 else 200,LocalChatPartitions(store).execute(method,path.removePrefix("/api/chat/partitions"),payload))
+        }
         if (path == "/api/chat/conversations") {
             if (method == "GET") return ok(r, "conversations" to array(RemoteConversation.serializer(), cache.conversations()))
             if (method == "POST") {
@@ -194,6 +203,7 @@ class LocalCoastTransport(private val store: LocalPersistence,
                     LocalDreamArchive(staged).remove(cid)
                     val c=RemoteCacheStore(staged,strictReads=true)
                     c.putConversations(all.filterNot{it.id==cid});c.removeHistory(cid)
+                    LocalChatPartitions(staged).removeConversation(cid)
                     LocalAttachmentStore(staged).deleteConversation(cid)
                     val s=LocalSoilStore(staged);val old=s.read()
                     s.write(LocalSoilStore.Rows(old.current.filterNot{it["conversation_id"]?.jsonPrimitive?.content==cid},old.history.filterNot{it["conversation_id"]?.jsonPrimitive?.content==cid}))
