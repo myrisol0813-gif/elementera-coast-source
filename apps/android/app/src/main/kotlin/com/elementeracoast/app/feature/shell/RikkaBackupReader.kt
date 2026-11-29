@@ -135,7 +135,10 @@ internal object RikkaBackupReader {
         for(v in messages){
             val m=v as? JsonObject?:return errors+"消息格式无效"
             val role=str(m,"role");if(role=="user"){turns++;pending=true}else if(role=="assistant"){if(!pending)turns++;pending=false}else errors.add("未知角色")
-            val t=str(m,"created_at")?:str(m,"createdAt");if(t==null||runCatching{OffsetDateTime.parse(t)}.isFailure)errors.add("有缺失或无时区的时间")
+            val t=str(m,"created_at")?:str(m,"createdAt")
+            if(t.isNullOrBlank())errors.add("有缺失的消息时间")
+            else if(runCatching{LocalDateTime.parse(t)}.isSuccess)errors.add("部分消息缺少时区，请先确认原始时区")
+            else if(runCatching{OffsetDateTime.parse(t)}.isFailure)errors.add("有无法解析的消息时间")
         }
         if(turns>=400)errors.add("达到 400 轮窗口容量")
         if(window.toString().encodeToByteArray().size>14*1024*1024)errors.add("单窗请求超过 14 MiB")

@@ -72,7 +72,7 @@ export function actionButton(action, title, { active = false, reaction = '', leg
   return `<button class="action-button ${active ? 'is-active' : ''}${legacy ? ' is-legacy' : ''}" type="button" data-action="chat:${action}" ${reaction ? `data-reaction="${reaction}"` : ''} title="${escapeAttribute(title)}" aria-label="${escapeAttribute(title)}">${icon(iconName)}</button>`;
 }
 
-function conversationRow(conversation, runtime, roomTypeLabels) {
+export function conversationRow(conversation, runtime, roomTypeLabels) {
   const active = conversation.id === runtime.currentId;
   const isRikka = conversation.source === 'rikkahub';
   const title = isRikka
@@ -193,34 +193,27 @@ export function createChatRender({ runtime, ui, closeMenu, roomTypeLabels }) {
       const { partitions, memberships } = runtime.partitionCatalog;
       const ids = new Set(partitions.map(p => p.id));
       const assigned = new Map(memberships.filter(m => ids.has(m.partition_id)).map(m => [m.conversation_id, m.partition_id]));
-      const renderRows = items => items.length ? items.map(c => conversationRow(c, runtime, roomTypeLabels)).join('') : '<p class="sidebar-empty">暂无窗口</p>';
+      const renderRows = items => items.map(c => conversationRow(c, runtime, roomTypeLabels)).join('');
       const projectCatalog=runtime.projectCatalog;
       const projectIds=new Set((projectCatalog?.projects||[]).map(p=>p.id));
       const projectAssigned=new Map((projectCatalog?.memberships||[]).filter(m=>projectIds.has(m.project_id)).map(m=>[m.conversation_id,m.project_id]));
       const main = runtime.conversations.filter(c => (!projectAssigned.has(c.id)&&!assigned.has(c.id)) || (c.room_type || 'main') !== 'main');
       const query = String(document.getElementById('sidebarSearch')?.value || '').trim().toLocaleLowerCase('zh-CN');
-      const controls = runtime.partitionError ? '<p class="sidebar-empty">分区同步失败，暂时不能修改。刷新后重试。</p>' : '<button class="rikkahub-import-button" type="button" data-action="chat:partition-create">＋ 新建分区</button>';
-      const projectSections=(projectCatalog?.projects||[]).map(p=>{
-        const items=runtime.conversations.filter(c=>projectAssigned.get(c.id)===p.id);
-        const expanded=Boolean(query)||(runtime.projectExpanded?.get(p.id)??items.some(c=>c.id===runtime.currentId));
-        const pending=runtime.projectPendingDelete===p.id;
-        return `<section class="chat-project-section" data-project-id="${escapeAttribute(p.id)}"><div class="chat-partition-head"><button class="rikkahub-section-toggle" type="button" data-action="chat:project-toggle" data-id="${escapeAttribute(p.id)}" aria-expanded="${Boolean(expanded)}"><span>${escapeHtml(p.name)}</span><span aria-hidden="true">${expanded?'⌃':'⌄'}</span></button>${runtime.projectError?'':`<button class="partition-small" type="button" data-action="chat:project-rename" data-id="${escapeAttribute(p.id)}">改名</button><button class="partition-small" type="button" data-action="chat:project-settings" data-id="${escapeAttribute(p.id)}">设置</button><button class="partition-small" type="button" data-action="chat:project-delete" data-id="${escapeAttribute(p.id)}">移除</button>`}</div>${pending?`<div class="chat-partition-confirm">移除项目？其中的窗口回到主分区，正文不会删除。<button type="button" data-action="chat:project-delete-confirm" data-id="${escapeAttribute(p.id)}">确认</button><button type="button" data-action="chat:project-delete-cancel">取消</button></div>`:''}${expanded?`<div class="rikkahub-conversation-body">${runtime.projectError?'':`<button class="rikkahub-import-button" type="button" data-action="chat:project-new-chat" data-id="${escapeAttribute(p.id)}">＋ 项目内新聊天</button>`}${renderRows(items)}</div>`:''}</section>`;
-      }).join('');
-      const projectsHtml=`<div class="chat-project-area">${projectSections}${runtime.projectError?'<p class="sidebar-empty">项目同步失败，请刷新。</p>':'<button class="rikkahub-import-button" type="button" data-action="chat:project-create">＋ 新建项目</button>'}</div>`;
-      const sections = partitions.map(p => {
+      const ranks=new Map((runtime.partitionOrder||[]).map((id,i)=>[id,i]));
+      const ordered=[...partitions].sort((a,b)=>(ranks.get(a.id)??Number.MAX_SAFE_INTEGER)-(ranks.get(b.id)??Number.MAX_SAFE_INTEGER));
+      const sections = ordered.map((p,index) => {
         const items = runtime.conversations.filter(c => !projectAssigned.has(c.id) && assigned.get(c.id) === p.id && (c.room_type || 'main') === 'main');
         const expanded = Boolean(query) || (runtime.partitionExpanded?.get(p.id) ?? items.some(c => c.id === runtime.currentId));
-        const pending = runtime.partitionPendingDelete === p.id;
-        return `<section class="chat-partition-section" data-partition-id="${escapeAttribute(p.id)}"><div class="chat-partition-head"><button class="rikkahub-section-toggle" type="button" data-action="chat:partition-toggle" data-id="${escapeAttribute(p.id)}" aria-expanded="${Boolean(expanded)}"><span>${escapeHtml(p.name)}</span><span aria-hidden="true">${expanded ? '⌃' : '⌄'}</span></button>${runtime.partitionError ? '' : `<button class="partition-small" type="button" data-action="chat:partition-rename" data-id="${escapeAttribute(p.id)}">改名</button><button class="partition-small" type="button" data-action="chat:partition-delete" data-id="${escapeAttribute(p.id)}">移除</button>`}</div>${pending ? `<div class="chat-partition-confirm">移除分区？窗口将回到主分区，聊天不会删除。<button type="button" data-action="chat:partition-delete-confirm" data-id="${escapeAttribute(p.id)}">确认</button><button type="button" data-action="chat:partition-delete-cancel">取消</button></div>` : ''}${expanded ? `<div class="rikkahub-conversation-body">${renderRows(items)}</div>` : ''}</section>`;
+        const id = escapeAttribute(p.id);
+        const menu = runtime.partitionError ? '' : `<button class="conversation-more organization-more" type="button" data-action="chat:partition-menu" data-id="${id}" aria-label="分区操作" aria-expanded="${runtime.partitionMenuId===p.id}">${icon('more')}</button>`;
+        const actions = runtime.partitionMenuId===p.id&&!runtime.partitionError ? `<div class="organization-menu"><button type="button" data-action="chat:partition-rename" data-id="${id}">改名</button><button type="button" data-action="chat:partition-import" data-id="${id}">导入到此分区</button><button type="button" data-action="chat:partition-order" data-id="${id}" data-direction="-1" ${index===0?'disabled':''}>向上移动</button><button type="button" data-action="chat:partition-order" data-id="${id}" data-direction="1" ${index===ordered.length-1?'disabled':''}>向下移动</button><button class="danger" type="button" data-action="chat:partition-delete" data-id="${id}">移除</button></div>`:'';
+        return `<section class="chat-partition-section" data-partition-id="${id}"><div class="chat-partition-head"><button class="rikkahub-section-toggle" type="button" data-action="chat:partition-toggle" data-id="${id}" aria-expanded="${Boolean(expanded)}"><span>${escapeHtml(p.name)}</span><span aria-hidden="true">${expanded ? '⌃' : '⌄'}</span></button>${menu}</div>${actions}${expanded ? `<div class="rikkahub-conversation-body">${renderRows(items)||'<p class="sidebar-empty">暂无窗口</p>'}</div>` : ''}</section>`;
       }).join('');
-      const projectList=document.getElementById("chatProjectList");
-      if(projectList)projectList.innerHTML=projectsHtml;
-      ui.list.innerHTML = `<div class="chat-partition-main" data-partition-id=""><p class="chat-partition-label">主分区</p>${renderRows(main)}</div>${sections}${controls}<button class="rikkahub-import-button" type="button" data-action="chat:import-rikkahub">导入 RikkaHub 聊天包</button>`;
-      if (query) for (const row of [...qa('.conversation-row', ui.list),...(projectList?qa('.conversation-row',projectList):[])]) row.hidden = !(row.querySelector('.conversation-title')?.textContent || '').toLocaleLowerCase('zh-CN').includes(query);
+      const manager = `<section class="chat-external-manager"><button class="rikkahub-section-toggle" type="button" data-action="chat:partition-manager" aria-expanded="${Boolean(runtime.externalExpanded)}"><span>${icon('folder')} 外来记录</span><span aria-hidden="true">${runtime.externalExpanded?'⌃':'⌄'}</span></button>${runtime.externalExpanded?runtime.partitionError?'<p class="sidebar-empty">分区同步失败，暂时不能修改。</p>':'<div class="chat-external-actions"><button class="rikkahub-import-button" type="button" data-action="chat:partition-create">＋ 新建分区</button><button class="rikkahub-import-button" type="button" data-action="chat:partition-import">导入记录</button></div>':''}</section>`;
+      ui.list.innerHTML = `${renderRows(main)}${sections}${manager}`;
+      if (query) for (const row of qa('.conversation-row', ui.list)) row.hidden = !(row.querySelector('.conversation-title')?.textContent || '').toLocaleLowerCase('zh-CN').includes(query);
       return;
     }
-    const projectList=document.getElementById('chatProjectList');
-    if(projectList)projectList.innerHTML='<p class="sidebar-empty">项目服务暂不可用，请刷新。</p>';
     const coast = runtime.conversations.filter((conversation) => conversation.source !== 'rikkahub');
     const rikka = runtime.conversations.filter((conversation) => conversation.source === 'rikkahub');
     const coastHtml = coast.length ? coast.map((conversation) => conversationRow(conversation, runtime, roomTypeLabels)).join('') : '<p class="sidebar-empty">还没有普通聊天窗口</p>';

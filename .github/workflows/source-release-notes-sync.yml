@@ -5,7 +5,8 @@ on:
     branches: [main]
     paths:
       - .github/workflows/source-release-notes-sync.yml
-      - docs/release-notes/**
+      - docs/release-notes/source-v0.2.2-temporary-qa.md
+      - docs/release-notes/v0.1-historical-addendum.md
   workflow_dispatch:
 
 permissions:
@@ -26,7 +27,14 @@ jobs:
         run: |
           set -euo pipefail
           tag='source-v1v2-39625851494'
-          gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null
+          if ! lookup="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" 2>&1)"; then
+            if [[ "$lookup" == "release not found" ]]; then
+              echo 'Historical temporary QA release is absent; no release to update.'
+              exit 0
+            fi
+            printf '%s\n' "$lookup" >&2
+            exit 1
+          fi
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" \
             --notes-file docs/release-notes/source-v0.2.2-temporary-qa.md
           echo 'Updated existing 0.2.2 QA release notes; APKs/tags unchanged.'

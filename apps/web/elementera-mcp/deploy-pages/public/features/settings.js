@@ -172,7 +172,8 @@ export function createSettings({ storage, shell, chat, router, toast, memory, da
     body: group('资料归档',
       row('导出', '归档 ZIP · 原件与清单', 'settings:export-v2')
       + row('导出 HTML', '离线阅读 ZIP · 解压后打开 index.html', 'settings:export-html')
-      + row('导入', '自动识别 ZIP / 旧版迁移 JSON · 先预览再确认', 'settings:transfer-open')),
+      + row('导入完整备份', '自动识别 ZIP / 旧版迁移 JSON · 先预览再确认', 'settings:transfer-open')
+      + row('导入外部记录', 'RikkaHub ZIP / JSON · 选择迁入位置', 'chat:import-rikkahub')),
   }));
 
   router.register('settings-theme', () => ({

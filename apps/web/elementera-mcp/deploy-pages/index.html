@@ -16,16 +16,16 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=LXGW+WenKai:wght@400&family=Noto+Serif+SC:wght@400;500;600&display=swap">
-  <link rel="stylesheet" href="/public/styles/tokens.css?v=coast-source-app-52">
-  <link rel="stylesheet" href="/public/styles/shell.css?v=coast-source-app-52">
-  <link rel="stylesheet" href="/public/styles/chat.css?v=coast-source-app-52">
-  <link rel="stylesheet" href="/public/styles/calendar.css?v=coast-source-app-52">
-  <link rel="stylesheet" href="/public/styles/library.css?v=coast-source-app-52">
-  <link rel="stylesheet" href="/public/styles/mcp-letter.css?v=coast-source-app-52">
-  <link rel="stylesheet" href="/public/styles/rikkahub.css?v=coast-source-app-52">
-  <link rel="stylesheet" href="/public/styles/features.css?v=coast-source-app-52">
-  <link rel="stylesheet" href="/public/styles/desk.css?v=coast-source-app-52">
-  <link rel="stylesheet" href="/public/styles/dev-hands.css?v=coast-source-app-52">
+  <link rel="stylesheet" href="/public/styles/tokens.css?v=coast-source-app-53">
+  <link rel="stylesheet" href="/public/styles/shell.css?v=coast-source-app-53">
+  <link rel="stylesheet" href="/public/styles/chat.css?v=coast-source-app-53">
+  <link rel="stylesheet" href="/public/styles/calendar.css?v=coast-source-app-53">
+  <link rel="stylesheet" href="/public/styles/library.css?v=coast-source-app-53">
+  <link rel="stylesheet" href="/public/styles/mcp-letter.css?v=coast-source-app-53">
+  <link rel="stylesheet" href="/public/styles/rikkahub.css?v=coast-source-app-53">
+  <link rel="stylesheet" href="/public/styles/features.css?v=coast-source-app-53">
+  <link rel="stylesheet" href="/public/styles/desk.css?v=coast-source-app-53">
+  <link rel="stylesheet" href="/public/styles/dev-hands.css?v=coast-source-app-53">
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -44,7 +44,6 @@
         </section>
 
         <section id="mainRooms" class="sidebar-section">
-          <h2>聊天入口</h2>
           <button class="history-item" type="button" data-action="chat:open-type" data-kind="main"><span data-icon="new-chat"></span>主聊天</button>
           <button id="sideRoomsToggle" class="history-item side-rooms-toggle" type="button" data-action="shell:toggle-side-rooms" aria-controls="sideRoomsList" aria-expanded="false"><span data-icon="radio"></span><span>多功能副聊天室</span><span class="side-rooms-chevron" aria-hidden="true"></span></button>
           <div id="sideRoomsList" class="side-rooms-list" hidden>
@@ -53,15 +52,10 @@
           </div>
           <button class="history-item" type="button" data-action="memory:open"><span data-icon="memory"></span>记忆</button>
           <button class="history-item" type="button" data-action="daily:home"><span data-icon="daily"></span>小组件</button>
+          <button id="chatProjectSection" class="history-item" type="button" data-action="chat:project-open"><span data-icon="folder"></span>项目</button>
         </section>
 
-        <section id="chatProjectSection" class="sidebar-section" data-owner="chat-conversations">
-          <h2>项目</h2>
-          <div id="chatProjectList"><p class="sidebar-empty">正在载入…</p></div>
-        </section>
-
-        <section id="chatConversationSection" class="sidebar-section" data-owner="chat-conversations">
-          <h2>聊天窗口</h2>
+        <section id="chatConversationSection" class="sidebar-section chat-flat-list" data-owner="chat-conversations">
           <div id="chatConversationList"><p class="sidebar-empty">正在载入…</p></div>
         </section>
       </nav>
@@ -145,6 +139,6 @@
     <div id="toastRoot" class="toast" role="status" aria-live="polite" hidden></div>
   </div>
 
-  <script type="module" src="/public/app.js?v=coast-source-app-52"></script>
+  <script type="module" src="/public/app.js?v=coast-source-app-53"></script>
 </body>
 </html>

@@ -53,12 +53,14 @@ internal fun ChatRecordsScreen(
     onSnackbar: (String) -> Unit,
     localMode: Boolean = false,
     nativeSettings: WolfState? = null,
-    transferAllowed: Boolean = true
+    transferAllowed: Boolean = true,
+    onRefresh: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val stamp = remember { DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").format(LocalDateTime.now()) }
     var busy by remember { mutableStateOf(false) }
+    val externalRepository = remember(context.applicationContext,localMode) { com.elementeracoast.app.feature.daily.SideRoomsRepository.production(context.applicationContext) }
     val operations = remember(archive, localMode, context) { (archive as? DefaultGlobalArchiveRepository)?.archiveV2(context, localMode) }
     val htmlExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if(uri==null || operations==null){busy=false;return@rememberLauncherForActivityResult}
@@ -88,6 +90,11 @@ internal fun ChatRecordsScreen(
         item {
             if(operations!=null) ArchiveV2Panel(operations,archive,localMode,transferAllowed&&!busy,onSnackbar,htmlBusy=busy,onExportHtml=::launchHtml)
             else Text("归档暂不可用，请重新进入海岸。",color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        item {
+            Text("外部资料交换",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
+            Text("RikkaHub ZIP / JSON · 选择迁入位置",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            com.elementeracoast.app.feature.shell.RikkaImportEntry(externalRepository,onRefresh,onSnackbar,enabled=transferAllowed&&!busy)
         }
     }
 }
