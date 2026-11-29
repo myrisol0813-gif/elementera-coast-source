@@ -561,3 +561,40 @@ console.log('backend: ok');
   assert.equal(await check(b),null);assert.equal(await check(c),null);
   assert.ok(await check(await login()));
 }
+
+
+{
+  const {reserveLoginAttempt,turnstileConfig,verifyLoginChallenge,LOGIN_RATE_LIMITS}=await import('../functions/login-guard.js');
+  const e={...env,COAST_CHAT_DB:new D1Database()};
+  const make=(ip)=>new Request('https://coast.test/login',{headers:{'CF-Connecting-IP':ip}});
+  const now=600000;
+  for(let i=0;i<LOGIN_RATE_LIMITS.per_client;i++)assert.equal((await reserveLoginAttempt(make('192.0.2.1'),e,{now})).allowed,true);
+  const limited=await reserveLoginAttempt(make('192.0.2.1'),e,{now});
+  assert.equal(limited.allowed,false);assert.equal(limited.retryAfter,300);
+  assert.equal((await reserveLoginAttempt(make('192.0.2.2'),e,{now})).allowed,true);
+  assert.equal((await reserveLoginAttempt(make('192.0.2.1'),e,{now:now+300000})).allowed,true);
+  assert.equal((await reserveLoginAttempt(make('192.0.2.1'),e,{now,scope:'revoke-all'})).allowed,true);
+  assert.ok(e.COAST_CHAT_DB.database.prepare('SELECT subject FROM coast_login_attempts').all().every(r=>r.subject==='global'||/^[a-f0-9]{64}$/.test(r.subject)));
+  const flood={...env,COAST_CHAT_DB:new D1Database()};
+  for(let i=0;i<LOGIN_RATE_LIMITS.global;i++)assert.equal((await reserveLoginAttempt(make('192.0.2.'+(i+1)),flood,{now})).allowed,true);
+  assert.equal((await reserveLoginAttempt(make('192.0.2.100'),flood,{now})).allowed,false);
+  const cfg=turnstileConfig({COAST_TURNSTILE_ENABLED:'true',COAST_TURNSTILE_SITE_KEY:'fixture-public',COAST_TURNSTILE_SECRET_KEY:'fixture-private',COAST_TURNSTILE_HOSTNAME:'coast.test'});
+  assert.equal(turnstileConfig({}).enabled,false);
+  assert.throws(()=>turnstileConfig({COAST_TURNSTILE_ENABLED:'true'}));
+  let calls=0;
+  const verify=(token,result)=>verifyLoginChallenge(token,cfg,{fetcher:async(url,options)=>{
+    calls++;assert.equal(url,'https://challenges.cloudflare.com/turnstile/v0/siteverify');
+    assert.equal(options.body.get('secret'),'fixture-private');assert.equal(options.body.get('response'),token);
+    return Response.json(result);
+  }});
+  assert.equal(await verify('',{}),false);assert.equal(await verify('x'.repeat(2049),{}),false);assert.equal(calls,0);
+  assert.equal(await verify('fixture',{success:true,hostname:'coast.test',action:'owner_login'}),true);
+  assert.equal(await verify('fixture',{success:true,hostname:'other.test',action:'owner_login'}),false);
+  assert.equal(await verify('fixture',{success:true,hostname:'coast.test',action:'other'}),false);
+  assert.equal(await verify('fixture',{success:false}),false);
+  const enabled={...e,COAST_TURNSTILE_ENABLED:'true',COAST_TURNSTILE_SITE_KEY:'fixture-public',COAST_TURNSTILE_SECRET_KEY:'fixture-private',COAST_TURNSTILE_HOSTNAME:'coast.test'};
+  const page=await handleLogin(new Request('https://coast.test/login'),enabled);
+  const markup=await page.text();assert.ok(markup.includes('fixture-public'));assert.ok(!markup.includes('fixture-private'));
+  const missing=await handleLogin(new Request('https://coast.test/login',{method:'POST',body:new URLSearchParams({password:'coast-password'})}),enabled);
+  assert.equal(missing.status,403);assert.equal(missing.headers.get('set-cookie'),null);
+}
