@@ -8,6 +8,7 @@ export {
 } from './mailbox-repository/mailbox-visitor-store.js';
 export {
   listMailboxMessages,
+  listMailboxMessagePage,
   writeVisitorMailboxMessage,
   editVisitorMailboxMessage,
   deleteMailboxMessage,
