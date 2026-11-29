@@ -1,4 +1,4 @@
-import {ensureChatSchema,normalizeState,readConversationState,ChatStoreError} from './chat-store.js';
+import {ensureChatSchema,normalizeState,readConversationState,readVersionedHistory,ChatStoreError} from './chat-store.js';
 
 // Internal durable ledger. No public route or provider call in this module.
 // An uncertain claimed request is never replayed, even after recovery.
@@ -302,7 +302,7 @@ export async function executeDurableReplyRun(db,identity,budget,{invoke,emit=()=
       const committed=await commitReplyStep(db,identity,messageId,result.variant,result.receipt);
       if(!committed)fail('reply_commit_unconfirmed','回复未确认写入；不会重放。');
       saved++;
-      emit('reply_committed',{message_id:messageId,index,history:await readConversationState(db,identity.conversationId)});
+      emit('reply_committed',{message_id:messageId,index,history:await readVersionedHistory(db,identity.conversationId)});
       if(signal?.aborted){status='cancelled';break;}
       if(!committed.receipt.continue_requested)break;
       if(!claim.mayContinue){status='limit_reached';break;}
