@@ -94,6 +94,7 @@ export function createChat({ storage, toast, dogtalk }) {
   function bindUi() {
     ui.root = q('#chatWindow');
     ui.list = q('#chatConversationList');
+    ui.projects = q('#chatProjectList');
     ui.messages = q('#messages');
     ui.scroller = q('#messageScroller');
     ui.form = q('#composer');
@@ -132,13 +133,13 @@ export function createChat({ storage, toast, dogtalk }) {
 
   function closeMenu() {
     runtime.openMenuId = '';
-    qa('[data-conversation-menu]', ui.list).forEach((menu) => { menu.hidden = true; });
-    qa('[data-action="chat:menu"]', ui.list).forEach((button) => button.setAttribute('aria-expanded', 'false'));
+    [...qa('[data-conversation-menu]', ui.list),...(ui.projects?qa('[data-conversation-menu]',ui.projects):[])].forEach((menu) => { menu.hidden = true; });
+    [...qa('[data-action="chat:menu"]', ui.list),...(ui.projects?qa('[data-action="chat:menu"]',ui.projects):[])].forEach((button) => button.setAttribute('aria-expanded', 'false'));
   }
 
   function toggleMenu(conversationId) {
     const id = sanitizeId(conversationId, 'conversation');
-    const row = qa('[data-conversation-id]', ui.list).find((item) => item.dataset.conversationId === id);
+    const row = [...qa('[data-conversation-id]', ui.list),...(ui.projects?qa('[data-conversation-id]',ui.projects):[])].find((item) => item.dataset.conversationId === id);
     if (!row) return;
     const menu = q('[data-conversation-menu]', row);
     const button = q('[data-action="chat:menu"]', row);
