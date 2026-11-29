@@ -12,7 +12,7 @@ const q=(db,sql,...args)=>db.prepare(sql).bind(...args);
 async function schema(db){
   for(const sql of [
     'CREATE TABLE IF NOT EXISTS coast_history_inc_heads (conversation_id TEXT PRIMARY KEY, revision TEXT NOT NULL, next_position INTEGER NOT NULL)',
-    'CREATE TABLE IF NOT EXISTS coast_history_inc_ops (conversation_id TEXT NOT NULL, op_id TEXT NOT NULL, base_revision TEXT NOT NULL, kind TEXT NOT NULL, turn_id TEXT NOT NULL, byte_length INTEGER NOT NULL, sha256 TEXT NOT NULL, part_count INTEGER NOT NULL, message_ids TEXT NOT NULL, published_revision TEXT, PRIMARY KEY(conversation_id,op_id))',
+    'CREATE TABLE IF NOT EXISTS coast_history_inc_ops (conversation_id TEXT NOT NULL, op_id TEXT NOT NULL, base_revision TEXT NOT NULL, kind TEXT NOT NULL, turn_id TEXT NOT NULL, byte_length INTEGER NOT NULL, sha256 TEXT NOT NULL, part_count INTEGER NOT NULL, message_ids TEXT NOT NULL, part_hashes TEXT NOT NULL, published_revision TEXT, PRIMARY KEY(conversation_id,op_id))',
     'CREATE TABLE IF NOT EXISTS coast_history_inc_parts (conversation_id TEXT NOT NULL, op_id TEXT NOT NULL, part_index INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(conversation_id,op_id,part_index))',
     'CREATE TABLE IF NOT EXISTS coast_history_inc_turns (conversation_id TEXT NOT NULL, turn_id TEXT NOT NULL, position INTEGER NOT NULL, op_id TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(conversation_id,turn_id), UNIQUE(conversation_id,position))',
     'CREATE TABLE IF NOT EXISTS coast_history_inc_message_ids (conversation_id TEXT NOT NULL, message_id TEXT NOT NULL, turn_id TEXT NOT NULL, role TEXT NOT NULL, parent_id TEXT NOT NULL, PRIMARY KEY(conversation_id,message_id))'
@@ -43,26 +43,62 @@ async function describe(input){
     data=bytes(JSON.stringify(turn));check(data.length<=MAX_TURN_BYTES,'incremental_turn_too_large');
   }
   const messageIds=JSON.stringify(ids);check(bytes(messageIds).length<=MAX_IDS_BYTES,'incremental_message_index_too_large');
-  return {operationId,baseRevision,kind,turnId,data,messageIds,sha:await digestBytes(data),count:Math.ceil(data.length/HISTORY_SEGMENT_BYTES)};
+  const partHashes=[];
+  for(let i=0;i<data.length;i+=HISTORY_SEGMENT_BYTES)partHashes.push(await digestBytes(data.subarray(i,i+HISTORY_SEGMENT_BYTES)));
+  return {operationId,baseRevision,kind,turnId,data,messageIds,sha:await digestBytes(data),count:partHashes.length,partHashes:JSON.stringify(partHashes)};
 }
 async function opRow(db,id,op){return q(db,'SELECT * FROM coast_history_inc_ops WHERE conversation_id=? AND op_id=?',id,op).first();}
-function matches(row,p){return row&&row.base_revision===p.baseRevision&&row.kind===p.kind&&row.turn_id===p.turnId&&row.byte_length===p.data.length&&row.sha256===p.sha&&row.part_count===p.count&&row.message_ids===p.messageIds;}
-export async function stageIncrementalOperation(db,id,input,partIndex=null){
-  check(identity(id),'invalid_incremental_id');const p=await describe(input);
-  check(p.kind==='delete'?partIndex===null:Number.isSafeInteger(partIndex)&&partIndex>=0&&partIndex<p.count,'invalid_incremental_part');
-  await q(db,'INSERT OR IGNORE INTO coast_history_inc_ops(conversation_id,op_id,base_revision,kind,turn_id,byte_length,sha256,part_count,message_ids) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM coast_history_inc_heads WHERE conversation_id=? AND revision=?)',id,p.operationId,p.baseRevision,p.kind,p.turnId,p.data.length,p.sha,p.count,p.messageIds,id,p.baseRevision).run();
+const hex=/^[a-f0-9]{64}$/;
+function matches(row,p){return row&&row.base_revision===p.baseRevision&&row.kind===p.kind&&row.turn_id===p.turnId&&row.byte_length===(p.data?.length??p.byteLength)&&row.sha256===p.sha&&row.part_count===p.count&&row.message_ids===p.messageIds&&row.part_hashes===p.partHashes;}
+function manifest(row){
+  check(Number.isSafeInteger(row.byte_length)&&row.byte_length>=0&&row.byte_length<=MAX_TURN_BYTES&&row.part_count===Math.ceil(row.byte_length/HISTORY_SEGMENT_BYTES)&&hex.test(row.sha256),'invalid_incremental_metadata');
+  const hashes=JSON.parse(row.part_hashes);
+  check(Array.isArray(hashes)&&hashes.length===row.part_count&&hashes.every(h=>typeof h==='string'&&hex.test(h)),'invalid_incremental_manifest');
+  return hashes;
+}
+export async function describeIncrementalOperation(input){
+  const p=await describe(input);
+  return {operationId:p.operationId,baseRevision:p.baseRevision,kind:p.kind,turnId:p.turnId,byteLength:p.data.length,sha256:p.sha,partHashes:JSON.parse(p.partHashes),messageIds:JSON.parse(p.messageIds)};
+}
+export async function stageIncrementalManifest(db,id,input){
+  check(identity(id)&&identity(input?.operationId)&&identity(input.baseRevision)&&identity(input.turnId)&&['append','replace','delete'].includes(input.kind),'invalid_incremental_operation');
+  const {operationId,baseRevision,kind,turnId,byteLength,sha256,partHashes,messageIds}=input;
+  check(Number.isSafeInteger(byteLength)&&byteLength>=0&&byteLength<=MAX_TURN_BYTES&&typeof sha256==='string'&&hex.test(sha256)&&Array.isArray(partHashes)&&partHashes.length===Math.ceil(byteLength/HISTORY_SEGMENT_BYTES)&&partHashes.every(h=>typeof h==='string'&&hex.test(h)),'invalid_incremental_manifest');
+  check(Array.isArray(messageIds)&&messageIds.every(v=>identity(v?.id)&&['user','assistant'].includes(v.role)&&typeof v.parent_id==='string'&&(v.parent_id===''||identity(v.parent_id))&&(v.role!=='user'||v.parent_id===''))&&new Set(messageIds.map(v=>v.id)).size===messageIds.length,'invalid_or_duplicate_message_id');
+  const ids=JSON.stringify(messageIds);
+  check(bytes(ids).length<=MAX_IDS_BYTES,'incremental_message_index_too_large');
+  check(kind==='delete'?byteLength===0&&messageIds.length===0&&sha256===await digestBytes(new Uint8Array()):byteLength>0,'invalid_incremental_manifest');
+  const p={operationId,baseRevision,kind,turnId,byteLength,sha:sha256,count:partHashes.length,messageIds:ids,partHashes:JSON.stringify(partHashes)};
+  await q(db,'INSERT OR IGNORE INTO coast_history_inc_ops(conversation_id,op_id,base_revision,kind,turn_id,byte_length,sha256,part_count,message_ids,part_hashes) SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM coast_history_inc_heads WHERE conversation_id=? AND revision=?)',id,p.operationId,p.baseRevision,p.kind,p.turnId,p.byteLength,p.sha,p.count,p.messageIds,p.partHashes,id,p.baseRevision).run();
   const row=await opRow(db,id,p.operationId);
   check(row,'incremental_base_changed');check(matches(row,p),'incremental_operation_id_reused');
-  if(p.kind!=='delete'){
-    const chunk=p.data.slice(partIndex*HISTORY_SEGMENT_BYTES,(partIndex+1)*HISTORY_SEGMENT_BYTES);
-    await q(db,'INSERT OR IGNORE INTO coast_history_inc_parts(conversation_id,op_id,part_index,data) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM coast_history_inc_ops WHERE conversation_id=? AND op_id=? AND published_revision IS NULL)',id,p.operationId,partIndex,chunk,id,p.operationId).run();
-    const stored=await q(db,'SELECT data FROM coast_history_inc_parts WHERE conversation_id=? AND op_id=? AND part_index=?',id,p.operationId,partIndex).first();
-    check(stored&&await digestBytes(asBytes(stored.data))===await digestBytes(chunk),'incremental_part_unconfirmed');
-  }
   return {operation_id:p.operationId,part_count:p.count,publication_pending:!row.published_revision};
+}
+export async function stageIncrementalPart(db,id,operationId,partIndex,value){
+  check(identity(id)&&identity(operationId),'invalid_incremental_operation');
+  const row=await opRow(db,id,operationId);check(row,'incremental_operation_missing');
+  const hashes=manifest(row);
+  check(Number.isSafeInteger(partIndex)&&partIndex>=0&&partIndex<row.part_count,'invalid_incremental_part');
+  const length=Math.min(HISTORY_SEGMENT_BYTES,row.byte_length-partIndex*HISTORY_SEGMENT_BYTES);
+  check((value instanceof ArrayBuffer||ArrayBuffer.isView(value))&&value.byteLength===length,'incremental_part_length');
+  const chunk=asBytes(value).slice();
+  check(await digestBytes(chunk)===hashes[partIndex],'incremental_part_digest');
+  await q(db,'INSERT OR IGNORE INTO coast_history_inc_parts(conversation_id,op_id,part_index,data) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM coast_history_inc_ops WHERE conversation_id=? AND op_id=? AND published_revision IS NULL) AND EXISTS(SELECT 1 FROM coast_history_inc_heads WHERE conversation_id=? AND revision=?)',id,operationId,partIndex,chunk,id,operationId,id,row.base_revision).run();
+  const stored=await q(db,'SELECT data FROM coast_history_inc_parts WHERE conversation_id=? AND op_id=? AND part_index=?',id,operationId,partIndex).first();
+  check(stored&&await digestBytes(asBytes(stored.data))===hashes[partIndex],'incremental_part_unconfirmed');
+  return {operation_id:operationId,part_index:partIndex,sha256:hashes[partIndex],publication_pending:!row.published_revision};
+}
+// Compatibility helper for isolated callers that still have a whole turn.
+export async function stageIncrementalOperation(db,id,input,partIndex=null){
+  const p=await describe(input);
+  check(p.kind==='delete'?partIndex===null:Number.isSafeInteger(partIndex)&&partIndex>=0&&partIndex<p.count,'invalid_incremental_part');
+  const staged=await stageIncrementalManifest(db,id,{operationId:p.operationId,baseRevision:p.baseRevision,kind:p.kind,turnId:p.turnId,byteLength:p.data.length,sha256:p.sha,partHashes:JSON.parse(p.partHashes),messageIds:JSON.parse(p.messageIds)});
+  if(p.kind!=='delete')await stageIncrementalPart(db,id,p.operationId,partIndex,p.data.subarray(partIndex*HISTORY_SEGMENT_BYTES,(partIndex+1)*HISTORY_SEGMENT_BYTES));
+  return staged;
 }
 async function readOperationData(db,id,row){
   check(Number.isSafeInteger(row.byte_length)&&row.byte_length>=0&&row.byte_length<=MAX_TURN_BYTES&&row.part_count===Math.ceil(row.byte_length/HISTORY_SEGMENT_BYTES),'invalid_incremental_metadata');
+  const hashes=manifest(row);
   const count=await q(db,'SELECT COUNT(*) AS n FROM coast_history_inc_parts WHERE conversation_id=? AND op_id=?',id,row.op_id).first();
   check(count.n===row.part_count,'incremental_parts_incomplete');
   const data=new Uint8Array(row.byte_length);let offset=0;
@@ -70,6 +106,7 @@ async function readOperationData(db,id,row){
     const part=await q(db,'SELECT data FROM coast_history_inc_parts WHERE conversation_id=? AND op_id=? AND part_index=?',id,row.op_id,i).first();
     check(part,'incremental_parts_incomplete');const chunk=asBytes(part.data);
     check(chunk.length===Math.min(HISTORY_SEGMENT_BYTES,data.length-offset),'incremental_part_length');
+    check(await digestBytes(chunk)===hashes[i],'incremental_part_digest');
     data.set(chunk,offset);offset+=chunk.length;
   }
   check(await digestBytes(data)===row.sha256,'incremental_part_digest');
@@ -129,4 +166,34 @@ export async function readIncrementalPage(db,id,{revision,before=null,limit=50}=
   check(after?.revision===revision,'incremental_base_changed');
   const page=rows.slice(0,limit);
   return {revision,total_turns:total.n,turns:page.reverse().map(({published_revision,...r})=>r),next_before:rows.length>limit?page[0].position:null,rehearsal_only:true,metadata_only:true};
+}
+
+// Bounded transport primitives, no full-turn allocation in either reader.
+async function currentPartRow(db,id,revision,turnId){
+  check(identity(id)&&identity(revision)&&identity(turnId),'invalid_incremental_read');
+  const head=await q(db,'SELECT revision FROM coast_history_inc_heads WHERE conversation_id=?',id).first();
+  check(head?.revision===revision,'incremental_base_changed');
+  const row=await q(db,'SELECT o.*,t.position FROM coast_history_inc_turns t JOIN coast_history_inc_ops o ON t.conversation_id=o.conversation_id AND t.op_id=o.op_id WHERE t.conversation_id=? AND t.turn_id=? AND t.deleted=0',id,turnId).first();
+  check(row?.published_revision&&row.turn_id===turnId,'incremental_turn_missing');
+  return row;
+}
+async function ensureRevision(db,id,revision){
+  const head=await q(db,'SELECT revision FROM coast_history_inc_heads WHERE conversation_id=?',id).first();
+  check(head?.revision===revision,'incremental_base_changed');
+}
+export async function readIncrementalManifest(db,id,revision,turnId){
+  const row=await currentPartRow(db,id,revision,turnId),hashes=manifest(row);
+  await ensureRevision(db,id,revision);
+  return {revision,turn_id:turnId,position:row.position,byte_length:row.byte_length,sha256:row.sha256,part_bytes:HISTORY_SEGMENT_BYTES,part_hashes:hashes,rehearsal_only:true};
+}
+export async function readIncrementalPart(db,id,revision,turnId,partIndex){
+  const row=await currentPartRow(db,id,revision,turnId),hashes=manifest(row);
+  check(Number.isSafeInteger(partIndex)&&partIndex>=0&&partIndex<hashes.length,'invalid_incremental_part');
+  const part=await q(db,'SELECT data FROM coast_history_inc_parts WHERE conversation_id=? AND op_id=? AND part_index=?',id,row.op_id,partIndex).first();
+  check(part,'incremental_parts_incomplete');
+  const chunk=asBytes(part.data);
+  check(chunk.length===Math.min(HISTORY_SEGMENT_BYTES,row.byte_length-partIndex*HISTORY_SEGMENT_BYTES),'incremental_part_length');
+  check(await digestBytes(chunk)===hashes[partIndex],'incremental_part_digest');
+  await ensureRevision(db,id,revision);
+  return {revision,turn_id:turnId,part_index:partIndex,sha256:hashes[partIndex],data:chunk,rehearsal_only:true};
 }

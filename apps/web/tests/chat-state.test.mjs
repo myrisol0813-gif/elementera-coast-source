@@ -568,3 +568,43 @@ assert.equal(normalizeServerHistory(retryHistory).turns[0].assistant.variantsByU
   await assert.rejects(()=>readVerifiedHistoryMigrationRehearsal(db,id),/migration_verification_incomplete/);
   assert.equal(db.database.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='conversation_states'").get().n,0);
 }
+
+{
+  const {D1Database}=await import('./d1-helper.mjs');
+  const {digestBytes}=await import('../functions/coast-archive-v2-chunks.js');
+  const {HISTORY_SEGMENT_BYTES}=await import('../functions/chat-history-shadow.js');
+  const {beginIncrementalRehearsal,describeIncrementalOperation,stageIncrementalManifest,stageIncrementalPart,publishIncrementalOperation,readIncrementalManifest,readIncrementalPart}=await import('../functions/chat-history-incremental.js');
+  const db=new D1Database(),id='transport-fixture',base=(await beginIncrementalRehearsal(db,id)).revision;
+  const turn={id:'large',user:{variants:[{id:'u',content:'潮🌊'.repeat(330000)}]},assistant:{variantsByUserVariant:{0:[{id:'a',content:'reply'}]}}};
+  const raw=new TextEncoder().encode(JSON.stringify(turn));
+  const manifest=await describeIncrementalOperation({operationId:'transport',baseRevision:base,kind:'append',turnId:turn.id,turn});
+  assert.ok(raw.length>2*1024*1024);
+  await stageIncrementalManifest(db,id,manifest);
+  await assert.rejects(()=>readIncrementalManifest(db,id,base,turn.id),/incremental_turn_missing/);
+  const part=i=>raw.subarray(i*HISTORY_SEGMENT_BYTES,(i+1)*HISTORY_SEGMENT_BYTES);
+  const bad=part(0).slice();bad[0]^=1;
+  await assert.rejects(()=>stageIncrementalPart(db,id,'transport',0,bad),/incremental_part_digest/);
+  await assert.rejects(()=>stageIncrementalPart(db,id,'transport',0,part(0).slice(1)),/incremental_part_length/);
+  for(let i=manifest.partHashes.length-1;i>=0;i--)await stageIncrementalPart(db,id,'transport',i,part(i));
+  const receipt=await publishIncrementalOperation(db,id,'transport');
+  const descriptor=await readIncrementalManifest(db,id,receipt.revision,turn.id);
+  assert.equal(descriptor.byte_length,raw.length);assert.equal(descriptor.sha256,await digestBytes(raw));
+  const rebuilt=new Uint8Array(raw.length);
+  for(let i=0;i<descriptor.part_hashes.length;i++){
+    const r=await readIncrementalPart(db,id,receipt.revision,turn.id,i);
+    assert.ok(r.data.byteLength<=HISTORY_SEGMENT_BYTES);assert.equal(r.sha256,descriptor.part_hashes[i]);
+    rebuilt.set(r.data,i*HISTORY_SEGMENT_BYTES);
+  }
+  assert.deepEqual(rebuilt,raw);
+  await assert.rejects(()=>readIncrementalPart(db,id,receipt.revision,turn.id,descriptor.part_hashes.length),/invalid_incremental_part/);
+  await assert.rejects(()=>readIncrementalPart(db,id,base,turn.id,0),/incremental_base_changed/);
+  db.database.prepare("UPDATE coast_history_inc_parts SET data=? WHERE conversation_id=? AND op_id='transport' AND part_index=0").run(bad,id);
+  await assert.rejects(()=>readIncrementalPart(db,id,receipt.revision,turn.id,0),/incremental_part_digest/);
+  // Another valid manifest with an inconsistent whole digest must never publish.
+  const other={...turn,id:'other',user:{variants:[{id:'u2',content:'text'}]},assistant:{variantsByUserVariant:{0:[{id:'a2',content:'reply'}]}}};
+  const desc=await describeIncrementalOperation({operationId:'forged',baseRevision:receipt.revision,kind:'append',turnId:other.id,turn:other});
+  await stageIncrementalManifest(db,id,{...desc,sha256:'0'.repeat(64)});
+  await stageIncrementalPart(db,id,'forged',0,new TextEncoder().encode(JSON.stringify(other)));
+  await assert.rejects(()=>publishIncrementalOperation(db,id,'forged'),/incremental_part_digest/);
+  assert.equal((await beginIncrementalRehearsal(db,id)).revision,receipt.revision);
+}
