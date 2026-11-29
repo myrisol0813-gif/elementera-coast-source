@@ -347,3 +347,41 @@ for(const vision of [true,false,null]){
   await deleteChatAttachment(faultDb,cv.id,good.id);
   assert.equal(faultDb.database.prepare('SELECT count(*) AS n FROM chat_attachment_integrity WHERE attachment_id=?').get(good.id).n,0);
 }
+
+{
+  const {bindChatAttachmentsToTurn}=await import('../functions/chat-attachments.js');
+  const stateDb=new D1Database();
+  const cv=await createConversation(stateDb,'publication fixture','main');
+  const original=Uint8Array.from([7,8,9,10]);
+  const file={name:'pending.bin',type:'application/octet-stream',size:original.length,arrayBuffer:async()=>original.slice().buffer};
+  const batch=stateDb.batch.bind(stateDb);
+  let checked=false;
+  stateDb.batch=async statements=>{
+    const result=await batch(statements);
+    if(!checked&&statements[0]?.sql.includes('INSERT INTO chat_attachments')){
+      checked=true;
+      const id=statements[0].params[0];
+      const row=stateDb.database.prepare('SELECT state FROM chat_attachment_integrity WHERE attachment_id=?').get(id);
+      assert.equal(row.state,'staging');
+      await assert.rejects(()=>getChatAttachmentRecord(stateDb,cv.id,id),e=>e.type==='attachment_not_ready');
+      await assert.rejects(()=>listChatAttachmentMetadata(stateDb,cv.id,[id]),e=>e.type==='attachment_not_ready');
+      await assert.rejects(()=>bindChatAttachmentsToTurn(stateDb,cv.id,'not-published',[id]),e=>e.type==='attachment_not_ready');
+    }
+    return result;
+  };
+  const a=await uploadChatAttachment(stateDb,cv.id,file);
+  assert.equal(checked,true);
+  assert.equal(stateDb.database.prepare('SELECT state FROM chat_attachment_integrity WHERE attachment_id=?').get(a.id).state,'ready');
+  stateDb.batch=batch;
+  const b=await uploadChatAttachment(stateDb,cv.id,file);
+  stateDb.database.prepare("UPDATE chat_attachment_integrity SET state='failed' WHERE attachment_id=?").run(b.id);
+  await assert.rejects(()=>getChatAttachmentRecord(stateDb,cv.id,b.id),e=>e.type==='attachment_not_ready');
+  await assert.rejects(()=>bindChatAttachmentsToTurn(stateDb,cv.id,'turn-a',[a.id,b.id]),e=>e.type==='attachment_not_ready');
+  assert.equal((await getChatAttachmentRecord(stateDb,cv.id,a.id)).turn_id,null);
+  stateDb.database.prepare("UPDATE chat_attachment_integrity SET state='ready' WHERE attachment_id=?").run(b.id);
+  await bindChatAttachmentsToTurn(stateDb,cv.id,'turn-a',[a.id,b.id]);
+  assert.equal((await getChatAttachmentRecord(stateDb,cv.id,a.id)).turn_id,'turn-a');
+  assert.equal((await getChatAttachmentRecord(stateDb,cv.id,b.id)).turn_id,'turn-a');
+  await assert.rejects(()=>bindChatAttachmentsToTurn(stateDb,cv.id,'turn-b',[a.id]),e=>e.type==='attachment_already_sent');
+  await assert.rejects(()=>deleteChatAttachment(stateDb,cv.id,a.id),e=>e.type==='attachment_already_sent');
+}
