@@ -1,15 +1,13 @@
 import { validateArchiveManifest } from './coast-archive-v2-manifest.js';
-import { digestBytes } from './coast-archive-v2-chunks.js';
-import { verifyStagedArchiveObject,preflightArchiveSession } from './coast-archive-v2-stage.js';
+import { archiveManifestFingerprint,verifyStagedArchiveObject,preflightArchiveSession } from './coast-archive-v2-stage.js';
 const MAX_BATCH_OBJECTS=8,MAX_BATCH_BYTES=16*1024*1024;
 const check=(ok,message,status=409)=>{if(!ok)throw Object.assign(Error(message),{status});};
-const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
 export const ARCHIVE_VERIFICATION_LIMITS=Object.freeze({objects_per_batch:MAX_BATCH_OBJECTS,bytes_per_batch:MAX_BATCH_BYTES});
 async function identify(db,id,manifest){
   await validateArchiveManifest(manifest);
   const preflight=await preflightArchiveSession(db,id,manifest);
   check(preflight.ready_for_byte_verification,'archive staging incomplete or contains unexpected objects');
-  const hash=await digestBytes(new TextEncoder().encode(JSON.stringify(canonical(manifest))));
+  const hash=await archiveManifestFingerprint(manifest);
   return {hash,objects:new Map(manifest.objects.map(o=>[o.object_sha256,o]))};
 }
 async function report(db,id,hash,objects){
