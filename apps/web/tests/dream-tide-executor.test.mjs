@@ -468,6 +468,36 @@ test('wake message explicitly delivers one saved image original, without replay 
   assert.equal(digest.assistant.message_id,msg.id);assert.equal(digest.assistant.attachments[0].id,imageId);assert.equal(digest.assistant.attachments[0].delivery,'metadata_only');
   const original=await getChatAttachmentRecord(db,cid,imageId);
   assert.equal(original.turn_id,turns[0].id);assert.deepEqual(new Uint8Array(original.data),bytes);
+  assert.equal(original.integrity,'sha256_verified');
+});
+
+test('wake refuses a same-length damaged image without publishing a message',async()=>{
+  const {writeProfile}=await import('../functions/chat-store.js');
+  const {getChatAttachmentRecord}=await import('../functions/chat-attachments.js');
+  const {generateDreamImage}=await import('../functions/dream-tide-image.js');
+  const imageModel='fixture/paid',bytes=new Uint8Array(24);bytes.set([137,80,78,71,13,10,26,10]);
+  const {db,cid,env,opts}=await fixture({allowImage:true,allowMessage:true,toolBudget:6,tokenBudget:40000});
+  await writeProfile(db,{current_image_model:imageModel,model_box:{image:[imageModel]}});
+  let n=0,imageId,failedReceipt;
+  const out=await executeDreamTide({...env,COAST_DREAM_MEDIA_ENABLED:'true',OPENROUTER_API_KEY:'fixture-only'},cid,{
+    ...opts,generateImage:(db,env,a,ctx,o)=>generateDreamImage(db,env,a,ctx,{...o,discover:async()=>[{id:imageModel}],generate:async()=>({bytes,mime:'image/png',provider:'openrouter',requested_model:imageModel})}),
+    invoke:async(_,payload)=>{
+      n++;
+      if(n===1)return response([toolCall('i','image_generate',{prompt:'fixture'})]);
+      if(n===2){
+        imageId=JSON.parse(payload.messages.findLast(m=>m.role==='tool').content).record_id;
+        const damaged=bytes.slice();damaged[23]=1;
+        await db.prepare('UPDATE chat_attachment_chunks SET data=? WHERE attachment_id=? AND chunk_index=0').bind(damaged,imageId).run();
+        return response([toolCall('send','dream_send_message',{body:'must not publish',image_ids:[imageId]})]);
+      }
+      failedReceipt=payload.messages.findLast(m=>m.role==='tool')?.content;
+      return response();
+    }});
+  assert.equal(out.status,'completed');
+  assert.equal((await readConversationState(db,cid)).turns.filter(t=>t.turn_type==='dream_tide').length,0);
+  assert.equal((await db.prepare('SELECT turn_id FROM chat_attachments WHERE id=?').bind(imageId).first()).turn_id,null);
+  await assert.rejects(()=>getChatAttachmentRecord(db,cid,imageId),e=>e.type==='attachment_read_failed');
+  assert.ok(failedReceipt);
 });
 
 test('authorized recent chat and real autonomous messages enter the shared soil source',async()=>{
@@ -829,7 +859,7 @@ test('wake sticker permission, catalogue, pure sticker delivery and repeated use
   const turns=(await readConversationState(db,cid)).turns.filter(t=>t.turn_type==='dream_tide');assert.equal(turns.length,1);
   const msg=turns[0].assistant.variantsByUserVariant['0'][0];assert.equal(msg.content,'');assert.equal(msg.attachments.length,2);
   assert.notEqual(msg.attachments[0].id,msg.attachments[1].id);
-  for(const a of msg.attachments){assert.equal(a.sticker_delivery.sticker_id,sticker.id);assert.deepEqual(new Uint8Array((await getChatAttachmentRecord(db,cid,a.id)).data),bytes);}
+  for(const a of msg.attachments){assert.equal(a.sticker_delivery.sticker_id,sticker.id);const original=await getChatAttachmentRecord(db,cid,a.id);assert.deepEqual(new Uint8Array(original.data),bytes);assert.equal(original.integrity,'sha256_verified');}
 });
 
 test('wake attaches a real saved voice clip without another synthesis, accepts empty body, rejects reuse',async()=>{
