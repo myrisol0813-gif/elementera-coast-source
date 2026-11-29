@@ -2,7 +2,7 @@ import { archiveVerificationStatus,verifyArchiveObjectBatch,ARCHIVE_VERIFICATION
 import { archiveRestoreCapacity, RESTORE_CAPACITY } from './coast-archive-v2-capacity.js';
 import { apiError, json, readJson, securityHeaders, safeLogError } from './http.js';
 import { listArchiveAttachments, readArchiveAttachment, listArchiveDogtalk } from './coast-archive-v2-media.js';
-import { STAGING_LIMITS, createArchiveSession, listArchiveSessions, cancelArchiveSession, registerArchiveObject, putArchiveChunk, archiveObjectStatus, preflightArchiveSession } from './coast-archive-v2-stage.js';
+import { STAGING_LIMITS, acquireArchiveSession, createArchiveSession, listArchiveSessions, cancelArchiveSession, registerArchiveObject, putArchiveChunk, archiveObjectStatus, preflightArchiveSession } from './coast-archive-v2-stage.js';
 
 import { archiveRecordPage, readArchiveChat, readArchiveVoice, RECORD_MODULES } from './coast-archive-v2-records.js';
 import { validateArchiveManifest, MODULES } from './coast-archive-v2-manifest.js';
@@ -94,6 +94,12 @@ export async function routeArchiveV2(request,env,session){
     if(parts[0]==='sessions'){
       if(parts.length===1&&method==='GET')return json({ok:true,sessions:await listArchiveSessions(db)});
       if(parts.length===1&&method==='POST')return json({ok:true,session:await createArchiveSession(db)},201);
+      if(parts.length===2&&parts[1]==='acquire'&&method==='POST'){
+        const body=await readJson(request,RESTORE_CAPACITY.request_bytes);
+        if(!body?.manifest)return apiError('invalid_archive','缺少归档清单。',400);
+        const acquired=await acquireArchiveSession(db,body.manifest);
+        return json({ok:true,session:acquired},acquired.resumed?200:201);
+      }
       if(parts.length===2&&method==='DELETE')return json({ok:true,...await cancelArchiveSession(db,parts[1])});
       if(parts.length===5&&parts[2]==='record-restore'&&method==='POST'){
         const body=await readJson(request,2*1024*1024);
