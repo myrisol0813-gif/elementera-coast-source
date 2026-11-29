@@ -245,30 +245,28 @@ class CoastShellViewModel(
     }
 
     fun logout() {
-        exportedRecovery.clear()
-        generationJob?.cancel()
-        resetCrossWindow()
-        historyJob?.cancel()
-        if (SourceVisitGate.isActive) {
-            SourceVisitGate.leave()
-            _state.update {
-                CoastShellState(
-                    theme = it.theme,
-                    userBubbleHex = it.userBubbleHex,
-                    accentHex = it.accentHex
-                )
-            }
-            return
-        }
+        if (_state.value.authBusy) return
+        _state.update { it.copy(authBusy = true) }
         viewModelScope.launch(workDispatcher) {
-            backend.auth.logout()
-            _state.update {
-                CoastShellState(
-                    authBusy = false,
-                    theme = it.theme,
-                    userBubbleHex = it.userBubbleHex,
-                    accentHex = it.accentHex
-                )
+            try {
+                backend.auth.logout()
+                exportedRecovery.clear()
+                generationJob?.cancel()
+                resetCrossWindow()
+                historyJob?.cancel()
+                _state.update {
+                    CoastShellState(
+                        authBusy = false,
+                        theme = it.theme,
+                        userBubbleHex = it.userBubbleHex,
+                        accentHex = it.accentHex
+                    )
+                }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                _state.update { it.copy(authBusy = false) }
+                throw error
+            } catch (_: Exception) {
+                _state.update { it.copy(authBusy = false, snackbarMessage = "尚未确认服务器退出，登录状态已保留。请联网后重试。") }
             }
         }
     }
