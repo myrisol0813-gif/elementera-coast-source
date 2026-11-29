@@ -75,7 +75,14 @@ export function createChat({ storage, toast, dogtalk, router }) {
   };
 
   const ui = {};
-  runtime.historyRecovery=createHistoryRecovery(localStorage);
+  const recoveryStorage=()=>globalThis.localStorage||globalThis.window?.localStorage;
+  runtime.historyRecovery=createHistoryRecovery({
+    get length(){return recoveryStorage().length;},
+    key:i=>recoveryStorage().key(i),
+    getItem:k=>recoveryStorage().getItem(k),
+    setItem:(k,v)=>recoveryStorage().setItem(k,v),
+    removeItem:k=>recoveryStorage().removeItem(k),
+  });
   // Device-only composer text, isolated by the real conversation ID.
   const drafts = new Map();
   const draftKey = (id) => 'coast.composer.draft.v1.' + encodeURIComponent(id);
