@@ -393,8 +393,8 @@ class CoastApiClient(
     }
 
     suspend fun putHistory(conversationId: String, history: RemoteHistory, deleteRevision:String?=null): RemoteHistory {
-        val payload = historyJson.encodeToString(RemoteHistory.serializer(), history.copy(conversationId = null))
-        return jsonRequest(Request.Builder().url(config.url("/api/chat/history?conversation_id=${encodeQuery(conversationId)}")).put(jsonBody(payload)).apply{deleteRevision?.let{header("X-Coast-Delete-Revision",it)}}.build(), RemoteHistoryResponse.serializer()).history
+        val payload = historyJson.encodeToString(RemoteHistory.serializer(), history.copy(conversationId = null, historyRevision = null))
+        return jsonRequest(Request.Builder().url(config.url("/api/chat/history?conversation_id=${encodeQuery(conversationId)}")).put(jsonBody(payload)).apply{deleteRevision?.let{header("X-Coast-Delete-Revision",it)};history.historyRevision?.let{header("X-Coast-Base-Revision",it)}}.build(), RemoteHistoryResponse.serializer()).history
     }
 
     private suspend fun nativeSingleAction(conversationId:String, action:String, claimId:String?=null):JsonObject {
