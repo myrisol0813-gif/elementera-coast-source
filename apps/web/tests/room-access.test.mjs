@@ -217,6 +217,7 @@ for(const [surface,conversation,mode,expected] of [['main_chat',main,'off',true]
   const result=await writeLandingExchange(db,cv.id,{state:stale,model_id:'fixture/model',letter_text:'hello',letter_hash:'fixture-hash',assistant_text:'reply'});
   const saved=await readConversationState(db,cv.id);
   assert.equal(saved.turns.length,2);
+  assert.equal(result.revision,(await readConversationState(db,cv.id,{withRevision:true})).revision);
   assert.equal(saved.turns[0].id,'concurrent-landing-turn');
   assert.equal(saved.turns[1].assistant.variantsByUserVariant['0'][0].id,result.assistant.id);
   assert.equal((await readLandingStatus(db,cv.id,'fixture/model')).assistant_turn_id,saved.turns[1].id);
