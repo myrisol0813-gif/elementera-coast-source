@@ -358,3 +358,53 @@ assert.equal(normalizeServerHistory(retryHistory).turns[0].assistant.variantsByU
   await assert.rejects(()=>planHistorySegments(JSON.stringify({version:4,turns:[turn(0),turn(0)]})),/duplicate_turn_id/);
   await discardHistoryShadow(db,'large-fixture');
 }
+
+{
+  const {D1Database}=await import('./d1-helper.mjs');
+  const {beginIncrementalRehearsal,stageIncrementalOperation,publishIncrementalOperation,readIncrementalTurn}=await import('../functions/chat-history-incremental.js');
+  const {HISTORY_SEGMENT_BYTES}=await import('../functions/chat-history-shadow.js');
+  const db=new D1Database(),id='incremental-fixture';
+  const turn=(id,text,messageId='u-'+id)=>({id,user:{variants:[{id:messageId,content:text}]},assistant:{variantsByUserVariant:{0:[{id:'a-'+id,content:'reply'}]}}});
+  const base=(await beginIncrementalRehearsal(db,id)).revision;
+  const first={operationId:'first',baseRevision:base,kind:'append',turnId:'t1',turn:turn('t1','潮🌊'.repeat(330000))};
+  const staged=await stageIncrementalOperation(db,id,first,0);
+  assert.ok(staged.part_count>8);
+  await assert.rejects(()=>publishIncrementalOperation(db,id,'first'),/incremental_parts_incomplete/);
+  assert.equal((await beginIncrementalRehearsal(db,id)).revision,base);
+  for(let i=1;i<staged.part_count;i++)await stageIncrementalOperation(db,id,first,i);
+  await stageIncrementalOperation(db,id,first,0);
+  await assert.rejects(()=>stageIncrementalOperation(db,id,{...first,turn:turn('t1','different')},0),/incremental_operation_id_reused/);
+  const r1=await publishIncrementalOperation(db,id,'first');
+  assert.deepEqual(await publishIncrementalOperation(db,id,'first'),r1);
+  assert.deepEqual((await readIncrementalTurn(db,id,r1.revision,'t1')).turn,first.turn);
+  assert.ok(db.database.prepare('SELECT MAX(length(data)) AS n FROM coast_history_inc_parts').get().n<=HISTORY_SEGMENT_BYTES);
+  const second={operationId:'second',baseRevision:r1.revision,kind:'append',turnId:'t2',turn:turn('t2','other')};
+  const stale={...second,operationId:'stale',turnId:'t3',turn:turn('t3','stale')};
+  await stageIncrementalOperation(db,id,second,0);await stageIncrementalOperation(db,id,stale,0);
+  const outcomes=await Promise.allSettled([publishIncrementalOperation(db,id,'second'),publishIncrementalOperation(db,id,'stale')]);
+  assert.equal(outcomes.filter(x=>x.status==='fulfilled').length,1);
+  assert.match(outcomes.find(x=>x.status==='rejected').reason.message,/incremental_publish_conflict/);
+  const winner=outcomes.find(x=>x.status==='fulfilled').value;
+  const winId=winner.operation_id==='second'?'t2':'t3';
+  const collision={operationId:'collision',baseRevision:winner.revision,kind:'append',turnId:'t4',turn:turn('t4','collision','u-t1')};
+  await stageIncrementalOperation(db,id,collision,0);
+  await assert.rejects(()=>publishIncrementalOperation(db,id,'collision'),/incremental_publish_conflict/);
+  assert.equal((await beginIncrementalRehearsal(db,id)).revision,winner.revision);
+  const replace={operationId:'edit',baseRevision:winner.revision,kind:'replace',turnId:'t1',turn:turn('t1','edited')};
+  await stageIncrementalOperation(db,id,replace,0);
+  const r2=await publishIncrementalOperation(db,id,'edit');
+  assert.equal((await readIncrementalTurn(db,id,r2.revision,'t1')).position,0);
+  assert.equal((await readIncrementalTurn(db,id,r2.revision,'t1')).turn.user.variants[0].content,'edited');
+  assert.equal((await readIncrementalTurn(db,id,r2.revision,winId)).position,1);
+  assert.equal(db.database.prepare("SELECT COUNT(*) AS n FROM coast_history_inc_parts WHERE op_id='first'").get().n,staged.part_count);
+  await assert.rejects(()=>readIncrementalTurn(db,id,r1.revision,'t1'),/incremental_base_changed/);
+  await stageIncrementalOperation(db,id,{operationId:'delete',baseRevision:r2.revision,kind:'delete',turnId:'t1'});
+  const r3=await publishIncrementalOperation(db,id,'delete');
+  await assert.rejects(()=>readIncrementalTurn(db,id,r3.revision,'t1'),/incremental_turn_missing/);
+  assert.equal((await readIncrementalTurn(db,id,r3.revision,winId)).position,1);
+  const reuse={operationId:'reuse',baseRevision:r3.revision,kind:'append',turnId:'t1',turn:turn('t1','reuse')};
+  await stageIncrementalOperation(db,id,reuse,0);
+  await assert.rejects(()=>publishIncrementalOperation(db,id,'reuse'),/incremental_publish_conflict/);
+  assert.deepEqual(await publishIncrementalOperation(db,id,'first'),r1);
+  assert.equal(db.database.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='conversation_states'").get().n,0);
+}
