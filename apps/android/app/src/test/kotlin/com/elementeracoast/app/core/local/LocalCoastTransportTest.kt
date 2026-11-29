@@ -313,4 +313,25 @@ class LocalCoastTransportTest {
         assertEquals("history_changed",(rejected as com.elementeracoast.app.core.network.CoastApiException).type)
         assertEquals(saved,repository.cachedHistory(cid))
     }
+
+    @Test fun pendingHistoryJournalKeepsUnconfirmedAttemptsSeparate(){
+        val store=MemoryLocalPersistence()
+        val journal=PendingHistoryJournal(store)
+        val base=com.elementeracoast.app.core.remote.RemoteHistory(conversationId="c1",historyRevision="a".repeat(64))
+        val first=journal.stage("c1",base)
+        val second=journal.stage("c1",base.copy(updatedAt="newer"))
+        val other=journal.stage("c2",base.copy(conversationId="c2"))
+        val reopened=PendingHistoryJournal(store)
+        assertEquals(listOf(first,second),reopened.list("c1"))
+        val third=journal.stage("c1",base.copy(updatedAt="after review"))
+        reopened.clear("c1",setOf(first.ticket,second.ticket))
+        assertEquals(listOf(third),reopened.list("c1"))
+        assertEquals(listOf(other),reopened.list("c2"))
+        reopened.clear("c1",setOf(first.ticket))
+        assertEquals(listOf(third),reopened.list("c1"))
+        reopened.clear("c1",setOf(third.ticket))
+        assertTrue(reopened.list("c1").isEmpty())
+        assertEquals(listOf(other),reopened.list("c2"))
+        assertTrue(runCatching{journal.stage("c2",base)}.isFailure)
+    }
 }
