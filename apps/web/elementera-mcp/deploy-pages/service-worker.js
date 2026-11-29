@@ -156,10 +156,6 @@ self.addEventListener('fetch', (event) => {
     || url.pathname.startsWith('/.well-known/')
     || ['/login', '/logout', '/mailbox'].includes(url.pathname)) return;
 
-    event.respondWith(networkFirst(request));
-    return;
-  }
-
   if (request.mode === 'navigate') {
     event.respondWith(fetch(request).catch(async () => (
       await caches.match(request) || caches.match('/index.html')
