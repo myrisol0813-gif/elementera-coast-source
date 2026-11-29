@@ -3,7 +3,7 @@
 // separate slots. Explicit recovery export is not a normal portable archive.
 const PREFIX='coast.history.pending.v1.';
 export function createHistoryRecovery(storage,session=crypto.randomUUID()){
-  const prefix=id=>PREFIX+encodeURIComponent(id)+'.';
+  const prefix=id=>PREFIX+encodeURIComponent(id)+':';
   const key=id=>prefix(id)+session;
   return {
     stage(id,snapshot){
