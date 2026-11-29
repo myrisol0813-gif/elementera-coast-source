@@ -1,3 +1,4 @@
+import { revokeAllOwnerSessions } from './auth.js';
 import { apiError, json, sameOrigin } from './http.js';
 import { isCrossWindowApiPath, routeCrossWindowApi } from './cross-window-api.js';
 import { isDailyApiPath, routeDailyApi } from './daily-api.js';
@@ -23,6 +24,7 @@ export async function routeApi(request, env, session) {
   if (url.pathname === '/api/health' && request.method === 'GET') {
     return json({ ok: true, authenticated: true, ts: new Date().toISOString() });
   }
+  if(url.pathname==='/api/session/revoke-all')return revokeAllOwnerSessions(request,env,session);
   if (url.pathname === '/api/session' && request.method === 'GET') {
     return json({
       ok: true,
