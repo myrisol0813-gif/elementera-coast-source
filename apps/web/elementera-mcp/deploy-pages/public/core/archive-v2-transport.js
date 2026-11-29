@@ -13,6 +13,7 @@ export const archiveV2Transport=Object.freeze({
   chat:id=>requestJson(base+'/records/chat/'+segment(id)),
   voice:id=>requestJson(base+'/voice/'+segment(id)),
   libraryCover:id=>requestJson(base+'/library-cover/'+segment(id)),
+  verification:(id,manifest,hashes)=>requestJson(sessions+'/'+segment(id)+'/verification',{method:'POST',body:JSON.stringify({manifest,...(hashes===undefined?{}:{hashes})})}),
   preflight:(id,manifest)=>requestJson(sessions+'/'+segment(id)+'/preflight',{method:'POST',body:JSON.stringify(manifest)}),
   createSession:()=>requestJson(sessions,{method:'POST'}),
   listSessions:()=>requestJson(sessions),
