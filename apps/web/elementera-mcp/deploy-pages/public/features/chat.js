@@ -127,11 +127,11 @@ export function createChat({ storage, toast, dogtalk, router }) {
   function setStatus(message = '', kind = 'error') {
     if (!ui.status) return;
     const conflict=runtime.historyConflicts.get(runtime.currentId);
-    ui.status.textContent=conflict?(conflict.durable?'存在未确认的本机聊天副本。请导出后处理，不会自动覆盖服务器。':'本机恢复副本未确认写入或无法读取。请先导出可见记录，暂勿关闭页面。'):message;
+    ui.status.textContent=conflict?(conflict.durable?'刚才的聊天可能没有保存成功。我们已在这台设备上暂存一份记录，请先下载，再重新打开已保存的聊天。':'刚才的聊天可能没有保存成功，暂存记录也未能确认。请先下载当前记录，不要关闭或刷新页面。'):message;
     ui.status.dataset.kind=conflict?'error':kind;
     ui.status.hidden=!message&&!conflict;
     if(conflict){
-      for(const [action,label] of [['recovery-export','导出恢复副本'],['recovery-resume','读取正式记录']]){
+      for(const [action,label] of [['recovery-export','下载聊天备份'],['recovery-resume','返回已保存的聊天']]){
         const button=document.createElement('button');
         button.type='button';button.dataset.action='chat:'+action;button.textContent=label;
         ui.status.append(' ',button);
@@ -304,13 +304,13 @@ export function createChat({ storage, toast, dogtalk, router }) {
       const url=URL.createObjectURL(blob),link=document.createElement('a');
       link.href=url;link.download='coast-pending-history-'+id+'.json';link.click();
       setTimeout(()=>URL.revokeObjectURL(url),1000);
-      toast('已发起恢复副本下载，请确认文件完整保存。');
+      toast('已开始下载聊天备份，请检查文件是否下载成功。');
       return;
     }
     if(action==='recovery-resume'){
       let entries;
-      try{entries=runtime.historyRecovery.list(id);}catch{return toast('恢复区无法读取，未丢弃任何记录。');}
-      if(!await confirmDanger({title:'读取正式记录？',message:'请确认已保存恢复副本。继续将丢弃此次观察到的本机副本，重新读取服务器记录，不会重新生成或覆盖服务器。',confirmText:'读取正式记录',cancelText:'取消'}))return;
+      try{entries=runtime.historyRecovery.list(id);}catch{return toast('暂存记录无法读取，没有删除任何记录。');}
+      if(!await confirmDanger({title:'返回已保存的聊天？',message:'请先确认聊天备份已下载。继续后，本次暂存在设备上的记录将被移除，页面会重新读取服务器上已保存的聊天。未保存成功的内容不会自动补回，也不会重新发送消息。',confirmText:'返回已保存的聊天',cancelText:'暂不返回'}))return;
       if(runtime.currentId!==id||runtime.saveChains.has(id)||runtime.generation||runtime.finalizing||runtime.pendingComposerSend)return;
       try{
         runtime.historyRecovery.discard(id,entries);
@@ -318,7 +318,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
         runtime.historyConflicts.delete(id);
         runtime.histories.delete(id);
         await loadConversation(id);
-      }catch{toast('恢复区处理失败，未确认清理，请检查。');}
+      }catch{toast('未能完成恢复操作，请检查聊天备份是否已下载。');}
     }
   }
 
