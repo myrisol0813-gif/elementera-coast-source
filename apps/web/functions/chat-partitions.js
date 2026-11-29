@@ -87,9 +87,12 @@ export async function moveChatPartition(db, conversationId, partitionId) {
     return { conversation_id: key, partition_id: null };
   }
   const target = id(partitionId);
+  const {ensureChatProjects}=await import('./chat-projects.js');
+  await ensureChatProjects(db);
+  if(await stmt(db,'SELECT 1 AS found FROM chat_project_memberships WHERE conversation_id=?',key).first())fail('partition_project_member','请先将窗口移出项目。',409);
   const result = await stmt(db, `INSERT INTO chat_partition_memberships (conversation_id,partition_id)
     SELECT c.id,p.id FROM conversations c JOIN chat_partitions p ON p.id=?
-    WHERE c.id=? AND c.user_id=? AND p.user_id=? AND c.deleted_at IS NULL AND c.room_type='main' AND c.conversation_kind='chat'
+    WHERE c.id=? AND c.user_id=? AND p.user_id=? AND c.deleted_at IS NULL AND c.room_type='main' AND c.conversation_kind='chat' AND NOT EXISTS (SELECT 1 FROM chat_project_memberships WHERE conversation_id=c.id)
     ON CONFLICT(conversation_id) DO UPDATE SET partition_id=excluded.partition_id`, target, key, OWNER, OWNER).run();
   if (!result.meta?.changes) fail('partition_move_conflict', '窗口或目标分区已不存在，请刷新后重试。', 409);
   return { conversation_id: key, partition_id: target };

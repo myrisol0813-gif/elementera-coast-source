@@ -1,3 +1,4 @@
+import { isChatProjectPath, routeChatProjects } from './chat-projects.js';
 import { isChatPartitionPath, routeChatPartitions } from './chat-partitions.js';
 import {isDreamTidePath,routeDreamTide} from './dream-tide-api.js';
 import { attachImageTool } from './chat-image-tool.js';
@@ -873,7 +874,8 @@ async function landingLetter(request, env) {
 }
 
 export function isChatApiPath(pathname) {
-  return isChatPartitionPath(pathname)
+  return isChatProjectPath(pathname)
+    || isChatPartitionPath(pathname)
     || isDreamTidePath(pathname)
     || pathname === FORMAL_CHAT_PATH
     || pathname === REPLY_SEQUENCE_PATH
@@ -899,6 +901,7 @@ export async function routeChatApi(request, env) {
   if (!hasChatDatabase(env)) return apiError('chat_db_not_configured', '主聊天 D1 存储未配置。', 503);
   const pathname = new URL(request.url).pathname;
   try {
+    if(isChatProjectPath(pathname)) return await routeChatProjects(request, env.COAST_CHAT_DB, pathname);
     if(isChatPartitionPath(pathname)) return await routeChatPartitions(request, env.COAST_CHAT_DB, pathname);
     if(isDreamTidePath(pathname))return await routeDreamTide(request,env);
     if (pathname === FORMAL_CHAT_PATH) return await formalChat(request, env);
