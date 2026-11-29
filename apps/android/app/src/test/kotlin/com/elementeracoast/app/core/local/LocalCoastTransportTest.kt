@@ -237,4 +237,36 @@ class LocalCoastTransportTest {
         assertEquals(2,call(a,"/api/chat/conversations").second.getValue("conversations").jsonArray.size)
         assertEquals(200,assign("/api/chat/partitions/membership","partition_id",part).first)
     }
+
+    @Test fun projectSettingsScopeAndActualLocalContext(){
+        val store=MemoryLocalPersistence();val a=client(store);val root="/api/chat/projects"
+        val cid=call(a,"/api/chat/conversations","POST","""{"title":"项目内"}""").second.getValue("conversation").jsonObject.getValue("id").jsonPrimitive.content
+        val other=call(a,"/api/chat/conversations","POST","""{"title":"项目外"}""").second.getValue("conversation").jsonObject.getValue("id").jsonPrimitive.content
+        val pid=call(a,root,"POST","""{"name":"研究"}""").second.getValue("project").jsonObject.getValue("id").jsonPrimitive.content
+        val key=root+"/"+pid+"/settings"
+        val knowledge=LocalKnowledgeStore(store)
+        knowledge.saveInstructions(com.elementeracoast.app.core.remote.RemoteCustomInstructionsPutRequest(content="GLOBAL_FIXTURE_79"))
+        fun move(dest:String?)=call(a,root+"/membership","PUT",buildJsonObject{put("conversation_id",cid);put("project_id",dest?.let(::JsonPrimitive)?:JsonNull)}.toString())
+        fun settings(text:String,mode:String)=call(a,key,"PUT",buildJsonObject{put("instructions",text);put("instruction_mode",mode)}.toString())
+        fun context(id:String)=knowledge.context(listOf(com.elementeracoast.app.core.remote.RemoteChatMessage("user","测试")),6000,"main_chat",id)
+        assertEquals("inherit",call(a,key).second.getValue("settings").jsonObject.getValue("instruction_mode").jsonPrimitive.content)
+        assertEquals(200,move(pid).first)
+        val text="【原始标题】\nPROJECT_FIXTURE_79"
+        assertEquals(200,settings(text,"inherit").first)
+        val ctx=context(cid)
+        assertTrue(ctx.messages.first().content.contains("GLOBAL_FIXTURE_79"))
+        assertTrue(ctx.messages.first().content.contains(text))
+        assertEquals(text,ctx.receipt.projectInstructions?.content)
+        assertTrue(!context(other).messages.first().content.contains(text))
+        assertEquals(200,settings("ONLY_PROJECT_79","project_only").first)
+        assertTrue(!context(cid).messages.first().content.contains("GLOBAL_FIXTURE_79"))
+        assertTrue(context(cid).messages.first().content.contains("ONLY_PROJECT_79"))
+        assertEquals(400,settings("","project_only").first)
+        assertEquals("ONLY_PROJECT_79",call(client(store),key).second.getValue("settings").jsonObject.getValue("instructions").jsonPrimitive.content)
+        assertEquals(200,move(null).first)
+        assertTrue(context(cid).messages.first().content.contains("GLOBAL_FIXTURE_79"))
+        assertTrue(context(cid).receipt.projectInstructions==null)
+        assertEquals(200,call(a,root+"/"+pid,"DELETE").first)
+        assertEquals(404,call(a,key).first)
+    }
 }

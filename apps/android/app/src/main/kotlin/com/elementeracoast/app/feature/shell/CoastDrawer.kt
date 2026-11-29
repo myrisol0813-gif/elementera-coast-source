@@ -505,6 +505,7 @@ private fun PartitionConversationList(
     var projectDraft by remember(repository){mutableStateOf("")}
     var projectRemove by remember(repository){mutableStateOf<DrawerPartition?>(null)}
     var projectMove by remember(repository){mutableStateOf<ConversationSummary?>(null)}
+    var projectSettings by remember(repository){mutableStateOf<DrawerPartition?>(null)}
     var failed by remember(repository){mutableStateOf(false)}
     var busy by remember(repository){mutableStateOf(false)}
     var folds by remember(repository){mutableStateOf<Map<String,Boolean>>(emptyMap())}
@@ -563,6 +564,7 @@ private fun PartitionConversationList(
                         TextButton(enabled=projectEnabled,onClick={projectRemove=part}){Text("移除",style=MaterialTheme.typography.labelSmall)}
                     }
                     if(expanded){
+                        TextButton(enabled=projectEnabled,onClick={projectSettings=part}){Text("项目设置")}
                         TextButton(enabled=projectEnabled,onClick={write{
                             repository.createProjectConversation(part.id)
                             projectFolds=projectFolds+(part.id to true)
@@ -619,6 +621,7 @@ private fun PartitionConversationList(
         if(failed){Text("分区同步失败，暂时不能修改。",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall);TextButton(onClick={scope.launch{refresh()}}){Text("重试")}}
         TextButton(enabled=enabled,onClick={edit=null;draft="";editOpen=true}){Text("＋ 新建分区")}
     }
+    projectSettings?.let{part->ProjectSettingsDialog(repository,part.id,part.name,onDismiss={projectSettings=null},onSaved={onSnackbar("项目自定义已保存，下次生成时生效。");projectSettings=null})}
     if(projectEditOpen)AlertDialog(onDismissRequest={projectEditOpen=false},title={Text(if(projectEdit==null)"新建项目" else "项目改名")},
         text={TextField(value=projectDraft,onValueChange={projectDraft=it},singleLine=true,label={Text("项目名称（1–80 字符）")})},
         confirmButton={TextButton(enabled=projectEnabled&&projectDraft.trim().length in 1..80,onClick={
