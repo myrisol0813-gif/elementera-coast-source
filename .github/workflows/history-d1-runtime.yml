@@ -1,0 +1,23 @@
+name: History D1 runtime rehearsal
+on:
+  pull_request:
+    paths:
+      - 'apps/web/functions/**'
+      - 'apps/web/scripts/history-d1-runtime.mjs'
+      - '.github/workflows/history-d1-runtime.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  d1-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install isolated pinned runtime
+        run: npm install --prefix "$RUNNER_TEMP/coast-d1" --no-save --no-package-lock miniflare@4.20260730.0
+      - name: Execute disposable D1 integration
+        run: COAST_D1_TEST_DEPS="$RUNNER_TEMP/coast-d1" node apps/web/scripts/history-d1-runtime.mjs
