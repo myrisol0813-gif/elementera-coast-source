@@ -498,3 +498,16 @@ console.log('backend: ok');
   }finally{console.warn=warn;}
   assert.deepEqual(calls,[['[memory:soil-auto]',{type:'request_failed',status:502}]]);
 }
+
+{
+  const {readBoundedBytes}=await import('../functions/http.js');
+  const url='https://coast.test/fixture';
+  const req=(body,headers={})=>new Request(url,{method:'POST',body,headers,...(body instanceof ReadableStream?{duplex:'half'}:{})});
+  assert.deepEqual(await readBoundedBytes(req(Uint8Array.of(1,2,3)),3),Uint8Array.of(1,2,3));
+  let cancelled=false;
+  const stream=new ReadableStream({start(c){c.enqueue(Uint8Array.of(1,2));c.enqueue(Uint8Array.of(3,4));},cancel(){cancelled=true;}});
+  await assert.rejects(()=>readBoundedBytes(req(stream,{'Content-Length':'1'}),3),e=>e.message==='body_too_large');
+  assert.equal(cancelled,true);
+  await assert.rejects(()=>readBoundedBytes(req('x',{'Content-Length':'100'}),3),e=>e.message==='body_too_large');
+  await assert.rejects(()=>readBoundedBytes(req('x',{'Content-Length':'invalid'}),3),e=>e.message==='invalid_content_length');
+}
