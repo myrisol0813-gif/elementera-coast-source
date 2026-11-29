@@ -54,7 +54,7 @@ export async function onRequest(context) {
   if (isMcpPublicPath(url.pathname)) return routeMcpRequest(request, env);
 
   let session;
-  try { session=await verifySession(request,env); }
+  try { session=await verifySession(request, env); }
   catch { return new Response('Session verification temporarily unavailable.',{status:503,headers:{'Cache-Control':'private, no-store','Retry-After':'5'}}); }
   if (!session) return unauthorized(request);
 
