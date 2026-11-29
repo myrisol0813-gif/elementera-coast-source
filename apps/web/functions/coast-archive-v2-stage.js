@@ -12,6 +12,7 @@ export async function ensureArchiveStage(db){
     await db.prepare('CREATE TABLE IF NOT EXISTS coast_archive_sessions (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)').run();
     await db.prepare('CREATE TABLE IF NOT EXISTS coast_archive_objects (session_id TEXT NOT NULL, object_hash TEXT NOT NULL, size INTEGER NOT NULL, descriptor TEXT NOT NULL, PRIMARY KEY(session_id,object_hash), FOREIGN KEY(session_id) REFERENCES coast_archive_sessions(id) ON DELETE CASCADE)').run();
     await db.prepare('CREATE TABLE IF NOT EXISTS coast_archive_chunks (session_id TEXT NOT NULL, object_hash TEXT NOT NULL, chunk_index INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(session_id,object_hash,chunk_index), FOREIGN KEY(session_id,object_hash) REFERENCES coast_archive_objects(session_id,object_hash) ON DELETE CASCADE)').run();
+    await db.prepare('CREATE TABLE IF NOT EXISTS coast_archive_verified_objects (session_id TEXT NOT NULL, manifest_hash TEXT NOT NULL, object_hash TEXT NOT NULL, verified_at INTEGER NOT NULL, PRIMARY KEY(session_id,object_hash), FOREIGN KEY(session_id,object_hash) REFERENCES coast_archive_objects(session_id,object_hash) ON DELETE CASCADE)').run();
   })();ready.set(db,p);}
   try{await p;}catch(e){ready.delete(db);throw e;}
 }
@@ -27,6 +28,7 @@ async function session(db,id,{expired=false}={}){
 export async function reapExpiredArchiveSessions(db,now=Date.now()){
   await ensureArchiveStage(db);
   await db.batch([
+    db.prepare('DELETE FROM coast_archive_verified_objects WHERE session_id IN (SELECT id FROM coast_archive_sessions WHERE expires_at<=?)').bind(now),
     db.prepare('DELETE FROM coast_archive_chunks WHERE session_id IN (SELECT id FROM coast_archive_sessions WHERE expires_at<=?)').bind(now),
     db.prepare('DELETE FROM coast_archive_objects WHERE session_id IN (SELECT id FROM coast_archive_sessions WHERE expires_at<=?)').bind(now),
     db.prepare('DELETE FROM coast_archive_sessions WHERE expires_at<=?').bind(now)
@@ -49,6 +51,7 @@ export async function cancelArchiveSession(db,id){
   await ensureArchiveStage(db);
   // Explicit deletion also works in SQLite test environments with foreign keys disabled.
   await db.batch([
+    db.prepare('DELETE FROM coast_archive_verified_objects WHERE session_id=?').bind(id),
     db.prepare('DELETE FROM coast_archive_chunks WHERE session_id=?').bind(id),
     db.prepare('DELETE FROM coast_archive_objects WHERE session_id=?').bind(id),
     db.prepare('DELETE FROM coast_archive_sessions WHERE id=?').bind(id)
