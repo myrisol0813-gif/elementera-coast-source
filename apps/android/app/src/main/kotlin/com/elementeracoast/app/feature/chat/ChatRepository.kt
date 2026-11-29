@@ -1,5 +1,6 @@
 package com.elementeracoast.app.feature.chat
 
+import com.elementeracoast.app.core.local.PendingHistoryJournal
 import com.elementeracoast.app.core.model.CrossWindowMode
 import com.elementeracoast.app.core.model.CrossWindowRequest
 import com.elementeracoast.app.core.model.TurnDeskReceipt
@@ -44,6 +45,7 @@ sealed interface ChatProgress {
 
 interface ChatRepository {
     fun streamReplyRun(request:RemoteReplyRunRequest):Flow<ReplyRunEvent> = flow { throw CoastApiException(CoastApiErrorKind.Model,"reply_sequence_unavailable","当前模式尚未接通连续回复。") }
+    fun pendingHistory(conversationId:String):List<PendingHistoryJournal.Entry> = emptyList()
     fun cachedHistory(conversationId: String): RemoteHistory?
     suspend fun generateImage(conversationId:String,turnId:String,userId:String,messageId:String,prompt:String):RemoteHistory = error("Image generation unavailable")
     suspend fun loadHistory(conversationId: String): RemoteHistory
@@ -87,7 +89,8 @@ class DefaultChatRepository(
     private val json: Json = Json { ignoreUnknownKeys = true; explicitNulls = false },
     private val reasoningStore: ReasoningEffortStore? = null,
     private val toolLimit: () -> Int = { com.elementeracoast.app.core.network.TurnToolPolicy.DEFAULT_CALLS },
-    private val localAuthority: Boolean = false
+    private val localAuthority: Boolean = false,
+    private val pendingJournal: PendingHistoryJournal? = null
 ) : ChatRepository {
     override fun streamReplyRun(request:RemoteReplyRunRequest):Flow<ReplyRunEvent> = flow {
         api.streamReplyRun(request).collect { event ->
@@ -109,10 +112,33 @@ class DefaultChatRepository(
     override suspend fun loadHistory(conversationId: String): RemoteHistory =
         api.getHistory(conversationId).also { cacheReadback(conversationId, it) }
 
-    override suspend fun persistHistory(conversationId: String, history: RemoteHistory): RemoteHistory =
-        api.putHistory(conversationId, history).also { cacheReadback(conversationId, it) }
+    override fun pendingHistory(conversationId:String):List<PendingHistoryJournal.Entry> =
+        pendingJournal?.list(conversationId).orEmpty()
 
-    override suspend fun deleteFromHistory(conversationId:String,history:RemoteHistory,revision:String):RemoteHistory=api.putHistory(conversationId,history,revision).also{cacheReadback(conversationId,it)}
+    private suspend fun writeHistory(conversationId:String,history:RemoteHistory,deleteRevision:String?=null):RemoteHistory {
+        // The journal is independent of the normal cache and the local authority.
+        // An unresolved operation must not be retried as a new overwrite.
+        val entry=try {
+            if(pendingHistory(conversationId).isNotEmpty())throw CoastApiException(
+                CoastApiErrorKind.Request,"history_recovery_pending","刚才的聊天可能没有保存成功，请先处理聊天备份。",409)
+            pendingJournal?.stage(conversationId,history)
+        }catch(error:CoastApiException){throw error}
+        catch(_:Exception){throw CoastApiException(CoastApiErrorKind.Request,"history_recovery_unavailable","这台设备无法暂存聊天，本次没有提交保存。请保留当前页面的内容。",507)}
+        val saved=api.putHistory(conversationId,history,deleteRevision)
+        if(history.historyRevision!=null&&saved.historyRevision.isNullOrBlank())throw CoastApiException(
+            CoastApiErrorKind.Request,"history_receipt_missing","聊天可能没有保存成功，设备上仍保留一份暂存记录。",409)
+        if(entry!=null)try{
+            pendingJournal?.clear(conversationId,setOf(entry.ticket))
+        }catch(_:Exception){throw CoastApiException(CoastApiErrorKind.Request,"history_recovery_pending","聊天已收到保存结果，但暂存记录未能清理。请先检查聊天备份。",409)}
+        cacheReadback(conversationId,saved)
+        return saved
+    }
+
+    override suspend fun persistHistory(conversationId: String, history: RemoteHistory): RemoteHistory =
+        writeHistory(conversationId,history)
+
+    override suspend fun deleteFromHistory(conversationId:String,history:RemoteHistory,revision:String):RemoteHistory=
+        writeHistory(conversationId,history,revision)
 
     override suspend fun uploadAttachment(conversationId: String, name: String, mime: String, bytes: ByteArray): RemoteAttachment =
         api.uploadChatAttachment(conversationId, name, mime, bytes)
