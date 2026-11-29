@@ -216,4 +216,44 @@ class ArchiveV2LocalTest {
             assertTrue(runCatching{LocalDreamArchive(MemoryLocalPersistence()).restore(cid,unsafe,true)}.isFailure)
         }finally{root.deleteRecursively()}
     }
+
+    @Test fun projectLayoutZipRoundTripKeepsEmptyRoomsInstructionsAndDeletedSources(){
+        val root=Files.createTempDirectory("coast-layout-v2").toFile()
+        try{
+            val source=MemoryLocalPersistence();val target=MemoryLocalPersistence();val cache=RemoteCacheStore(source)
+            val a="layout-a";val b="layout-b"
+            cache.putConversations(listOf(com.elementeracoast.app.core.remote.RemoteConversation(a,"分区窗口","main"),com.elementeracoast.app.core.remote.RemoteConversation(b,"项目窗口","main")))
+            cache.putHistory(a,RemoteHistory(conversationId=a));cache.putHistory(b,RemoteHistory(conversationId=b))
+            val p=LocalChatPartitions(source);val q=LocalChatProjects(source)
+            val empty=JsonObject(emptyMap())
+            fun name(s:String)=buildJsonObject{put("name",s)}
+            val pid=p.execute("POST","",name("分区")).getValue("partition").jsonObject.getValue("id").jsonPrimitive.content
+            val qid=q.execute("POST","",name("项目")).getValue("project").jsonObject.getValue("id").jsonPrimitive.content
+            q.execute("POST","",name("空项目"));p.execute("POST","",name("空分区"))
+            p.execute("PUT","/membership",buildJsonObject{put("conversation_id",a);put("partition_id",pid)})
+            q.execute("PUT","/membership",buildJsonObject{put("conversation_id",b);put("project_id",qid)})
+            q.execute("PUT","/"+qid+"/settings",buildJsonObject{put("instructions","【原始标题】\n项目正文");put("instruction_mode","project_only")})
+            source.put(LocalRikkaImport.KEY,JsonArray(listOf(JsonPrimitive("deleted-fixture"))).toString())
+            val expected=ArchiveV2ChatLayout.capture(source)
+            val app="com.elementeracoast.source";val zip=File(root,"layout.zip")
+            val m=ArchiveV2Local.export(source,app,zip);val stage=ArchiveV2Stage(File(root,"stage"),"layout")
+            assertEquals(m,ArchiveV2ZipReader.stage(zip,stage))
+            assertEquals(1,m.modules.single{it.module=="chat_layout"}.count)
+            assertTrue(runCatching{ArchiveV2Local.restore(m,stage,setOf("chat_layout"),app,target,false)}.isFailure)
+            val selection=setOf("chat","chat_layout")
+            val preview=ArchiveV2Local.restore(m,stage,selection,app,target,false)
+            assertEquals(7,preview.counts.getValue("chat_layout").ready)
+            assertTrue(RemoteCacheStore(target).conversations().isEmpty())
+            ArchiveV2Local.restore(m,stage,selection,app,target,true)
+            assertEquals(expected,ArchiveV2ChatLayout.capture(target))
+            assertEquals("【原始标题】\n项目正文",LocalChatProjects(target).context(b)?.instructions)
+            assertTrue("deleted-fixture" in ArchiveV2ChatLayout.tombstones(target))
+            assertEquals(0,ArchiveV2Local.restore(m,stage,setOf("chat_layout"),app,target,false).counts.getValue("chat_layout").ready)
+            val legacy=m.copy(modules=m.modules.filter{it.module!="chat_layout"},records=m.records.filter{it.module!="chat_layout"},objects=m.objects.filter{d->m.records.any{it.module!="chat_layout"&&(it.recordObject==d.objectSha256||d.objectSha256 in it.mediaObjects)}})
+            ArchiveV2Manifests.validate(legacy)
+            LocalChatProjects(target).execute("PATCH","/"+qid,name("修改后"))
+            assertTrue(runCatching{ArchiveV2Local.restore(m,stage,setOf("chat_layout"),app,target,true)}.isFailure)
+            assertEquals("修改后",LocalChatProjects(target).context(b)?.name)
+        }finally{root.deleteRecursively()}
+    }
 }
