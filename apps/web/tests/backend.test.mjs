@@ -62,6 +62,23 @@ assert.equal(safeLogLines.length, 2);
 assert.ok(safeLogLines.every((line) => line.includes('mailbox_failed')));
 assert.ok(safeLogLines.every((line) => !line.includes('访客正文')));
 assert.ok(safeLogLines.every((line) => !line.includes('sealed')));
+// ASCII conversation text and token-shaped secrets are still private data.
+const injectedLogs=[];
+const originalWarn=console.warn;
+try{
+  console.warn=(...args)=>injectedLogs.push(args.join(' '));
+  safeLogError('PrivateConversationScope',Object.assign(new Error('PrivateConversationSentence'),{
+    name:'PrivateErrorName',type:'PrivateConversationType',code:'sk-private-key-fixture',
+    failureCode:'SecretMessageCode',status:503,details:{prompt:'PrivatePrompt'}
+  }),{reference:'PrivateMessageId',operation:'PrivateOperation',level:'warn'});
+  safeLogError('chat-api',Object.assign(new Error('PrivateConversationSentence'),{type:'history_changed',status:409}),
+    {reference:'abc01234',operation:'contextual',level:'warn'});
+}finally{console.warn=originalWarn;}
+assert.equal(injectedLogs.length,2);
+assert.equal(injectedLogs[0],'[coast-error] {"name":"Error","status":503}');
+assert.equal(injectedLogs[1],'[chat-api:abc01234] {"name":"Error","type":"history_changed","status":409,"operation":"contextual"}');
+assert.ok(injectedLogs.every(line=>!/Private|sk-private|SecretMessage/.test(line)));
+
 assert.equal(unexpected.status, 500);
 assert.match((await unexpected.json()).error.message, /^访客信箱操作失败（[a-f0-9]{8}）。$/);
 
