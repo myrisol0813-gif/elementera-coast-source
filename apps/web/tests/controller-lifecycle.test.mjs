@@ -347,3 +347,28 @@ console.log('controller-lifecycle: ok');
   assert.doesNotMatch(worker,/self\.skipWaiting\s*\(|self\.clients\.claim\s*\(/);
   assert.match(worker,/key\.startsWith\(/);
 }
+
+{
+  const {runInNewContext}=await import('node:vm');
+  const {readFile}=await import('node:fs/promises');
+  const source=await readFile('elementera-mcp/deploy-pages/service-worker.js','utf8');
+  const cacheName=source.match(/const CACHE_NAME = '([^']+)'/)[1],oldName=cacheName.replace(/[0-9]+$/,'1');
+  const listeners=new Map(),deleted=[];
+  let installed=false;
+  runInNewContext(source,{
+    self:{addEventListener:(name,fn)=>listeners.set(name,fn),skipWaiting:()=>{throw Error('forced activation')},clients:{claim:()=>{throw Error('forced takeover')}}},
+    caches:{open:async name=>{assert.equal(name,cacheName);return {addAll:async paths=>{assert.ok(paths.includes('/index.html'));installed=true;}}},keys:async()=>[cacheName,oldName,'unrelated-app-cache'],delete:async key=>{deleted.push(key);return true;}}
+  });
+  async function dispatch(name){let pending;listeners.get(name)({waitUntil:p=>{pending=p;}});assert.ok(pending);await pending;}
+  await dispatch('install');assert.equal(installed,true);
+  await dispatch('activate');assert.deepEqual(deleted,oldName===cacheName?[]:[oldName]);
+  const app=await readFile('elementera-mcp/deploy-pages/public/app.js','utf8');
+  const start=app.indexOf('function registerServiceWorker()'),end=app.indexOf('\n}\n',start)+2;
+  let notices=0;
+  const events=new Map(),workerEvents=new Map();
+  const registration={waiting:{},installing:{state:'installing',addEventListener:(name,fn)=>workerEvents.set(name,fn)},addEventListener:(name,fn)=>events.set(name,fn),update:async()=>{}};
+  const context={navigator:{serviceWorker:{controller:{},register:async()=>registration}},toast:()=>notices++,console,location:{reload:()=>{throw Error('forced reload')}}};
+  const register=runInNewContext('let serviceWorkerUpdateNotified=false;'+app.slice(start,end)+';registerServiceWorker;',context);
+  await register();assert.equal(notices,1);
+  registration.installing.state='installed';workerEvents.get('statechange')();assert.equal(notices,1);
+}
