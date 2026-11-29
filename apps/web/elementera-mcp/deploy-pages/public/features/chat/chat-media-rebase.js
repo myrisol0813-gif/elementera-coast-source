@@ -16,8 +16,10 @@ export function rebaseReservedMedia(baseValue,freshValue,{turnId,userId,messageI
   }
   const before=locate(base),after=locate(fresh);
   if(!before||!after||!['image_tool_ready','sticker_tool_ready'].includes(before.finish_reason))return null;
-  if(!['image_saved','sticker_saved','image_failed','image_saved_interrupted','sticker_saved_interrupted','cancelled'].includes(after.finish_reason))return null;
+  if(!['image_saved','sticker_saved','image_failed'].includes(after.finish_reason))return null;
+  if(after.content!==before.content&&!(after.finish_reason==='image_saved'&&after.content===''))return null;
   const originals=before.attachments||[],received=after.attachments||[];
+  if(['image_saved','sticker_saved'].includes(after.finish_reason)&&!received.some(a=>!originals.some(b=>b.id===a.id)))return null;
   if(originals.some(a=>!received.some(b=>JSON.stringify(b)===JSON.stringify(a))))return null;
   if(received.some(a=>!originals.some(b=>b.id===a.id)&&a.image_generation?.message_id!==messageId&&a.sticker_delivery?.message_id!==messageId))return null;
   // Only these fields are written by the reserved media lifecycle.
