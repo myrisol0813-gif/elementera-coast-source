@@ -130,6 +130,7 @@ export async function ensureChatAttachmentSchema(db) {
     attachment_id TEXT PRIMARY KEY,
     sha256 TEXT NOT NULL,
     byte_length INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'ready' CHECK(state IN ('staging','ready','failed')),
     FOREIGN KEY (attachment_id) REFERENCES chat_attachments(id) ON DELETE CASCADE
   )`);
   await run(db, 'CREATE INDEX IF NOT EXISTS idx_chat_attachments_conversation ON chat_attachments(conversation_id, created_at DESC)');
@@ -144,15 +145,17 @@ export async function attachmentDigest(data){
 
 // Optional WHERE guard must be a trusted internal SQL fragment; the hash
 // is computed from source bytes before publication, never from a later read.
-export async function attachmentIntegrityInsert(db,id,data,{guard='',args=[]}={}){
+export async function attachmentIntegrityInsert(db,id,data,{guard='',args=[],state='ready'}={}){
+  if(!['staging','ready'].includes(state))throw new Error('invalid attachment publication state');
   const value=bytes(data);
   const digest=await attachmentDigest(value);
-  return db.prepare('INSERT INTO chat_attachment_integrity (attachment_id,sha256,byte_length) SELECT ?,?,?'+(guard?' WHERE '+guard:'')).bind(id,digest,value.length,...args);
+  return db.prepare('INSERT INTO chat_attachment_integrity (attachment_id,sha256,byte_length,state) SELECT ?,?,?,?'+(guard?' WHERE '+guard:'')).bind(id,digest,value.length,state,...args);
 }
-async function verifyStoredAttachment(db,id,data){
-  const expected=await first(db,'SELECT sha256,byte_length FROM chat_attachment_integrity WHERE attachment_id=?',[id]);
+async function verifyStoredAttachment(db,id,data,{allowStaging=false}={}){
+  const expected=await first(db,'SELECT sha256,byte_length,state FROM chat_attachment_integrity WHERE attachment_id=?',[id]);
   // Legacy records have no original trusted fingerprint. Do not invent one.
   if(!expected)return 'legacy_length_checked';
+  if(expected.state!=='ready'&&!(allowStaging&&expected.state==='staging'))throw new ChatAttachmentError('attachment_not_ready','附件尚未通过保存校验，不能读取。',409);
   if(!/^[a-f0-9]{64}$/.test(expected.sha256)||expected.byte_length!==data.length||await attachmentDigest(data)!==expected.sha256)
     throw new ChatAttachmentError('attachment_read_failed','附件原件指纹校验失败，无法读取。',500);
   return 'sha256_verified';
@@ -195,17 +198,20 @@ export async function uploadChatAttachment(db, conversationId, file) {
     statements.push(db.prepare('INSERT INTO chat_attachment_chunks (attachment_id, chunk_index, data) VALUES (?, ?, ?)')
       .bind(id,index,original.slice(offset,offset+ATTACHMENT_CHUNK_BYTES)));
   }
-  statements.push(await attachmentIntegrityInsert(db,id,original));
+  statements.push(await attachmentIntegrityInsert(db,id,original,{state:'staging'}));
   try {
     await db.batch(statements);
-    const saved=await getChatAttachmentRecord(db,targetConversationId,id);
+    const saved=await readAttachmentRecord(db,targetConversationId,id,{allowStaging:true});
     const readback=bytes(saved.data);
     if(readback.length!==original.length||readback.some((value,index)=>value!==original[index]))
       throw new ChatAttachmentError('attachment_read_failed','附件读回校验失败。',500);
+    const published=await run(db,"UPDATE chat_attachment_integrity SET state='ready' WHERE attachment_id=? AND state='staging' AND EXISTS (SELECT 1 FROM chat_attachments WHERE id=? AND conversation_id=? AND turn_id IS NULL)",[id,id,targetConversationId]);
+    if(published.meta?.changes!==1)throw new ChatAttachmentError('attachment_save_failed','附件发布未确认。',500);
   } catch {
     // A committed but unconfirmed original is deliberately not advertised as
     // successful. Only remove this upload's still-unbound row and chunks.
     // Do not delete a record another operation has already bound.
+    try { await run(db,"UPDATE chat_attachment_integrity SET state='failed' WHERE attachment_id=? AND state='staging'",[id]); } catch { /* staging remains unreadable */ }
     try {
       await db.batch([
         db.prepare('DELETE FROM chat_attachment_chunks WHERE attachment_id = ? AND EXISTS (SELECT 1 FROM chat_attachments WHERE id = ? AND conversation_id = ? AND turn_id IS NULL)').bind(id,id,targetConversationId),
@@ -230,14 +236,17 @@ export async function listChatAttachmentMetadata(db, conversationId, ids = []) {
   const cleanIds = normalizeAttachmentIds(ids);
   const rows = [];
   for (const id of cleanIds) {
-    const row = await first(db, `SELECT id, conversation_id, turn_id, kind, name, mime, size, created_at
-      FROM chat_attachments WHERE id = ? AND conversation_id = ?`, [id, targetConversationId]);
-    if (row) rows.push(row);
+    try { rows.push(await getChatAttachmentRecord(db,targetConversationId,id)); }
+    catch(error){ if(error?.type!=='attachment_not_found')throw error; }
   }
   return rows.map(metadata);
 }
 
 export async function getChatAttachmentRecord(db, conversationId, attachmentId) {
+  return readAttachmentRecord(db,conversationId,attachmentId);
+}
+
+async function readAttachmentRecord(db, conversationId, attachmentId,{allowStaging=false}={}) {
   await ensureChatAttachmentSchema(db);
   const targetConversationId = sanitizeId(conversationId || '', 'conversation');
   const id = sanitizeId(attachmentId || '', 'attachment');
@@ -245,6 +254,8 @@ export async function getChatAttachmentRecord(db, conversationId, attachmentId) 
     FROM chat_attachments WHERE id = ? AND conversation_id = ?`, [id, targetConversationId]);
   if (!row) throw new ChatAttachmentError('attachment_not_found', '找不到这个附件。', 404);
 
+  const publication=await first(db,'SELECT state FROM chat_attachment_integrity WHERE attachment_id=?',[id]);
+  if(publication&&publication.state!=='ready'&&!(allowStaging&&publication.state==='staging'))throw new ChatAttachmentError('attachment_not_ready','附件尚未通过保存校验，不能读取。',409);
   const chunks = await all(db, `SELECT chunk_index, data FROM chat_attachment_chunks
     WHERE attachment_id = ? ORDER BY chunk_index ASC`, [id]);
   const expected=Number(row.size);
@@ -253,7 +264,7 @@ export async function getChatAttachmentRecord(db, conversationId, attachmentId) 
   const inline=bytes(row.data);
   if(!chunks.length){
     if(inline.length!==expected)throw new ChatAttachmentError('attachment_read_failed','附件原件缺失或不完整，无法读取。',500,{expected_bytes:expected,actual_bytes:inline.length});
-    return {...row,data:inline.slice().buffer,integrity:await verifyStoredAttachment(db,id,inline)};
+    return {...row,data:inline.slice().buffer,integrity:await verifyStoredAttachment(db,id,inline,{allowStaging})};
   }
   if(inline.length)throw new ChatAttachmentError('attachment_read_failed','附件原件存储形式冲突，无法读取。',500);
   const output = new Uint8Array(expected);
@@ -274,7 +285,7 @@ export async function getChatAttachmentRecord(db, conversationId, attachmentId) 
       actual_bytes: offset,
     });
   }
-  return { ...row, data: output.buffer, integrity:await verifyStoredAttachment(db,id,output) };
+  return { ...row, data: output.buffer, integrity:await verifyStoredAttachment(db,id,output,{allowStaging}) };
 }
 
 export async function bindChatAttachmentsToTurn(db, conversationId, turnId, ids = []) {
@@ -282,10 +293,16 @@ export async function bindChatAttachmentsToTurn(db, conversationId, turnId, ids 
   const targetConversationId = sanitizeId(conversationId || '', 'conversation');
   const targetTurnId = sanitizeId(turnId || '', 'turn');
   const cleanIds = normalizeAttachmentIds(ids);
+  const statements=[];
   for (const id of cleanIds) {
     if(id.startsWith('att_dream_'))throw new ChatAttachmentError('independent_origin','自主活动原件不能改绑聊天轮次。',409);
-    await run(db, `UPDATE chat_attachments SET turn_id = ?, updated_at = ?
-      WHERE id = ? AND conversation_id = ?`, [targetTurnId, nowMs(), id, targetConversationId]);
+    const row=await getChatAttachmentRecord(db,targetConversationId,id);
+    if(row.turn_id&&row.turn_id!==targetTurnId)throw new ChatAttachmentError('attachment_already_sent','附件已属于另一个聊天轮次。',409);
+    statements.push(db.prepare(`UPDATE chat_attachments SET turn_id=?,updated_at=? WHERE id=? AND conversation_id=? AND (turn_id IS NULL OR turn_id=?) AND NOT EXISTS(SELECT 1 FROM chat_attachment_integrity WHERE attachment_id=? AND state<>'ready')`).bind(targetTurnId,nowMs(),id,targetConversationId,targetTurnId,id));
+  }
+  if(statements.length){
+    const results=await db.batch(statements);
+    if(results.some(result=>result.meta?.changes!==1))throw new ChatAttachmentError('attachment_state_changed','附件状态发生变化，未确认绑定。',409);
   }
 }
 
@@ -298,8 +315,12 @@ export async function deleteChatAttachment(db, conversationId, attachmentId) {
   if (existing.turn_id || id.startsWith('att_dream_')) {
     throw new ChatAttachmentError('attachment_already_sent', '已经随消息发送的附件不能从待发送区删除。', 409);
   }
-  await run(db, 'DELETE FROM chat_attachment_chunks WHERE attachment_id = ?', [id]);
-  await run(db, 'DELETE FROM chat_attachments WHERE id = ? AND conversation_id = ?', [id, targetConversationId]);
+  const guard='EXISTS (SELECT 1 FROM chat_attachments WHERE id=? AND conversation_id=? AND turn_id IS NULL)';
+  const results=await db.batch([
+    db.prepare('DELETE FROM chat_attachment_chunks WHERE attachment_id=? AND '+guard).bind(id,id,targetConversationId),
+    db.prepare('DELETE FROM chat_attachments WHERE id=? AND conversation_id=? AND turn_id IS NULL').bind(id,targetConversationId),
+  ]);
+  if(results[1]?.meta?.changes!==1)throw new ChatAttachmentError('attachment_state_changed','附件状态发生变化，未确认移除。',409);
   return { deleted: true };
 }
 
@@ -430,7 +451,7 @@ export async function resolveChatAttachmentsForModel(env, db, {
     }
   }
 
-  if (turnId && ids.length) await bindChatAttachmentsToTurn(db, conversationId, turnId, ids);
+  if (turnId && attachmentMetadata.length) await bindChatAttachmentsToTurn(db, conversationId, turnId, attachmentMetadata.map(item=>item.id));
 
   return {
     attachments: attachmentMetadata,
