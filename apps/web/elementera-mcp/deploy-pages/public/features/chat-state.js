@@ -2,7 +2,6 @@ import { clamp, id, sanitizeId } from '../core/dom.js';
 import { selectedReplyGroup, replyAlternatives } from './chat/chat-reply-sequence.js';
 
 const MAX_ERROR_DETAIL = 12000;
-const MAX_TURNS = 400;
 const MAX_VARIANTS = 20;
 const MAX_DESK_SLIP_JSON = 256000;
 const GENERATION_SOURCES = new Set(['chat', 'landing', 'relay', 'radio', 'lighthouse', 'other', 'dream_tide']);
@@ -191,8 +190,7 @@ export function normalizeVariant(value = {}, prefix = 'variant') {
 export function normalizeTurn(value = {}) {
   const userVariants = (Array.isArray(value?.user?.variants) ? value.user.variants : [])
     .map((variant) => normalizeVariant(variant, 'user'))
-    .filter(Boolean)
-    .slice(0, MAX_VARIANTS);
+    .filter(Boolean);
   const branches = {};
   const active = {};
   for (let index = 0; index < Math.max(1, userVariants.length); index += 1) {
@@ -201,8 +199,7 @@ export function normalizeTurn(value = {}) {
       ? value.assistant.variantsByUserVariant[key]
       : [])
       .map((variant) => normalizeVariant(variant, 'assistant'))
-      .filter(Boolean)
-      .slice(0, MAX_VARIANTS);
+      .filter(Boolean);
     active[key] = clamp(value?.assistant?.activeByUserVariant?.[key], branches[key].length || 1);
   }
   const wakeActivityId = typeof value.wake_activity_id === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/.test(value.wake_activity_id) ? value.wake_activity_id : '';
@@ -248,8 +245,7 @@ export function normalizeState(value = {}) {
   const raw = value?.history || value || {};
   const turns = (Array.isArray(raw.turns) ? raw.turns : [])
     .map(normalizeTurn)
-    .filter((turn) => turn.user.variants.length || Object.values(turn.assistant.variantsByUserVariant).some((list) => list.length))
-    .slice(-MAX_TURNS);
+    .filter((turn) => turn.user.variants.length || Object.values(turn.assistant.variantsByUserVariant).some((list) => list.length));
   keepCurrentDeskSlip(turns);
   return {
     version: 4,
@@ -314,7 +310,6 @@ export function appendTurn(value, content, metadata = {}) {
     assistant: { activeByUserVariant: { 0: 0 }, variantsByUserVariant: { 0: [] } },
   });
   state.turns.push(turn);
-  state.turns = state.turns.slice(-MAX_TURNS);
   state.updated_at = now();
   return { state, turn };
 }
@@ -332,7 +327,6 @@ export function editUserVariant(value, turnId, content) {
     dogtalk_snapshot_id: current?.dogtalk_snapshot_id,
   }, 'user');
   turn.user.variants.push(variant);
-  turn.user.variants = turn.user.variants.slice(-MAX_VARIANTS);
   const userIndex = turn.user.variants.length - 1;
   turn.user.active = userIndex;
   turn.assistant.variantsByUserVariant[String(userIndex)] = [];
@@ -377,12 +371,12 @@ export function appendAssistantVariant(value, turnId, variantValue) {
   const variant = normalizeVariant(variantValue, 'assistant');
   const list = turn.assistant.variantsByUserVariant[branch.key] || [];
   // A grouped history cannot be truncated through its first message.
-  // Ordinary ungrouped histories retain the existing rolling limit.
+  // Ordinary alternatives are retained; grouped reservation capacity is handled separately.
   if (list.length >= MAX_VARIANTS && (variant.reply_sequence || list.some(v=>v.reply_sequence))) {
     return { state, turn: null, variant: null, assistantIndex: -1, userIndex: -1 };
   }
   list.push(variant);
-  turn.assistant.variantsByUserVariant[branch.key] = list.slice(-MAX_VARIANTS);
+  turn.assistant.variantsByUserVariant[branch.key] = list;
   const assistantIndex = turn.assistant.variantsByUserVariant[branch.key].length - 1;
   turn.assistant.activeByUserVariant[branch.key] = assistantIndex;
   state.updated_at = now();
