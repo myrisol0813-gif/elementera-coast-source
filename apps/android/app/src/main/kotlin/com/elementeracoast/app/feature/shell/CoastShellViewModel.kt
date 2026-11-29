@@ -310,7 +310,16 @@ class CoastShellViewModel(
     private fun selectConversationInternal(id: String, hit: ChatSearchHit?) {
         val conversation = _state.value.conversations.firstOrNull { it.id == id }
         if (conversation == null) {
-            showPlaceholder("搜索结果的原窗口已不存在。")
+            if (!canNavigateDuringGeneration()) return
+            val previous = _state.value.activeConversationId
+            viewModelScope.launch(workDispatcher) {
+                val fresh = remoteOrNull("读取新窗口") { backend.conversations.refresh() }
+                if (!_state.value.authenticated || _state.value.activeConversationId != previous || !canNavigateDuringGeneration()) return@launch
+                if (fresh?.any { it.id == id } == true) {
+                    _state.update { it.copy(conversations = fresh) }
+                    selectConversationInternal(id, hit)
+                } else showPlaceholder("未找到原窗口，请刷新后重试。")
+            }
             return
         }
         if (!canNavigateDuringGeneration()) return
