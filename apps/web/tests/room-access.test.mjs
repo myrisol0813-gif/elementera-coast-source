@@ -329,4 +329,35 @@ for(const [surface,conversation,mode,expected] of [['main_chat',main,'off',true]
   assert.equal((await view({view:'unknown'})).status,400);
   assert.deepEqual((await call()).body.history,saved);
 
+  // Actual client reader against the actual history route, with transport faults.
+  const {createSegmentedHistoryReader}=await import('../elementera-mcp/deploy-pages/public/features/chat/history-segment-reader.js');
+  const clientFetch=(path,opts)=>routeChatApi(new Request('https://coast.test'+path,opts),env);
+  const reader=createSegmentedHistoryReader(cv.id,{fetcher:clientFetch});
+  const cp=await reader.page({limit:2});
+  assert.equal(cp.read_only,true);assert.equal(cp.complete,false);
+  assert.deepEqual(cp.turns.map(t=>t.turn_id),turns.slice(-2).map(t=>t.id));
+  const previous=await reader.page({revision:cp.history_revision,before:cp.next_before,limit:2});
+  assert.equal(previous.turns.at(-1).position,cp.turns[0].position-1);
+  assert.deepEqual(await reader.turn(cp.turns.at(-1),cp.history_revision),saved.turns.at(-1));
+  const corrupted=createSegmentedHistoryReader(cv.id,{fetcher:async(path,opts)=>{
+    const r=await clientFetch(path,opts);
+    if(!path.includes('view=part'))return r;
+    const data=new Uint8Array(await r.arrayBuffer());data[0]^=1;
+    return new Response(data,{headers:r.headers,status:r.status});
+  }});
+  await assert.rejects(()=>corrupted.turn(cp.turns.at(-1),cp.history_revision),e=>e.type==='history_integrity_failed');
+  const wrongRevision=createSegmentedHistoryReader(cv.id,{fetcher:async(path,opts)=>{
+    const r=await clientFetch(path,opts);
+    if(!path.includes('view=part'))return r;
+    const headers=new Headers(r.headers);headers.set('X-Coast-History-Revision','0'.repeat(64));
+    return new Response(await r.arrayBuffer(),{headers,status:r.status});
+  }});
+  await assert.rejects(()=>wrongRevision.turn(cp.turns.at(-1),cp.history_revision),e=>e.type==='history_integrity_failed');
+  const cancel=new AbortController();cancel.abort();
+  await assert.rejects(()=>reader.page({signal:cancel.signal}),e=>e.name==='AbortError');
+  const update=await call('PUT',cp.history_revision,{...saved,turns:[...saved.turns,{id:'after-client-read',user:{variants:[{id:'after-client-user',content:'new'}]}}]});
+  assert.equal(update.status,200);
+  await assert.rejects(()=>reader.turn(cp.turns.at(-1),cp.history_revision),e=>e.type==='history_changed'&&e.status===409);
+
+
 }
