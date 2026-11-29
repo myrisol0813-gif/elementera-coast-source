@@ -40,6 +40,13 @@ class PendingHistoryJournal(private val store:LocalPersistence) {
         write(s,id,read(s,id)+entry)
         entry
     }
+    /** Claim a save slot and write the snapshot within the same store lock. */
+    fun stageIfEmpty(id:String,history:RemoteHistory):Entry?=store.readConsistent{s->
+        if(read(s,id).isNotEmpty())null else {
+            require(history.conversationId==null||history.conversationId==id)
+            Entry(UUID.randomUUID().toString(),id,history).also{write(s,id,listOf(it))}
+        }
+    }
     /** A receipt/discard can remove only the exact observed tickets. */
     fun clear(id:String,tickets:Set<String>)=store.readConsistent{s->
         val old=read(s,id)
