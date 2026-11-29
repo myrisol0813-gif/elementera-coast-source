@@ -15,6 +15,7 @@ export const archiveV2Transport=Object.freeze({
   libraryCover:id=>requestJson(base+'/library-cover/'+segment(id)),
   verification:(id,manifest,hashes)=>requestJson(sessions+'/'+segment(id)+'/verification',{method:'POST',body:JSON.stringify({manifest,...(hashes===undefined?{}:{hashes})})}),
   preflight:(id,manifest)=>requestJson(sessions+'/'+segment(id)+'/preflight',{method:'POST',body:JSON.stringify(manifest)}),
+  acquireSession:manifest=>requestJson(sessions+'/acquire',{method:'POST',body:JSON.stringify({manifest})}),
   createSession:()=>requestJson(sessions,{method:'POST'}),
   listSessions:()=>requestJson(sessions),
   cancelSession:id=>requestJson(sessions+'/'+segment(id),{method:'DELETE'}),
