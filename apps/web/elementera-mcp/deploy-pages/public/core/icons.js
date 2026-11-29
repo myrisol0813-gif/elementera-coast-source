@@ -26,6 +26,8 @@ const ICONS = Object.freeze({
   send: outline('<path d="m4 11 16-7-6.5 16-2.2-6.2Z"/><path d="m11.3 13.8 4.4-4.4"/>'),
   stop: solid('<rect x="7" y="7" width="10" height="10" rx="2"/>'),
   call: outline('<path d="M7.2 4.5 10 8.2 8.4 10c1.2 2.5 3.1 4.4 5.6 5.6l1.8-1.6 3.7 2.8-.9 2.4c-.4 1-1.5 1.5-2.5 1.2C9.9 18.6 5.4 14.1 3.6 7.9c-.3-1 .2-2.1 1.2-2.5Z"/>'),
+  folder: outline('<path d="M3 7h7l2 2h9v10H3z"/>'),
+  settings: outline('<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/>'),
   back: outline('<path d="m14.5 5-7 7 7 7"/>'),
 
   // Restored from the original hand-drawn action SVG set.
