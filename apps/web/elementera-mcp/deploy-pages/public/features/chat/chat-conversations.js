@@ -113,7 +113,7 @@ export function createChatConversations({
     renderConversationList();
     setStatus('正在载入聊天记录…', 'loading');
     const cached = runtime.histories.get(conversationId) || createState();
-    const hasTask = () => runtime.generation?.conversationId === conversationId || runtime.pendingComposerSend === conversationId || runtime.finalizingConversationId === conversationId;
+    const hasTask = () => runtime.generation?.conversationId === conversationId || runtime.pendingComposerSend === conversationId || runtime.finalizingConversationId === conversationId || runtime.saveChains.has(conversationId) || runtime.historyConflicts?.has(conversationId);
     const cachedOnly = hasTask();
     runtime.desk?.onConversationChanged(cached, conversationId);
     if (conversation?.source !== 'rikkahub') runtime.rikkahubAttachments.delete(conversationId);
@@ -155,27 +155,41 @@ export function createChatConversations({
     if (runtime.deletedIds.has(conversationId)) return Promise.resolve();
     const snapshot = normalizeState(value);
     runtime.histories.set(conversationId, snapshot);
-    const previous = runtime.saveChains.get(conversationId) || Promise.resolve();
-    const next = previous.catch(() => undefined).then(async () => {
-      if (runtime.deletedIds.has(conversationId)) return;
-      const saved=await requestJson(`${API.history}?conversation_id=${encodeURIComponent(conversationId)}`, {
-        method: 'PUT',
-        body: JSON.stringify(snapshot),
-        ...(deleteRevision?{headers:{'X-Coast-Delete-Revision':deleteRevision}}:{}),
+    const initialRevision=snapshot.history_revision||null;
+    const previous=runtime.saveChains.get(conversationId);
+    const conflictError=()=>Object.assign(new Error('历史版本冲突；本地未保存记录仍在当前页面，请先复制保留。'),{type:'history_changed',status:409});
+    const next=(previous?(initialRevision?previous:previous.catch(()=>undefined)):Promise.resolve()).then(async prior=>{
+      if(runtime.deletedIds.has(conversationId))return;
+      if(runtime.historyConflicts?.has(conversationId))throw conflictError();
+      if(initialRevision&&prior?.revision&&initialRevision!==prior.revision&&initialRevision!==prior.lineage)throw conflictError();
+      const baseRevision=initialRevision?(prior?.revision||initialRevision):null;
+      const body={...snapshot};delete body.history_revision;
+      const headers={...(deleteRevision?{'X-Coast-Delete-Revision':deleteRevision}:{}),...(baseRevision?{'X-Coast-Base-Revision':baseRevision}:{})};
+      const saved=await requestJson(`${API.history}?conversation_id=${encodeURIComponent(conversationId)}`,{
+        method:'PUT',body:JSON.stringify(body),headers,
       });
-      if(saved.history&&runtime.histories.get(conversationId)===snapshot)setHistory(conversationId,saved.history);
-      if (runtime.currentId === conversationId) setStatus('');
-    }).catch(async (error) => {
-      if (runtime.currentId === conversationId && !runtime.deletedIds.has(conversationId)) {
-        if(['image_pending','image_history_changed','history_changed','reply_group_history_changed','reply_run_active','wake_history_changed'].includes(error.type))try{const fresh=await requestJson(`${API.history}?conversation_id=${encodeURIComponent(conversationId)}`);setHistory(conversationId,fresh.history);renderMessages(conversationId);}catch{}
-        setStatus(`聊天记录写入失败：${error.message}`, 'error');
+      const revision=saved.history_revision||saved.history?.history_revision;
+      if(baseRevision&&!revision)throw Object.assign(new Error('保存结果缺少版本回执，未确认完成。'),{type:'history_changed',status:409});
+      const current=runtime.histories.get(conversationId);
+      if(saved.history&&current===snapshot)setHistory(conversationId,saved.history);
+      else if(revision&&current?.history_revision===initialRevision)runtime.histories.set(conversationId,{...current,history_revision:revision});
+      if(runtime.currentId===conversationId)setStatus('');
+      return {revision,lineage:prior?.lineage||initialRevision};
+    }).catch(async error=>{
+      if(initialRevision&&['history_changed','image_pending','image_history_changed','wake_history_changed','reply_group_history_changed'].includes(error.type)){
+        runtime.historyConflicts?.set(conversationId,true);
+        if(runtime.currentId===conversationId&&!runtime.deletedIds.has(conversationId)){
+          setComposerReady(false,'存在尚未保存的冲突记录，请先复制保留。');
+          setStatus('聊天保存发生冲突；本地记录仍在当前页面，没有覆盖服务器，请先复制保留，勿刷新页面。','error');
+        }
+      }else if(runtime.currentId===conversationId&&!runtime.deletedIds.has(conversationId)){
+        if(!initialRevision&&['image_pending','image_history_changed','history_changed','wake_history_changed'].includes(error.type))try{const fresh=await requestJson(`${API.history}?conversation_id=${encodeURIComponent(conversationId)}`);setHistory(conversationId,fresh.history);renderMessages(conversationId);}catch{}
+        setStatus(`聊天记录写入失败：${error.message}`,'error');
       }
       throw error;
     });
-    runtime.saveChains.set(conversationId, next);
-    next.finally(() => {
-      if (runtime.saveChains.get(conversationId) === next) runtime.saveChains.delete(conversationId);
-    }).catch(() => undefined);
+    runtime.saveChains.set(conversationId,next);
+    next.finally(()=>{if(runtime.saveChains.get(conversationId)===next)runtime.saveChains.delete(conversationId);}).catch(()=>undefined);
     return next;
   }
 
@@ -231,6 +245,7 @@ export function createChatConversations({
     runtime.conversations = runtime.conversations.filter((item) => item.id !== conversationId);
     runtime.composerDrafts?.remove(conversationId);
     runtime.histories.delete(conversationId);
+    runtime.historyConflicts?.delete(conversationId);
     runtime.searchPreview?.delete(conversationId);
     runtime.treasureIndicators?.delete(conversationId);
     runtime.rikkahubAttachments.delete(conversationId);
