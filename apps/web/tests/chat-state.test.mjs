@@ -648,3 +648,41 @@ assert.equal(normalizeServerHistory(retryHistory).turns[0].assistant.variantsByU
   await beginHistoryMigrationRehearsal(db,{...args,migrationId:'new-run'});
   assert.equal((await stepHistoryMigrationRehearsal(db,'new-run')).completed_turns,1);
 }
+
+{
+  const {D1Database}=await import('./d1-helper.mjs');
+  const {beginIncrementalRehearsal,stageIncrementalOperation,publishIncrementalOperation,readIncrementalTurn,pruneIncrementalOperation}=await import('../functions/chat-history-incremental.js');
+  const db=new D1Database(),id='prune-fixture';
+  let revision=(await beginIncrementalRehearsal(db,id)).revision;
+  const turn=(id,content)=>({id,user:{variants:[{id:'u-'+id,content}]},assistant:{variantsByUserVariant:{0:[{id:'a-'+id,content:'reply'}]}}});
+  const first={operationId:'first',baseRevision:revision,kind:'append',turnId:'t1',turn:turn('t1','潮🌊'.repeat(90000))};
+  const staged=await stageIncrementalOperation(db,id,first,0);
+  for(let i=1;i<staged.part_count;i++)await stageIncrementalOperation(db,id,first,i);
+  const original=await publishIncrementalOperation(db,id,'first');revision=original.revision;
+  await assert.rejects(()=>pruneIncrementalOperation(db,id,revision,'first'),/incremental_prune_conflict_or_active/);
+  const stale={operationId:'stale',baseRevision:revision,kind:'append',turnId:'t2',turn:turn('t2','draft')};
+  await stageIncrementalOperation(db,id,stale,0);
+  await assert.rejects(()=>pruneIncrementalOperation(db,id,revision,'stale'),/incremental_prune_conflict_or_active/);
+  const edit={operationId:'edit',baseRevision:revision,kind:'replace',turnId:'t1',turn:turn('t1','new')};
+  await stageIncrementalOperation(db,id,edit,0);revision=(await publishIncrementalOperation(db,id,'edit')).revision;
+  await assert.rejects(()=>pruneIncrementalOperation(db,id,original.revision,'first'),/incremental_prune_conflict_or_active/);
+  const partial=await pruneIncrementalOperation(db,id,revision,'first',{limit:1});
+  assert.equal(partial.removed,1);assert.equal(partial.cleanup_pending,true);
+  assert.deepEqual(await publishIncrementalOperation(db,id,'first'),original);
+  await assert.rejects(()=>stageIncrementalOperation(db,id,first,0),/incremental_operation_pruned/);
+  let result=partial;while(result.cleanup_pending)result=await pruneIncrementalOperation(db,id,revision,'first',{limit:1});
+  assert.equal((await pruneIncrementalOperation(db,id,revision,'first')).removed,0);
+  assert.equal((await pruneIncrementalOperation(db,id,revision,'stale')).cleanup_pending,false);
+  await assert.rejects(()=>publishIncrementalOperation(db,id,'stale'),/incremental_operation_pruned/);
+  await assert.rejects(()=>stageIncrementalOperation(db,id,stale,0),/incremental_operation_pruned/);
+  assert.equal((await readIncrementalTurn(db,id,revision,'t1')).turn.user.variants[0].content,'new');
+  await assert.rejects(()=>pruneIncrementalOperation(db,id,revision,'edit'),/incremental_prune_conflict_or_active/);
+  const del={operationId:'delete',baseRevision:revision,kind:'delete',turnId:'t1'};
+  await stageIncrementalOperation(db,id,del);revision=(await publishIncrementalOperation(db,id,'delete')).revision;
+  assert.equal((await pruneIncrementalOperation(db,id,revision,'edit')).cleanup_pending,false);
+  assert.equal(db.database.prepare('SELECT COUNT(*) AS n FROM coast_history_inc_parts WHERE conversation_id=?').get(id).n,0);
+  assert.equal(db.database.prepare('SELECT COUNT(*) AS n FROM coast_history_inc_ops WHERE conversation_id=?').get(id).n,4);
+  assert.equal(db.database.prepare('SELECT COUNT(*) AS n FROM coast_history_inc_message_ids WHERE conversation_id=?').get(id).n,2);
+  await assert.rejects(()=>pruneIncrementalOperation(db,'migration-disposable',revision,'first'),/invalid_incremental_prune_target/);
+  assert.equal(db.database.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='conversation_states'").get().n,0);
+}
