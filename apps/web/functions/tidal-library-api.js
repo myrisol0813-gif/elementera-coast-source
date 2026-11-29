@@ -1,3 +1,4 @@
+import { readBoundedBytes } from './http.js';
 import { privateMediaResponse } from './private-media-response.js';
 import { LibraryError, LIBRARY_LIMITS, listLibraryBooks, createLibraryBook, getLibraryBook,
   readLibraryChapter, readFullLibraryChapter, updateLibraryProgress, listLibraryNotes, writeLibraryNote, editLibraryNote, deleteLibraryNote,
@@ -43,9 +44,9 @@ async function route(request,env,session) {
     }
     if(request.method==='PUT'){
       const mime=(request.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
-      const length=Number(request.headers.get('content-length')||0);
-      if(length>COVER_LIMIT_BYTES)throw new LibraryError('cover_limit','封面最大 600 KB，请压缩后再上传。');
-      const bytes=new Uint8Array(await request.arrayBuffer());
+      let bytes;
+      try{bytes=await readBoundedBytes(request,COVER_LIMIT_BYTES);}
+      catch(error){if(error?.message==='body_too_large')throw new LibraryError('cover_limit','封面最大 600 KB，请压缩后再上传。',413);throw new LibraryError('cover_format','封面请求无法读取。');}
       return json({ok:true,cover:await putLibraryCover(db,id,bytes,mime)});
     }
     if(request.method==='DELETE')return json({ok:true,cover:await deleteLibraryCover(db,id)});
