@@ -8,6 +8,7 @@ import { createChatVoice } from './chat/chat-voice.js';
 import { createChatTreasures } from './chat/chat-treasures.js';
 import { createChatWindowSettings } from './chat/chat-window-settings.js';
 import { createChatConversations } from './chat/chat-conversations.js';
+import { createHistoryRecovery } from './chat/history-recovery.js';
 import { createChatGeneration } from './chat/chat-generation.js';
 import {
   DEFAULT_MODEL,
@@ -73,6 +74,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
   };
 
   const ui = {};
+  runtime.historyRecovery=createHistoryRecovery(localStorage);
   // Device-only composer text, isolated by the real conversation ID.
   const drafts = new Map();
   const draftKey = (id) => 'coast.composer.draft.v1.' + encodeURIComponent(id);
@@ -123,9 +125,17 @@ export function createChat({ storage, toast, dogtalk, router }) {
 
   function setStatus(message = '', kind = 'error') {
     if (!ui.status) return;
-    ui.status.textContent = message;
-    ui.status.dataset.kind = kind;
-    ui.status.hidden = !message;
+    const conflict=runtime.historyConflicts.get(runtime.currentId);
+    ui.status.textContent=conflict?(conflict.durable?'存在未确认的本机聊天副本。请导出后处理，不会自动覆盖服务器。':'本机恢复副本未确认写入或无法读取。请先导出可见记录，暂勿关闭页面。'):message;
+    ui.status.dataset.kind=conflict?'error':kind;
+    ui.status.hidden=!message&&!conflict;
+    if(conflict){
+      for(const [action,label] of [['recovery-export','导出恢复副本'],['recovery-resume','读取正式记录']]){
+        const button=document.createElement('button');
+        button.type='button';button.dataset.action='chat:'+action;button.textContent=label;
+        ui.status.append(' ',button);
+      }
+    }
   }
 
   function notifyProfile() {
@@ -280,6 +290,35 @@ export function createChat({ storage, toast, dogtalk, router }) {
     voice,
     refreshTreasureIndex: treasures.refreshIndex,
   });
+
+  async function recoverHistory(action){
+    const id=runtime.currentId;
+    if(!runtime.historyConflicts.has(id))return;
+    if(runtime.saveChains.has(id)||runtime.generation||runtime.finalizing||runtime.pendingComposerSend)return toast('请等待当前保存结束。');
+    if(action==='recovery-export'){
+      let entries=[];let readFailed=false;
+      try{entries=runtime.historyRecovery.list(id).map(v=>v.entry);}catch{readFailed=true;}
+      const current=runtime.histories.get(id);
+      const blob=new Blob([JSON.stringify({format:'coast-pending-history-v1',conversation_id:id,recovery_read_failed:readFailed,entries,current},null,2)],{type:'application/json'});
+      const url=URL.createObjectURL(blob),link=document.createElement('a');
+      link.href=url;link.download='coast-pending-history-'+id+'.json';link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+      toast('已发起恢复副本下载，请确认文件完整保存。');
+      return;
+    }
+    if(action==='recovery-resume'){
+      let entries;
+      try{entries=runtime.historyRecovery.list(id);}catch{return toast('恢复区无法读取，未丢弃任何记录。');}
+      if(!confirm('确认已经保存恢复副本？继续将丢弃此窗口当前未确认的本机副本，并重新读取正式记录。不会重发消息或覆盖服务器。'))return;
+      try{
+        runtime.historyRecovery.discard(id,entries);
+        if(runtime.historyRecovery.list(id).length)return toast('检测到另一份新副本，请先处理。');
+        runtime.historyConflicts.delete(id);
+        runtime.histories.delete(id);
+        await loadConversation(id);
+      }catch{toast('恢复区处理失败，未确认清理，请检查。');}
+    }
+  }
 
   const windowSettings = createChatWindowSettings({
     runtime,
@@ -493,6 +532,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
     handleInput,
     handleChange,
   } = createChatActions({
+    recoverHistory,
     runtime,
     ui,
     toast,
