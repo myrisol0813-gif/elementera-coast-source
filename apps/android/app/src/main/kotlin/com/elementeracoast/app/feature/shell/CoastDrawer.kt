@@ -604,8 +604,10 @@ private fun PartitionConversationList(
                             Icon(if(expanded)Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,if(expanded)"收起分区" else "展开分区",modifier=Modifier.size(18.dp))
                             Text(part.name,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)
                         }
-                        MigrationAction(enabled=enabled,onClick={edit=part;draft=part.name;editOpen=true}){Text("改名",style=MaterialTheme.typography.labelSmall)}
-                        MigrationAction(enabled=enabled,onClick={remove=part}){Text("移除",style=MaterialTheme.typography.labelSmall)}
+                    }
+                    if(expanded) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        MigrationAction(enabled=enabled,modifier=Modifier.weight(1f),onClick={edit=part;draft=part.name;editOpen=true}){Text("改名",style=MaterialTheme.typography.labelSmall)}
+                        MigrationAction(enabled=enabled,modifier=Modifier.weight(1f),onClick={remove=part}){Text("移除",style=MaterialTheme.typography.labelSmall)}
                     }
                     if(expanded){
                         if(items.isEmpty())Text("暂无窗口",modifier=Modifier.padding(10.dp),color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.bodySmall)
