@@ -155,15 +155,23 @@ export async function buildDreamToolContext(env,claim,actual,now,modelEntry=cach
 // enabled and the caller must be trusted. Native plan models are intentionally
 // not sent to OpenRouter. No scheduler is installed by this module.
 export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,expectedRevision=null,now=Date.now(),
-  prepare=prepareFormalChat,invoke=requestOpenRouter,generateImage=generateDreamImage,modelEntry=cachedCatalogModel,clock=Date.now}={}){
+  prepare=prepareFormalChat,invoke=requestOpenRouter,generateImage=generateDreamImage,modelEntry=cachedCatalogModel,clock=Date.now,segmentedExecutionRehearsal=false}={}){
   const db=env.COAST_CHAT_DB;
   if(env.COAST_DREAM_TIDE_ENABLED!=='true'||busy!==false||signal?.aborted)return {status:'disabled_or_busy'};
   const config=await dreamExecutionConfig(db,cid,expectedRevision);
   if(!config||currentModelId!==config.modelId||!/^[-\w.]+\/.+/.test(currentModelId))return {status:'not_authorized'};
+  const selected=await getWritableHistoryRehearsal(db,cid);
+  // This is an internal, explicitly injected test execution, not a scheduler
+  // flag or HTTP option. Never send an isolated selected window to a real provider.
+  if(selected){
+    if(!segmentedExecutionRehearsal||prepare===prepareFormalChat||invoke===requestOpenRouter)return {status:'history_authority_unavailable'};
+    const supported=new Set(['allowMessage','includeRecentChat','readHistory','includeTime','includePrevious','includeReplies']);
+    if(config.allowExtra||Object.entries(config.execution||{}).some(([k,v])=>v===true&&!supported.has(k)))return {status:'segmented_execution_unsupported'};
+  }else if(segmentedExecutionRehearsal)return {status:'history_authority_unavailable'};
   await recoverSingleChatRuns(db,now);
   await recoverStaleReplyRuns(db,now,cid);
   await recoverDreamTide(db,now);
-  const claim=await claimDreamTide(db,cid,{now,currentModelId,busy:false,expectedRevision:config.revision});
+  const claim=await claimDreamTide(db,cid,{now,currentModelId,busy:false,expectedRevision:config.revision,segmentedDeliveryRehearsal:!!selected&&segmentedExecutionRehearsal});
   if(!claim)return {status:'not_due'};
   const controller=new AbortController(),abort=()=>controller.abort();
   if(signal?.aborted)abort();else signal?.addEventListener('abort',abort,{once:true});
@@ -182,7 +190,13 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
     if(!actual||actual.modelId!==currentModelId)throw new DOMException('Aborted','AbortError');
     await authorize();
     const e=actual.execution;
-    const {toolContext,imageModel,commonNames,allowed}=await buildDreamToolContext(env,claim,actual,now,modelEntry);
+    const resolved=await buildDreamToolContext(env,claim,actual,now,modelEntry);
+    const {toolContext,imageModel,commonNames}=resolved;
+    let allowed=resolved.allowed;
+    if(selected){
+      allowed=allowed.filter(t=>['dream_send_message','dream_read_history'].includes(t.function?.name)).map(t=>t.function.name==='dream_send_message'?tool('dream_send_message','可选：向当前窗口发送一条正式纯文字消息。',{body:{type:'string',minLength:1,maxLength:12000}},['body']):t);
+      if(actual.execution.allowMessage&&!allowed.some(t=>t.function.name==='dream_send_message'))throw Error('segmented_send_unavailable');
+    }
     await authorize();
     const context=await buildDreamContext(db,claim,actual,now,env,e.toolBudget?allowed:[]);
     await authorize();
@@ -298,7 +312,8 @@ export async function executeDreamTide(env,cid,{currentModelId,busy=true,signal,
       }
       messages=[...messages,{role:'assistant',content:typeof choice.message.content==='string'?choice.message.content:null,tool_calls:requested},...results];
     }
-    if(status==='completed'&&lastMessageId){
+    if(status==='completed'&&lastMessageId&&selected)soilResult={status:'skipped',reason:'segmented_soil_not_supported'};
+    if(status==='completed'&&lastMessageId&&!selected){
       try{
         const result=await organizeWakeSoil(env,cid,{model:currentModelId,assistantId:lastMessageId,authorize,includeUserPortrait:e.includeUserPortrait,includeSelfPortrait:e.includeSelfPortrait,request:async input=>{
           await authorize();

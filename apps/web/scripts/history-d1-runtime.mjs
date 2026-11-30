@@ -1,3 +1,4 @@
+import {executeDreamTide} from '../functions/dream-tide-executor.js';
 import {armDreamTide,claimDreamTide,settleDreamTide} from '../functions/dream-tide-ledger.js';
 import {reserveDreamStep,recordDreamStep,reserveDreamTool,recordDreamTool,readDreamHistory} from '../functions/dream-tide-records.js';
 import {executeDurableReplyRun,acquireReplyRun,reserveReplyStep,claimReplyStep,commitReplyStep,recoverStaleReplyRuns} from '../functions/chat-reply-run.js';
@@ -314,6 +315,35 @@ try{
   assert.equal(wakeState.turns.at(-1).assistant.variantsByUserVariant['0'][0].content,'wake text');
   assert.equal((await sql("SELECT COUNT(*) AS n FROM dream_tide_arrivals WHERE conversation_id=? AND message_id=?",replyCv.id,sent.record_id).first()).n,1);
   assert.equal(await settleDreamTide(db,wake,'completed',wakeNow),true);
+  assert.equal((await sql('SELECT state_json FROM conversation_states WHERE conversation_id=?',replyCv.id).first()).state_json,replySource.raw);
+
+  // Actual autonomous executor, with isolated injected provider responses.
+  const nextWake=wakeNow+86400000;
+  const nextWakeRevision=await armDreamTide(db,replyCv.id,{dailyTime:'12:00',timeZone:'UTC',execution:{tokenBudget:16000,outputLimit:400,toolBudget:3,readTurns:8,invitation:'synthetic executor',allowMessage:true,includeRecentChat:true}},model,nextWake-60000);
+  assert.ok(nextWakeRevision);
+  const dreamEnv={COAST_CHAT_DB:db,COAST_DREAM_TIDE_ENABLED:'true'};
+  const prepareWake=async(_env,input)=>({modelId:model,payload:{model,messages:input.messages,tools:input.tools,max_tokens:input.settings.max_tokens}});
+  let invocations=0;
+  const invokeWake=async(_env,payload)=>{
+    invocations++;
+    assert.ok(JSON.stringify(payload.messages).includes('wake text'),'selected history reaches actual executor');
+    if(invocations===1){
+      assert.deepEqual(payload.tools.map(t=>t.function.name),['dream_send_message']);
+      return {model,usage:{prompt_tokens:200,completion_tokens:20,total_tokens:220,cost:0},choices:[{finish_reason:'tool_calls',message:{content:null,tool_calls:[{id:'runtime-send',type:'function',function:{name:'dream_send_message',arguments:JSON.stringify({body:'executor wake delivered'})}}]}}]};
+    }
+    assert.ok(payload.messages.some(m=>m.role==='tool'&&JSON.parse(m.content).ok===true));
+    return {model,usage:{prompt_tokens:220,completion_tokens:5,total_tokens:225,cost:0},choices:[{finish_reason:'stop',message:{content:'finished'}}]};
+  };
+  const wakeOptions={currentModelId:model,busy:false,now:nextWake,clock:()=>nextWake,expectedRevision:nextWakeRevision,prepare:prepareWake,invoke:invokeWake,modelEntry:()=>({context_length:32000})};
+  assert.equal((await executeDreamTide(dreamEnv,replyCv.id,wakeOptions)).status,'history_authority_unavailable');
+  assert.equal(invocations,0);
+  const executedWake=await executeDreamTide(dreamEnv,replyCv.id,{...wakeOptions,segmentedExecutionRehearsal:true});
+  assert.equal(executedWake.status,'completed');assert.equal(invocations,2);
+  assert.equal(executedWake.soil.reason,'segmented_soil_not_supported');
+  assert.equal(executedWake.tool_calls,1);
+  assert.equal((await sql('SELECT status FROM dream_tide_runs WHERE claim_id=?',executedWake.claimId).first()).status,'completed');
+  const executorHistory=await readSelectedProducerState(db,await getWritableHistoryRehearsal(db,replyCv.id));
+  assert.equal(executorHistory.turns.at(-1).assistant.variantsByUserVariant['0'][0].content,'executor wake delivered');
   assert.equal((await sql('SELECT state_json FROM conversation_states WHERE conversation_id=?',replyCv.id).first()).state_json,replySource.raw);
 
   // Exercise the actual legacy-authority turn operation, not the isolated
