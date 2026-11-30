@@ -6,6 +6,7 @@ import {getWritableHistoryRehearsal,selectedHeadGate,selectedHistoryRevision,sel
 import {readIncrementalOrdinalPage,describeIncrementalOperation,beginIncrementalRehearsal,ensureIncrementalSchema,stageIncrementalManifest,stageIncrementalPart,publishIncrementalOperation,readIncrementalTurn} from './chat-history-incremental.js';
 import {readDreamArchive,validateDreamMediaOrigin} from './dream-tide-archive.js';
 import {MAX_ATTACHMENT_BYTES} from './chat-attachments.js';
+import {archivedAttachmentRecordId,ensureArchivedAttachmentSchema,prepareArchivedAttachment,hasArchivedAttachmentSchema} from './chat-history-archive-attachments.js';
 import {VOICE_LIMITS} from './voice-clips.js';
 import {digestBytes,stageVerifiedObject} from './coast-archive-v2-chunks.js';
 import {validateArchiveManifest} from './coast-archive-v2-manifest.js';
@@ -273,7 +274,7 @@ export async function stepSegmentedArchiveRestore(db,sessionId,manifest,cid){
 
 // Bounded dependency preflight for an archived chat. This validates staged
 // bytes and source references, not target insertion or full archive coverage.
-export async function verifySegmentedArchiveDependencies(db,sessionId,manifest,cid){
+export async function verifySegmentedArchiveDependencies(db,sessionId,manifest,cid,{includePlan=false}={}){
   const {root,v,objects}=await readRoot(db,sessionId,manifest,cid);
   const modules=new Set(['attachments','voice','dogtalk_records','dogtalk_snapshots','thinking_soil','thinking_soil_history']);
   const linked=manifest.records.filter(r=>r!==root&&r.dependencies.includes('chat/'+cid));
@@ -284,8 +285,10 @@ export async function verifySegmentedArchiveDependencies(db,sessionId,manifest,c
   const hashes=new Set([...root.media_objects,...group.flatMap(r=>[r.record_object,...r.media_objects])]);
   check(v.total_turns<=512&&[...hashes].reduce((n,h)=>n+objects.get(h).size,0)<=16*1024*1024,'dependency preflight exceeds 512 turns or 16 MiB',413);
   const turnIds=new Set(v.turns.map(t=>t.turn_id)),messages=new Map(),refs=new Map(),voiceRefs=new Map(),snapshotRefs=new Map();
+  let attachmentOnlyCompatible=!v.dream_tide;
   for(const t of v.turns){
     const {turn}=await verifyTurn(db,sessionId,objects,t,v.ledger);
+    if(turn.turn_type||[...turn.user.variants,...Object.values(turn.assistant.variantsByUserVariant).flat()].some(m=>m.voice_ids?.length||m.dogtalk_snapshot_id||['dream_tide','landing'].includes(m.generation_source)))attachmentOnlyCompatible=false;
     for(const [role,variants] of [['user',turn.user.variants],['assistant',Object.values(turn.assistant.variantsByUserVariant).flat()]]){
       for(const m of variants){
         messages.set(m.id,{turn:t.turn_id,role});
@@ -303,9 +306,14 @@ export async function verifySegmentedArchiveDependencies(db,sessionId,manifest,c
   let binaryBytes=0;
   const foundAttachments=new Set(),foundVoices=new Set(),foundSnapshots=new Set(),parents=new Map(),snapshots=[];
   const stamp=x=>Number.isSafeInteger(x)&&x>=0;
+  const attachmentPlan=[];
   for(const r of group){
     const payload=JSON.parse(dec.decode(await readObject(db,sessionId,objects.get(r.record_object),MAX_ROOT))),m=payload?.data;
-    check(m&&m.conversation_id===cid&&(['thinking_soil','thinking_soil_history'].includes(r.module)||m.id===r.id),'segmented dependency identity mismatch');
+    check(m&&m.conversation_id===cid,'segmented dependency identity mismatch');
+    if(r.module==='attachments'){
+      const expected=v.conversation.source==='archive_segmented'?await archivedAttachmentRecordId(cid,m.id):m.id;
+      check(r.id===expected&&!foundAttachments.has(m.id),'segmented attachment identity mismatch');
+    }else check(['thinking_soil','thinking_soil_history'].includes(r.module)||m.id===r.id,'segmented dependency identity mismatch');
     check(r.module==='dogtalk_snapshots'?r.dependencies.length===2&&r.dependencies.includes('dogtalk_records/'+m.dogtalk_id):r.dependencies.length===1,'segmented dependency edge mismatch');
     if(r.module==='attachments'||r.module==='voice'){
       const attachment=r.module==='attachments',d=objects.get(r.media_objects[0]);
@@ -316,7 +324,8 @@ export async function verifySegmentedArchiveDependencies(db,sessionId,manifest,c
         const ref=refs.get(m.id);
         check(!m.id.startsWith('att_dream_')||(m.turn_id==null?!ref:!!ref&&ref.turns.size===1&&ref.turns.has(m.turn_id)),'autonomous attachment origin differs from history');
         check(!ref||(ref.ref.size===m.size&&ref.ref.type===m.kind&&ref.ref.name===m.name&&ref.ref.mime===m.mime&&(m.turn_id==null||[...ref.turns].every(t=>t===m.turn_id))),'attachment metadata differs from history');
-        foundAttachments.add(m.id);
+        check(Object.keys(m).every(k=>['id','conversation_id','turn_id','kind','name','mime','size','created_at','updated_at'].includes(k)),'unknown attachment metadata');
+        foundAttachments.add(m.id);attachmentPlan.push({metadata:m,descriptor:d});
       }else{
         check(id(m.id)&&typeof m.source==='string'&&m.source.length<=160&&typeof m.voice_id==='string'&&m.voice_id.length<=180&&typeof m.text==='string'&&m.text.length<=VOICE_LIMITS.text_chars&&stamp(m.created_at)&&d.size<=VOICE_LIMITS.audio_bytes,'invalid voice metadata');
         const ref=voiceRefs.get(m.id);
@@ -349,7 +358,7 @@ export async function verifySegmentedArchiveDependencies(db,sessionId,manifest,c
   }
   check(snapshots.every(m=>parents.get(m.dogtalk_id)?.scope_key===m.scope_key),'snapshot parent missing or scope mismatch');
   check([...refs.keys()].every(k=>foundAttachments.has(k))&&[...voiceRefs.keys()].every(k=>foundVoices.has(k))&&[...snapshotRefs.keys()].every(k=>foundSnapshots.has(k)),'referenced archived original or snapshot missing');
-  return {conversation_id:cid,related_records:group.length,binary_bytes:binaryBytes,declared_dependencies_verified:true,referenced_originals_verified:true,unsupported_linked_records:unsupported,complete_restore_verified:false,can_commit:false,scope:'bounded_declared_dependency_preflight'};
+  return {conversation_id:cid,related_records:group.length,binary_bytes:binaryBytes,declared_dependencies_verified:true,referenced_originals_verified:true,unsupported_linked_records:unsupported,complete_restore_verified:false,can_commit:false,scope:'bounded_declared_dependency_preflight',...(includePlan?{attachmentPlan,attachmentOnlyCompatible:attachmentOnlyCompatible&&unsupported.length===0&&group.every(r=>r.module==='attachments')}: {})};
 }
 
 // Actual publication into an owner-visible, immutable archive window. It is
@@ -359,7 +368,10 @@ export async function publishSegmentedArchiveWindow(db,sessionId,manifest,cid,co
   const fingerprint=await digestBytes(enc.encode(JSON.stringify(manifest)));
   const c=v.conversation;
   check(!v.dream_tide&&(c.source==='coast'||c.source==='archive_segmented'&&id(c.source_window_id)&&c.source_window_id!==cid)&&['main','radio'].includes(c.room_type)&&typeof c.title==='string'&&c.title.trim()&&c.title.length<=1000&&Number.isSafeInteger(c.created_at)&&c.created_at>=0&&c.deleted_at==null,'only plain chat archives can be published in this rehearsal');
-  check(!manifest.records.some(r=>r!==root&&r.dependencies.includes('chat/'+cid)),'linked archive records require full group restoration');
+  const linked=manifest.records.filter(r=>r!==root&&r.dependencies.includes('chat/'+cid));
+  check(linked.every(r=>r.module==='attachments'),'linked archive records require full group restoration');
+  const withAttachments=linked.length>0;
+  const scope=withAttachments?'attachment_segmented_archive_window':'plain_segmented_archive_window';
   await ensureChatSchema(db);
   await ensureIncrementalSchema(db);
   await installHistoryFreezeRehearsal(db,{archiveOnly:true});
@@ -380,19 +392,30 @@ export async function publishSegmentedArchiveWindow(db,sessionId,manifest,cid,co
     await db.prepare("CREATE TRIGGER IF NOT EXISTS coast_archive_immutable_publication_"+event.toLowerCase()+" BEFORE "+event+" ON coast_history_archive_publications BEGIN SELECT RAISE(ABORT,'archive_window_read_only'); END").run();
     await db.prepare("CREATE TRIGGER IF NOT EXISTS coast_archive_immutable_selection_"+event.toLowerCase()+" BEFORE "+event+" ON coast_history_freeze_rehearsal WHEN EXISTS(SELECT 1 FROM coast_history_archive_publications WHERE conversation_id=OLD.conversation_id) BEGIN SELECT RAISE(ABORT,'archive_window_read_only'); END").run();
   }
-  const resultFor=r=>({conversation_id:r.conversation_id,source_conversation_id:cid,read_only:true,committed:true,scope:'plain_segmented_archive_window'});
+  const resultFor=r=>({conversation_id:r.conversation_id,source_conversation_id:cid,read_only:true,committed:true,scope,attachments:linked.length});
   const prior=await db.prepare('SELECT * FROM coast_history_archive_publications WHERE session_id=? AND source_conversation_id=?').bind(sessionId,cid).first();
   if(prior){check(prior.manifest_sha===fingerprint&&prior.root_hash===root.record_object,'archive publication identity conflict');return resultFor(prior);}
-  const row=await db.prepare("SELECT t.*,h.revision,h.next_position FROM coast_archive_segmented_targets t JOIN coast_archive_sessions s ON s.id=t.session_id JOIN coast_history_inc_heads h ON h.conversation_id=t.target_id WHERE t.session_id=? AND t.conversation_id=? AND t.manifest_sha=? AND t.root_hash=? AND t.verified_positions=? AND t.readback_position=? AND t.ledger_verified=1 AND t.verified_revision=h.revision AND t.unsupported_turns=0 AND h.next_position=? AND s.expires_at>?").bind(sessionId,cid,fingerprint,root.record_object,v.total_turns,v.total_turns,v.total_turns,Date.now()).first();
+  let attachmentPlan=[];
+  if(withAttachments){
+    const verified=await verifySegmentedArchiveDependencies(db,sessionId,manifest,cid,{includePlan:true});
+    check(verified.attachmentOnlyCompatible&&verified.attachmentPlan.length===linked.length,'only ordinary attachments can be published with this archive');
+    attachmentPlan=verified.attachmentPlan;
+    await ensureArchivedAttachmentSchema(db);
+  }
+  const row=await db.prepare("SELECT t.*,h.revision,h.next_position FROM coast_archive_segmented_targets t JOIN coast_archive_sessions s ON s.id=t.session_id JOIN coast_history_inc_heads h ON h.conversation_id=t.target_id WHERE t.session_id=? AND t.conversation_id=? AND t.manifest_sha=? AND t.root_hash=? AND t.verified_positions=? AND t.readback_position=? AND t.ledger_verified=1 AND t.verified_revision=h.revision AND (?=1 OR t.unsupported_turns=0) AND h.next_position=? AND s.expires_at>?").bind(sessionId,cid,fingerprint,root.record_object,v.total_turns,v.total_turns,Number(withAttachments),v.total_turns,Date.now()).first();
   check(row,'complete compatible isolated restoration first');
-  if(confirm!==true)return {source_conversation_id:cid,read_only:true,can_commit:true,committed:false,scope:'plain_segmented_archive_window'};
+  if(confirm!==true)return {source_conversation_id:cid,read_only:true,can_commit:true,committed:false,scope,attachments:linked.length};
   const publication='archive-publication-'+crypto.randomUUID(),newId='archive-window-'+crypto.randomUUID(),token=crypto.randomUUID(),epoch=crypto.randomUUID(),header=JSON.stringify(v.header),headerHash=await digestBytes(enc.encode(header)),rootJson=JSON.stringify(v);
   const gate="EXISTS(SELECT 1 FROM coast_history_archive_publications WHERE publication_id=? AND conversation_id=? AND target_id=?)",ga=[publication,newId,row.target_id];
   const requireChanges=()=>db.prepare("UPDATE coast_history_archive_publications SET target_id=NULL WHERE "+gate+" AND changes()<>1").bind(...ga);
+  const attachmentStatements=[];
+  for(const item of attachmentPlan)attachmentStatements.push(...await prepareArchivedAttachment(db,sessionId,newId,item.metadata,item.descriptor));
+  check(attachmentStatements.length+8<=90,'archive publication exceeds atomic statement budget',413);
   const batch=await db.batch([
-    db.prepare("INSERT INTO coast_history_archive_publications(publication_id,session_id,source_conversation_id,conversation_id,target_id,manifest_sha,root_hash,header_json,header_sha256,root_json) SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM coast_archive_segmented_targets t JOIN coast_archive_sessions s ON s.id=t.session_id JOIN coast_history_inc_heads h ON h.conversation_id=t.target_id WHERE t.session_id=? AND t.conversation_id=? AND t.target_id=? AND t.manifest_sha=? AND t.root_hash=? AND t.verified_positions=? AND t.readback_position=? AND t.ledger_verified=1 AND t.verified_revision=h.revision AND h.revision=? AND h.next_position=? AND t.unsupported_turns=0 AND s.expires_at>?)").bind(publication,sessionId,cid,newId,row.target_id,fingerprint,root.record_object,header,headerHash,rootJson,sessionId,cid,row.target_id,fingerprint,root.record_object,v.total_turns,v.total_turns,row.revision,v.total_turns,Date.now()),
+    db.prepare("INSERT INTO coast_history_archive_publications(publication_id,session_id,source_conversation_id,conversation_id,target_id,manifest_sha,root_hash,header_json,header_sha256,root_json) SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM coast_archive_segmented_targets t JOIN coast_archive_sessions s ON s.id=t.session_id JOIN coast_history_inc_heads h ON h.conversation_id=t.target_id WHERE t.session_id=? AND t.conversation_id=? AND t.target_id=? AND t.manifest_sha=? AND t.root_hash=? AND t.verified_positions=? AND t.readback_position=? AND t.ledger_verified=1 AND t.verified_revision=h.revision AND h.revision=? AND h.next_position=? AND (?=1 OR t.unsupported_turns=0) AND s.expires_at>?)").bind(publication,sessionId,cid,newId,row.target_id,fingerprint,root.record_object,header,headerHash,rootJson,sessionId,cid,row.target_id,fingerprint,root.record_object,v.total_turns,v.total_turns,row.revision,v.total_turns,Number(withAttachments),Date.now()),
     db.prepare("INSERT INTO conversations(id,user_id,title,created_at,updated_at,deleted_at,title_manual,conversation_kind,room_type,source,source_window_id) SELECT ?,'owner',?,?,?,NULL,1,'chat',?,'archive_segmented',? WHERE "+gate).bind(newId,c.title,c.created_at,v.history_updated_at,c.room_type,cid,...ga),
     requireChanges(),
+    ...attachmentStatements,
     db.prepare("INSERT INTO coast_history_freeze_rehearsal(conversation_id,token,source_revision,migration_id,target_revision,shadow_id,target_id,read_side,selection_epoch,history_updated_at) SELECT ?,?,?,?,?,?,?,'incremental_write',?,? WHERE "+gate).bind(newId,token,root.record_object,publication,row.revision,publication,row.target_id,epoch,v.history_updated_at,...ga),
     requireChanges(),
     // Detach the published target from expiring-session cleanup atomically.
