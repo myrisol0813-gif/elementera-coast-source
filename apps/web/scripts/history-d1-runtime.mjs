@@ -1,3 +1,4 @@
+import {createSelectedHistoryClient} from '../elementera-mcp/deploy-pages/public/features/chat/history-selected-client.js';
 import {executeSelectedSingleTextRehearsal} from '../functions/chat-history-single.js';
 import {acquireSingleChatRun,recoverSingleChatRuns} from '../functions/chat-single-run.js';
 import {executeDreamTide} from '../functions/dream-tide-executor.js';
@@ -402,6 +403,42 @@ try{
   assert.deepEqual(await readSelectedProducerState(db,faultBefore),faultState);
   assert.equal(await sql('SELECT claim_id FROM chat_single_runs WHERE conversation_id=?',replyCv.id).first(),null);
   assert.equal((await sql('SELECT state_json FROM conversation_states WHERE conversation_id=?',replyCv.id).first()).state_json,replySource.raw);
+
+  // Exercise real browser transport against the actual D1 HTTP router.
+  let dropResponse=false,lastBody=null,posts=0;
+  const clientFetch=async(url,options={})=>{
+    const headers=new Headers(options.headers);headers.set('Origin','https://coast.test');
+    const response=await routeChatApi(new Request(new URL(url,'https://coast.test'),{...options,headers}),{COAST_CHAT_DB:db,COAST_HISTORY_REHEARSAL_READ:'1',COAST_HISTORY_REHEARSAL_WRITE:'1'});
+    if(options.method==='POST'){
+      posts++;lastBody=options.body;
+      if(dropResponse){dropResponse=false;await response.arrayBuffer();throw Error('synthetic network loss after commit');}
+    }
+    return response;
+  };
+  const client=createSelectedHistoryClient(replyCv.id,{fetcher:clientFetch});
+  const clientPage=await client.page({limit:2});
+  assert.equal(clientPage.write_contract.version,1);assert.equal(clientPage.write_contract.max_body_bytes,2*1024*1024);
+  const clientTurn=normalizeState({turns:[{id:'client-turn',user:{variants:[{id:'client-u',content:'client original'}]},assistant:{variantsByUserVariant:{0:[]}}}]}).turns[0];
+  const op=client.prepare(clientPage,{kind:'append',turnId:clientTurn.id,turn:clientTurn,operationId:'client-retry'});
+  clientTurn.user.variants[0].content='not the original';
+  dropResponse=true;
+  await assert.rejects(()=>client.submit(op),/synthetic network loss/);
+  const firstBody=lastBody;
+  const clientReceipt=await client.submit(op);
+  assert.equal(lastBody,firstBody);assert.equal(posts,2);assert.equal(clientReceipt.replayed,true);
+  const checkedPage=await client.page({revision:clientReceipt.history_revision,limit:2});
+  const checkedTurn=await client.turn(checkedPage.turns.at(-1),checkedPage.history_revision);
+  assert.equal(checkedTurn.user.variants[0].content,'client original');
+  const stale=client.prepare(clientPage,{kind:'append',turnId:'stale-turn',turn:{...clientTurn,id:'stale-turn'},operationId:'stale-client'});
+  await assert.rejects(()=>client.submit(stale),e=>e.type==='history_changed');
+  const noWrite=await (await routeChatApi(new Request('https://coast.test/api/chat/history?view=page&conversation_id='+replyCv.id),{COAST_CHAT_DB:db,COAST_HISTORY_REHEARSAL_READ:'1'})).json();
+  assert.equal(Object.hasOwn(noWrite,'write_contract'),false);
+  assert.throws(()=>client.prepare(noWrite,{kind:'delete',turnId:clientTurn.id}),e=>e.type==='history_authority_unavailable');
+  const legacyClient=createSelectedHistoryClient(cv.id,{fetcher:clientFetch});
+  const legacyPage=await legacyClient.page();
+  assert.throws(()=>legacyClient.prepare(legacyPage,{kind:'delete',turnId:'t-0'}),e=>e.type==='history_authority_unavailable');
+  const refused=await clientFetch('/api/chat/history?operation=turn&conversation_id='+cv.id,{method:'POST',headers:{'Content-Type':'application/json','X-Coast-History-Authority':'d1-segmented-v1'},body:op.body});
+  assert.equal(refused.status,409);
 
   // Exercise the actual legacy-authority turn operation, not the isolated
   // incremental prototype. Two operations share a revision; only one may win.

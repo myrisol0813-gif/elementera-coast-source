@@ -205,6 +205,8 @@ async function history(request, env) {
     if(operationView!=='turn')throw new ChatStoreError('invalid_history_operation','未知历史操作。',400);
     const id=new URL(request.url).searchParams.get('conversation_id');
     const selected=await getWritableHistoryRehearsal(env.COAST_CHAT_DB,id);
+    const expectedAuthority=request.headers.get('X-Coast-History-Authority');
+    if(expectedAuthority!==null&&(expectedAuthority!=='d1-segmented-v1'||!selected))throw new ChatStoreError('history_authority_unavailable','分段权威已变化；不会退回旧写入接口。',409);
     const input=await body(request);
     if(selected){
       if(env.COAST_HISTORY_REHEARSAL_READ!=='1'||env.COAST_HISTORY_REHEARSAL_WRITE!=='1')throw new ChatStoreError('history_authority_unavailable','分段权威历史暂不可写，不写入旧副本。',409);
@@ -214,7 +216,7 @@ async function history(request, env) {
   }
   if(new URL(request.url).searchParams.has('view')){
     if(request.method!=='GET')return methodNotAllowed('GET');
-    return readHistoryTransport(request,env.COAST_CHAT_DB,{rehearsalRead:env.COAST_HISTORY_REHEARSAL_READ==='1'});
+    return readHistoryTransport(request,env.COAST_CHAT_DB,{rehearsalRead:env.COAST_HISTORY_REHEARSAL_READ==='1',writeBodyLimit:env.COAST_HISTORY_REHEARSAL_WRITE==='1'?BODY_LIMIT:0});
   }
   const conversationId = sanitizeId(new URL(request.url).searchParams.get('conversation_id') || '', 'conversation');
   if(await getWritableHistoryRehearsal(env.COAST_CHAT_DB,conversationId))throw new ChatStoreError('history_authority_unavailable','此窗口须使用分段历史接口；旧完整历史不可读写。',409);

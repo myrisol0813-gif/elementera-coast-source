@@ -24,7 +24,7 @@ async function selectedSegmentedRead(db,id){
   return db.prepare(`SELECT f.* FROM coast_history_freeze_rehearsal f JOIN conversations c ON c.id=f.conversation_id
     WHERE f.conversation_id=? AND f.read_side IN ('incremental','incremental_write') AND c.user_id='owner' AND c.deleted_at IS NULL`).bind(id).first();
 }
-async function readSelectedSegmentedTransport(db,query,id,view,revision,selected){
+async function readSelectedSegmentedTransport(db,query,id,view,revision,selected,writeBodyLimit){
   // The public revision also binds the selection epoch, so switching away and
   // back never makes an old cursor valid even for identical source bytes.
   const current=await selectedHistoryRevision(selected);
@@ -49,7 +49,7 @@ async function readSelectedSegmentedTransport(db,query,id,view,revision,selected
       const page=await (writable?readIncrementalOrdinalPage:readIncrementalPage)(db,selected.target_id,{revision:selected.target_revision,before,limit});
       const end=before??page.total_turns,start=Math.max(0,end-limit);
       if(!writable&&page.total_turns!==verified.total_turns||page.turns.length!==end-start||page.turns.some((t,i)=>t.position!==start+i)||page.next_before!==(start>0?start:null))throw Error('cutover_page_mismatch');
-      result=json({...shared,total_turns:page.total_turns,next_before:page.next_before,header,turns:page.turns});
+      result=json({...shared,total_turns:page.total_turns,next_before:page.next_before,header,turns:page.turns,...(writable&&writeBodyLimit>0?{write_contract:{version:1,max_body_bytes:writeBodyLimit}}:{})});
     }else{
       const turnId=query.get('turn_id');
       if(!turnId||turnId.length>200)fail('invalid_history_view','轮次标识无效。');
@@ -74,7 +74,7 @@ async function readSelectedSegmentedTransport(db,query,id,view,revision,selected
   return result;
 }
 
-export async function readHistoryTransport(request,db,{rehearsalRead=false}={}){
+export async function readHistoryTransport(request,db,{rehearsalRead=false,writeBodyLimit=0}={}){
   const query=new URL(request.url).searchParams,view=query.get('view'),id=query.get('conversation_id');
   if(!['page','manifest','part'].includes(view)||!id||!/^[A-Za-z0-9_.:-]{1,160}$/.test(id))fail('invalid_history_view','历史读取参数无效。');
   const revision=query.get('revision');
@@ -82,7 +82,7 @@ export async function readHistoryTransport(request,db,{rehearsalRead=false}={}){
   await ensureChatSchema(db);
   const writable=await getWritableHistoryRehearsal(db,id);
   if(writable&&!rehearsalRead)fail('history_authority_unavailable','分段权威历史暂不可用，不读取旧副本。',409);
-  if(rehearsalRead){const selected=writable??await selectedSegmentedRead(db,id);if(selected)return readSelectedSegmentedTransport(db,query,id,view,revision,selected);}
+  if(rehearsalRead){const selected=writable??await selectedSegmentedRead(db,id);if(selected)return readSelectedSegmentedTransport(db,query,id,view,revision,selected,writeBodyLimit);}
   const read=()=>db.prepare("SELECT s.state_json FROM conversations c JOIN conversation_states s ON s.conversation_id=c.id WHERE c.id=? AND c.user_id='owner' AND c.deleted_at IS NULL").bind(id).first();
   const row=await read();
   if(typeof row?.state_json!=='string')fail('conversation_not_found','聊天窗口或历史不存在。',404);
