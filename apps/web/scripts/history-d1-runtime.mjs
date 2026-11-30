@@ -1,3 +1,4 @@
+import {publishSegmentedArchiveWindow} from '../functions/coast-archive-v2-segmented.js';
 import {routeArchiveV2} from '../functions/coast-archive-v2-api.js';
 import {collectArchiveV2} from '../elementera-mcp/deploy-pages/public/core/archive-v2-collect.js';
 import {openArchiveV2} from '../elementera-mcp/deploy-pages/public/core/archive-v2-read.js';
@@ -893,8 +894,8 @@ try{
       assert.equal((await listConversations(db)).length,beforePublishCount);
       assert.equal(await sql('SELECT publication_id FROM coast_history_archive_publications WHERE session_id=?',plainSession.id).first(),null);
     }finally{await db.prepare('DROP TRIGGER coast_runtime_archive_publish_fail').run();}
-    const published=await publish(plainSession.id,plainManifest,true);assert.equal(published.status,200,await published.clone().text());
-    const publishedInfo=await published.json(),publishedId=publishedInfo.conversation_id;assert.notEqual(publishedId,replyCv.id);
+    // Direct invocation in disposable D1 exposes the actual SQL error, without changing production error redaction.
+    const publishedInfo=await publishSegmentedArchiveWindow(db,plainSession.id,plainManifest,replyCv.id,true),publishedId=publishedInfo.conversation_id;assert.notEqual(publishedId,replyCv.id);
     assert.equal((await (await publish(plainSession.id,plainManifest,true)).json()).conversation_id,publishedId);
     await cancelArchiveSession(db,plainSession.id);
     assert.ok((await listConversations(db)).some(c=>c.id===publishedId));
