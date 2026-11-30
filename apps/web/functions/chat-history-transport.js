@@ -5,7 +5,7 @@ import {digestBytes} from './coast-archive-v2-chunks.js';
 import {HISTORY_SEGMENT_BYTES,planHistorySegments} from './chat-history-shadow.js';
 import {readIncrementalPage,readIncrementalOrdinalPage,readIncrementalManifest,readIncrementalPart} from './chat-history-incremental.js';
 import {readVerifiedHistoryMigrationRehearsal} from './chat-history-migration.js';
-import {getWritableHistoryRehearsal,selectedHistoryRevision} from './chat-history-writable.js';
+import {getWritableHistoryRehearsal,selectedHistoryRevision,selectedHistoryUpdatedAt} from './chat-history-writable.js';
 import {json,securityHeaders} from './http.js';
 const enc=new TextEncoder();
 const fail=(type,message,status=400)=>{throw new ChatStoreError(type,message,status);};
@@ -37,7 +37,7 @@ async function readSelectedSegmentedTransport(db,query,id,view,revision,selected
     if(writable){
       const row=await db.prepare("SELECT header_json,header_sha256 FROM coast_history_migration_runs WHERE migration_id=? AND target_id=? AND source_revision=? AND complete=1 AND cancelled=0").bind(selected.migration_id,selected.target_id,selected.source_revision).first();
       if(!row||await digestBytes(enc.encode(row.header_json))!==row.header_sha256)throw Error('cutover_candidate_changed');
-      header=JSON.parse(row.header_json);
+      header={...JSON.parse(row.header_json),updated_at:selectedHistoryUpdatedAt(selected)};
     }else{
       verified=await readVerifiedHistoryMigrationRehearsal(db,selected.migration_id);
       if(verified.target_id!==selected.target_id||verified.target_revision!==selected.target_revision||verified.source_revision!==selected.source_revision)throw Error('cutover_candidate_changed');

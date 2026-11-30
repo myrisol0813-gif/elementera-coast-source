@@ -1,6 +1,6 @@
 // Disposable rollback only. Never called by the normal HTTP router.
 import {normalizeState,ensureHistoryWriteLedgers} from './chat-store.js';
-import {getWritableHistoryRehearsal,selectedHistoryRevision} from './chat-history-writable.js';
+import {getWritableHistoryRehearsal,selectedHistoryRevision,selectedHistoryUpdatedAt} from './chat-history-writable.js';
 import {readIncrementalOrdinalPage,readIncrementalTurn,readPublishedIncrementalOperation} from './chat-history-incremental.js';
 import {digestBytes} from './coast-archive-v2-chunks.js';
 const enc=new TextEncoder(),hash=x=>digestBytes(enc.encode(x)),q=(db,s,...a)=>db.prepare(s).bind(...a);
@@ -31,7 +31,7 @@ export async function restoreLegacyHistoryRehearsal(db,args){
     turns.unshift(...page);before=p.next_before;
   }while(before!==null);
   check(turns.length===total,'rollback_directory_changed');
-  const stamp=Date.now(),state={...JSON.parse(header.header_json),updated_at:new Date(stamp).toISOString(),turns};
+  const updatedAt=selectedHistoryUpdatedAt(s),stamp=Date.parse(updatedAt),state={...JSON.parse(header.header_json),updated_at:updatedAt,turns};
   const raw=JSON.stringify(state);
   check(enc.encode(raw).length<=ROLLBACK_LIMITS.legacy_bytes,'rollback_legacy_capacity');
   // A legacy read must not silently strip new data, branches, or metadata.

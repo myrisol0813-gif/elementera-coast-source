@@ -121,6 +121,12 @@ try{
   const removedRevision=(await deleteResponse.json()).history_revision;
   const p1=await (await writeView({view:'page',limit:'2'})).json();
   assert.equal(p1.history_revision,removedRevision);assert.equal(p1.total_turns,3);
+  const headerStamp=Date.parse(p1.header.updated_at);
+  assert.ok(headerStamp>Date.parse(beforeWrite.header.updated_at));
+  assert.equal((await readSelectedProducerState(db,await getWritableHistoryRehearsal(db,cv.id))).updated_at,p1.header.updated_at);
+  const replayAfterDelete=await (await writeView({operation:'turn'},'POST',appendInput)).json();
+  assert.equal(replayAfterDelete.history_revision,appended.history_revision);
+  assert.equal((await getWritableHistoryRehearsal(db,cv.id)).history_updated_at,headerStamp);
   assert.deepEqual(p1.turns.map(t=>[t.turn_id,t.position]),[['t-2',1],['new-t',2]]);
   const p2=await (await writeView({view:'page',limit:'2',before:String(p1.next_before),revision:p1.history_revision})).json();
   assert.deepEqual(p2.turns.map(t=>[t.turn_id,t.position]),[['t-0',0]]);
@@ -146,6 +152,7 @@ try{
   assert.equal(restored.total_turns,3);assert.equal(restored.restored_receipts,2);
   const recovered=await readConversationState(db,cv.id,{withRevision:true});
   assert.equal(recovered.revision,restored.history_revision);
+  assert.equal(recovered.state.updated_at,p1.header.updated_at);
   assert.deepEqual(recovered.state.turns.map(t=>t.id),['t-0','t-2','new-t']);
   assert.deepEqual(recovered.state.turns.at(-1),freshTurn);
   const restoredReplay=await writeHistoryTurnOperation(db,cv.id,appendInput);
@@ -204,6 +211,8 @@ try{
   assert.equal(run.saved,2);
   const rs=await getWritableHistoryRehearsal(db,replyCv.id);
   const latest=await readSelectedProducerState(db,rs);
+  assert.equal(Date.parse(latest.updated_at),rs.history_updated_at);
+  assert.ok(Date.parse(latest.updated_at)>Date.parse(replySaved.state.updated_at));
   assert.deepEqual(latest.turns[0].assistant.variantsByUserVariant['0'].map(v=>v.id),['seg-reply-1','seg-reply-2']);
   assert.equal(JSON.parse((await sql('SELECT receipts_json FROM chat_reply_runs WHERE sequence_id=?',ri.sequenceId).first()).receipts_json).length,2);
   assert.equal((await sql('SELECT state_json FROM conversation_states WHERE conversation_id=?',replyCv.id).first()).state_json,replySource.raw);
@@ -225,6 +234,7 @@ try{
     });
     assert.equal(failed.status,'failed');assert.equal(failed.saved,0);assert.equal(failedCalls,1);
     assert.equal((await getWritableHistoryRehearsal(db,replyCv.id)).target_revision,beforeFault.target_revision);
+    assert.equal((await getWritableHistoryRehearsal(db,replyCv.id)).history_updated_at,beforeFault.history_updated_at);
     assert.deepEqual(await readSelectedProducerState(db,beforeFault),latest);
     const failedLedger=await sql('SELECT status,receipts_json FROM chat_reply_runs WHERE sequence_id=?',failedRi.sequenceId).first();
     assert.equal(failedLedger.status,'failed');assert.equal(failedLedger.receipts_json,'[]');

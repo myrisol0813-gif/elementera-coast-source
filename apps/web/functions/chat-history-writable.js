@@ -30,6 +30,7 @@ export async function writeSelectedHistoryTurn(db,selected,input){
     let previous;try{previous=await readIncrementalTurn(db,selected.target_id,base,input.turn_id);}catch{fail('history_turn_conflict','轮次不存在或已变化。');}
     if(special(previous.turn))fail('history_special_turn','特殊轮次须通过原有专用流程修改。');
   }
+  const selectedForPublication={...selected,target_revision:base};
   const selectionGuard="EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal WHERE conversation_id=? AND token=? AND selection_epoch=? AND read_side='incremental_write' AND target_revision=?)";
   try{
     await stageIncrementalManifest(db,selected.target_id,manifest);
@@ -39,7 +40,7 @@ export async function writeSelectedHistoryTurn(db,selected,input){
     }
     const receipt=await publishIncrementalOperation(db,selected.target_id,opId,{
       includeCommitOutcome:true,admissionSql:selectionGuard+" AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running')",admissionArgs:[selected.conversation_id,selected.token,selected.selection_epoch,base,selected.conversation_id],
-      effects:({revision,gateSql,gateArgs})=>[{statement:db.prepare("UPDATE coast_history_freeze_rehearsal SET target_revision=? WHERE conversation_id=? AND token=? AND selection_epoch=? AND read_side='incremental_write' AND target_revision=? AND "+gateSql).bind(revision,selected.conversation_id,selected.token,selected.selection_epoch,base,...gateArgs),expectedChanges:1}]
+      effects:ctx=>[selectedPublicationEffect(db,selectedForPublication,ctx)]
     });
     return {operation_id:input.operation_id,base_revision:input.base_revision,history_revision:await selectedHistoryRevision(selected,receipt.revision),replayed:receipt.replayed};
   }catch(error){
@@ -67,7 +68,7 @@ export async function readSelectedProducerState(db,s){
   }while(before!==null);
   const gate=selectedHeadGate(s);
   if(turns.length!==total||!await db.prepare('SELECT 1 WHERE '+gate.sql).bind(...gate.args).first())fail('history_changed','分段版本已变化。');
-  return {...JSON.parse(header.header_json),turns};
+  return {...JSON.parse(header.header_json),updated_at:selectedHistoryUpdatedAt(s),turns};
 }
 export async function publishSelectedProducerTurn(db,s,{operationId,turn,admissionSql,admissionArgs,effects}){
   const gate=selectedHeadGate(s);
@@ -77,6 +78,17 @@ export async function publishSelectedProducerTurn(db,s,{operationId,turn,admissi
   for(let i=0;i<manifest.partHashes.length;i++)await stageIncrementalPart(db,s.target_id,operationId,i,raw.subarray(i*size,(i+1)*size));
   return publishIncrementalOperation(db,s.target_id,operationId,{
     includeCommitOutcome:true,admissionSql:gate.sql+' AND ('+admissionSql+')',admissionArgs:[...gate.args,...admissionArgs],
-    effects:ctx=>[...effects(ctx),{statement:db.prepare("UPDATE coast_history_freeze_rehearsal SET target_revision=? WHERE conversation_id=? AND token=? AND selection_epoch=? AND read_side='incremental_write' AND target_revision=? AND "+ctx.gateSql).bind(ctx.revision,s.conversation_id,s.token,s.selection_epoch,s.target_revision,...ctx.gateArgs),expectedChanges:1}]
+    effects:ctx=>[...effects(ctx),selectedPublicationEffect(db,s,ctx)]
   });
+}
+
+ // One timestamp for each committed head. A replay never advances it.
+export function selectedHistoryUpdatedAt(s){
+  if(!Number.isSafeInteger(s.history_updated_at)||s.history_updated_at<=0)fail('history_changed','分段历史时间未确认。');
+  return new Date(s.history_updated_at).toISOString();
+}
+function selectedPublicationEffect(db,s,{revision,gateSql,gateArgs}){
+  selectedHistoryUpdatedAt(s);
+  const stamp=Math.max(Date.now(),s.history_updated_at+1);
+  return {statement:db.prepare("UPDATE coast_history_freeze_rehearsal SET target_revision=?,history_updated_at=? WHERE conversation_id=? AND token=? AND selection_epoch=? AND read_side='incremental_write' AND target_revision=? AND history_updated_at=? AND "+gateSql).bind(revision,stamp,s.conversation_id,s.token,s.selection_epoch,s.target_revision,s.history_updated_at,...gateArgs),expectedChanges:1};
 }

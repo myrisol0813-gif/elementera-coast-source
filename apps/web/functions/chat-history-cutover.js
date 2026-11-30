@@ -74,7 +74,7 @@ export async function inspectHistoryCutoverCandidate(db,{conversationId,expected
 // SQLite triggers cover direct SQL writers, not just callers of chat-store.js.
 export async function installHistoryFreezeRehearsal(db){
   await ensureHistoryWriteLedgers(db);
-  await db.prepare('CREATE TABLE IF NOT EXISTS coast_history_freeze_rehearsal (conversation_id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, source_revision TEXT NOT NULL, migration_id TEXT NOT NULL UNIQUE, target_revision TEXT NOT NULL, shadow_id TEXT NOT NULL UNIQUE, target_id TEXT NOT NULL UNIQUE, read_side TEXT NOT NULL, selection_epoch TEXT NOT NULL)').run();
+  await db.prepare('CREATE TABLE IF NOT EXISTS coast_history_freeze_rehearsal (conversation_id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, source_revision TEXT NOT NULL, migration_id TEXT NOT NULL UNIQUE, target_revision TEXT NOT NULL, shadow_id TEXT NOT NULL UNIQUE, target_id TEXT NOT NULL UNIQUE, read_side TEXT NOT NULL, selection_epoch TEXT NOT NULL, history_updated_at INTEGER NOT NULL DEFAULT 0)').run();
   const frozen=(side,col)=>'EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal f WHERE f.conversation_id='+side+'.'+col+')';
   const specs=[];
   for(const [table,col] of [['conversation_states','conversation_id'],['conversations','id'],['coast_history_write_receipts','conversation_id'],['coast_history_write_identities','conversation_id']]){
@@ -195,14 +195,17 @@ export async function beginWritableHistoryRehearsal(db,args){
   check(row.read_side==='incremental','cutover_selection_changed');
   const verified=await inspectHistoryCutoverCandidate(db,{conversationId:row.conversation_id,expectedRevision:row.source_revision,migrationId:row.migration_id});
   check(verified.target_id===row.target_id&&verified.target_revision===row.target_revision,'cutover_candidate_changed');
+  const original=await legacySnapshot(db,row.conversation_id,row.source_revision);
+  const historyUpdatedAt=Date.parse(JSON.parse(original.raw).updated_at);
+  check(Number.isSafeInteger(historyUpdatedAt)&&historyUpdatedAt>0,'cutover_invalid_history_timestamp');
   const epoch=crypto.randomUUID();
   // Preserve the pre-cutover identity ledger, including retired IDs which
   // are not present in the migrated visible history. Old receipts stay in
   // their immutable owner ledger and are consulted by the new write route.
   const gate="EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal WHERE conversation_id=? AND token=? AND selection_epoch=? AND read_side='incremental_write' AND target_revision=?)";
   const result=await db.batch([
-    db.prepare(`UPDATE coast_history_freeze_rehearsal SET read_side='incremental_write',selection_epoch=? WHERE conversation_id=? AND token=? AND selection_epoch=? AND read_side='incremental' AND target_revision=?
-      AND NOT EXISTS(SELECT 1 FROM coast_history_write_identities a JOIN coast_history_inc_message_ids b ON a.message_id=b.message_id WHERE a.conversation_id=? AND b.conversation_id=? AND (a.turn_id<>b.turn_id OR a.role<>b.role OR a.parent_id<>b.parent_id))`).bind(epoch,row.conversation_id,row.token,row.selection_epoch,row.target_revision,row.conversation_id,row.target_id),
+    db.prepare(`UPDATE coast_history_freeze_rehearsal SET read_side='incremental_write',selection_epoch=?,history_updated_at=? WHERE conversation_id=? AND token=? AND selection_epoch=? AND read_side='incremental' AND target_revision=?
+      AND NOT EXISTS(SELECT 1 FROM coast_history_write_identities a JOIN coast_history_inc_message_ids b ON a.message_id=b.message_id WHERE a.conversation_id=? AND b.conversation_id=? AND (a.turn_id<>b.turn_id OR a.role<>b.role OR a.parent_id<>b.parent_id))`).bind(epoch,historyUpdatedAt,row.conversation_id,row.token,row.selection_epoch,row.target_revision,row.conversation_id,row.target_id),
     db.prepare("INSERT OR IGNORE INTO coast_history_inc_message_ids(conversation_id,message_id,turn_id,role,parent_id) SELECT ?,message_id,turn_id,role,parent_id FROM coast_history_write_identities WHERE conversation_id=? AND "+gate).bind(row.target_id,row.conversation_id,row.conversation_id,row.token,epoch,row.target_revision),
     db.prepare("UPDATE coast_history_freeze_rehearsal SET selection_epoch=NULL WHERE "+gate+" AND EXISTS(SELECT 1 FROM coast_history_write_identities a WHERE a.conversation_id=? AND NOT EXISTS(SELECT 1 FROM coast_history_inc_message_ids b WHERE b.conversation_id=? AND b.message_id=a.message_id AND b.turn_id=a.turn_id AND b.role=a.role AND b.parent_id=a.parent_id))").bind(row.conversation_id,row.token,epoch,row.target_revision,row.conversation_id,row.target_id)
   ]);
