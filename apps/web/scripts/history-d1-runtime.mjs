@@ -814,6 +814,8 @@ try{
     linkedManifest.records.push({module:'voice',id:voiceMeta.id,record_object:voiceRecord.descriptor.object_sha256,media_objects:[voiceOriginal.descriptor.object_sha256],dependencies:['chat/'+replyCv.id]});
     linkedManifest.objects.push(voiceRecord.descriptor,voiceOriginal.descriptor);
     linkedManifest.modules.find(m=>m.module==='voice').count=1;
+    linkedManifest.modules.find(m=>m.module==='voice').coverage='complete';
+    await validateArchiveManifest(linkedManifest);
     const linkedSession=await createArchiveSession(db);
     for(const o of [linkedObject,linkedRoot,linkedRecord,media,voiceRecord,voiceOriginal]){
       await registerArchiveObject(db,linkedSession.id,o.descriptor);
