@@ -721,6 +721,14 @@ try{
       rebuilt=next;
     }
     assert.equal(rebuilt.isolated_restored,true);
+    assert.equal(rebuilt.identity_ledger_verified,true);
+    assert.ok(header.ledger.identities.some(x=>x.message_id==='client-u'));
+    assert.ok(header.ledger.retired_turns.some(x=>x.turn_id==='client-turn'));
+    assert.ok(header.ledger.generation_abandonments.some(x=>x.message_id==='http-failed-a'));
+    assert.ok(header.ledger.published_operations.some(x=>x.kind==='delete'&&x.turn_id==='client-turn'));
+    const retiredIdentity=await sql('SELECT turn_id,role FROM coast_history_inc_message_ids WHERE conversation_id=? AND message_id=?',rebuilt.target_id,'client-u').first();
+    assert.deepEqual(retiredIdentity,{turn_id:'client-turn',role:'user'});
+    assert.equal(await sql('SELECT turn_id FROM coast_history_inc_turns WHERE conversation_id=? AND turn_id=?',rebuilt.target_id,'client-turn').first(),null);
     assert.equal(rebuilt.verified_turns,header.total_turns);
     assert.equal((await (await rebuild()).json()).target_id,rebuilt.target_id);
     assert.equal(await sql('SELECT id FROM conversations WHERE id=?',rebuilt.target_id).first(),null);

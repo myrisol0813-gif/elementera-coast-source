@@ -11,6 +11,50 @@ const MAX_TURNS=4096,MAX_ROOT=1800000,MAX_TURN=16*1024*1024;
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(v);
 const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const check=(ok,msg,status=409)=>{if(!ok)throw Object.assign(Error(msg),{status});};
+// Preserve identity and operational evidence without exporting retired
+// message text or treating an old receipt as executable in a new authority.
+const LEDGER_ROWS=8192,LEDGER_BYTES=512*1024;
+const identity=x=>typeof x==='string'&&x.length>0&&x.length<=200;
+async function ledgerRows(db,table,columns,cid,order,where=''){
+  if(!await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").bind(table).first())return [];
+  const rows=(await db.prepare("SELECT "+columns+" FROM "+table+" WHERE conversation_id=?"+where+" ORDER BY "+order+" LIMIT ?").bind(cid,LEDGER_ROWS+1).all()).results||[];
+  check(rows.length<=LEDGER_ROWS,'segmented archive ledger exceeds row capacity',413);
+  return rows;
+}
+async function readArchiveLedger(db,s){
+  const identities=await ledgerRows(db,'coast_history_inc_message_ids','message_id,turn_id,role,parent_id',s.target_id,'message_id');
+  const retired_turns=await ledgerRows(db,'coast_history_inc_turns','turn_id,position',s.target_id,'turn_id',' AND deleted=1');
+  const legacy_receipts=await ledgerRows(db,'coast_history_write_receipts','operation_id,request_sha,base_revision,revision',s.conversation_id,'operation_id');
+  const published_operations=await ledgerRows(db,'coast_history_inc_ops','op_id,base_revision,kind,turn_id,sha256,published_revision,pruned',s.target_id,'op_id',' AND published_revision IS NOT NULL');
+  const generation_attempts=await ledgerRows(db,'coast_history_single_attempts','message_id,request_sha,token,selection_epoch,base_revision,committed_revision',s.conversation_id,'message_id');
+  const generation_abandonments=await ledgerRows(db,'coast_history_single_abandonments','message_id,request_sha,token,selection_epoch',s.conversation_id,'message_id');
+  // Tokens are authority-local fences, not needed as archival evidence.
+  const redact=({token,...row})=>row;
+  const value={version:1,identities,retired_turns,legacy_receipts,published_operations,generation_attempts:generation_attempts.map(redact),generation_abandonments:generation_abandonments.map(redact)};
+  check(enc.encode(JSON.stringify(value)).length<=LEDGER_BYTES,'segmented archive ledger exceeds 512 KiB capacity',413);
+  return value;
+}
+function validateArchiveLedger(v){
+  const l=v.ledger;
+  check(l?.version===1&&enc.encode(JSON.stringify(l)).length<=LEDGER_BYTES,'invalid segmented identity ledger');
+  const unique=(name,key,valid)=>{
+    const rows=l[name];
+    check(Array.isArray(rows)&&rows.length<=LEDGER_ROWS&&rows.every(valid)&&new Set(rows.map(x=>x[key])).size===rows.length,'invalid segmented ledger: '+name);
+    return rows;
+  };
+  const identities=unique('identities','message_id',r=>identity(r?.message_id)&&identity(r.turn_id)&&['user','assistant'].includes(r.role)&&typeof r.parent_id==='string'&&(r.parent_id===''||identity(r.parent_id))&&(r.role!=='user'||r.parent_id===''));
+  const retired=unique('retired_turns','turn_id',r=>identity(r?.turn_id)&&Number.isSafeInteger(r.position)&&r.position>=0);
+  const active=new Set(v.turns.map(t=>t.turn_id)),all=new Set([...active,...retired.map(t=>t.turn_id)]);
+  check(retired.every(r=>!active.has(r.turn_id))&&identities.every(r=>all.has(r.turn_id)),'segmented ledger turn identity mismatch');
+  const byId=new Map(identities.map(r=>[r.message_id,r]));
+  check(identities.every(r=>!r.parent_id||(byId.get(r.parent_id)?.role==='user'&&byId.get(r.parent_id)?.turn_id===r.turn_id)),'segmented ledger parent identity mismatch');
+  unique('legacy_receipts','operation_id',r=>identity(r?.operation_id)&&hash(r.request_sha)&&hash(r.base_revision)&&hash(r.revision));
+  unique('published_operations','op_id',r=>identity(r?.op_id)&&identity(r.base_revision)&&identity(r.published_revision)&&['append','replace','delete'].includes(r.kind)&&identity(r.turn_id)&&hash(r.sha256)&&[0,1].includes(r.pruned));
+  const generation=r=>identity(r?.message_id)&&hash(r.request_sha)&&Number.isSafeInteger(r.selection_epoch)&&r.selection_epoch>=0;
+  unique('generation_attempts','message_id',r=>generation(r)&&hash(r.base_revision)&&(r.committed_revision===null||identity(r.committed_revision)));
+  unique('generation_abandonments','message_id',generation);
+  return l;
+}
 export async function readSegmentedArchiveHeader(db,cid){
   check(id(cid),'invalid chat id',400);
   const s=await getWritableHistoryRehearsal(db,cid);
@@ -26,9 +70,10 @@ export async function readSegmentedArchiveHeader(db,cid){
   check(page.total_turns<=MAX_TURNS,'segmented archive exceeds 4096 turn limit',413);
   const updated=s.history_updated_at,iso=selectedHistoryUpdatedAt(s),dream=await readDreamArchive(db,cid);
   const header={...JSON.parse(row.header_json),updated_at:iso};
-  const result={conversation:{...c,updated_at:updated},history_revision:await selectedHistoryRevision(s),history_updated_at:updated,header,total_turns:page.total_turns,...(dream?{dream_tide:dream}:{})};
+  const ledger=await readArchiveLedger(db,s);
+  const result={conversation:{...c,updated_at:updated},history_revision:await selectedHistoryRevision(s),history_updated_at:updated,header,total_turns:page.total_turns,ledger,...(dream?{dream_tide:dream}:{})};
   check(enc.encode(JSON.stringify(result)).length<=MAX_ROOT,'segmented archive header exceeds record capacity',413);
-  check(await idle(),'segmented history changed or active');
+  check(JSON.stringify(await readArchiveLedger(db,s))===JSON.stringify(ledger)&&await idle(),'segmented history or ledger changed');
   return result;
 }
 async function readObject(db,sessionId,d,max){
@@ -52,6 +97,7 @@ async function readRoot(db,sessionId,manifest,cid){
     tids.add(t.turn_id);
     check(objects.get(t.object_sha256)?.size===t.byte_length,'segmented turn length mismatch');
   }
+  validateArchiveLedger(v);
   return {root,v,objects};
 }
 async function verifyTurn(db,sessionId,objects,t){
@@ -117,7 +163,7 @@ export async function stepSegmentedArchiveRestore(db,sessionId,manifest,cid){
   check(checked,'complete step verification first');
   const size=v.turns.reduce((n,t)=>n+t.byte_length,0);
   check(size===checked.bytes&&size<=64*1024*1024,'isolated target exceeds 64 MiB capacity',413);
-  await db.prepare("CREATE TABLE IF NOT EXISTS coast_archive_segmented_targets(session_id TEXT NOT NULL,conversation_id TEXT NOT NULL,manifest_sha TEXT NOT NULL,root_hash TEXT NOT NULL,target_id TEXT NOT NULL UNIQUE,reserved_bytes INTEGER NOT NULL,verified_positions INTEGER NOT NULL DEFAULT 0,readback_position INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(session_id,conversation_id),FOREIGN KEY(session_id) REFERENCES coast_archive_sessions(id) ON DELETE CASCADE)").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS coast_archive_segmented_targets(session_id TEXT NOT NULL,conversation_id TEXT NOT NULL,manifest_sha TEXT NOT NULL,root_hash TEXT NOT NULL,target_id TEXT NOT NULL UNIQUE,reserved_bytes INTEGER NOT NULL,verified_positions INTEGER NOT NULL DEFAULT 0,readback_position INTEGER NOT NULL DEFAULT 0,ledger_verified INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(session_id,conversation_id),FOREIGN KEY(session_id) REFERENCES coast_archive_sessions(id) ON DELETE CASCADE)").run();
   await ensureIncrementalSchema(db);
   const cleanup=['parts','ops','turns','message_ids','heads'].map(t=>"DELETE FROM coast_history_inc_"+t+" WHERE conversation_id IN (SELECT target_id FROM coast_archive_segmented_targets WHERE session_id=OLD.id);").join(' ');
   await db.prepare("CREATE TRIGGER IF NOT EXISTS coast_archive_segmented_target_cleanup BEFORE DELETE ON coast_archive_sessions BEGIN "+cleanup+" END").run();
@@ -159,7 +205,26 @@ export async function stepSegmentedArchiveRestore(db,sessionId,manifest,cid){
   const complete=head.next_position===v.total_turns&&row.readback_position===v.total_turns;
   if(complete){
     const count=await db.prepare('SELECT COUNT(*) AS n FROM coast_history_inc_message_ids WHERE conversation_id=?').bind(row.target_id).first();
-    check(count.n===checked.messages,'isolated target message count mismatch');
+    const l=validateArchiveLedger(v),encoded=JSON.stringify(l.identities);
+    const mismatched=await db.prepare("SELECT 1 FROM coast_history_inc_message_ids m LEFT JOIN json_each(?) j ON json_extract(j.value,'$.message_id')=m.message_id WHERE m.conversation_id=? AND (j.value IS NULL OR m.turn_id<>json_extract(j.value,'$.turn_id') OR m.role<>json_extract(j.value,'$.role') OR m.parent_id<>json_extract(j.value,'$.parent_id')) LIMIT 1").bind(encoded,row.target_id).first();
+    check(!mismatched,'isolated target identity ledger mismatch');
+    if(!row.ledger_verified){
+      check(count.n===checked.messages,'isolated target message count mismatch');
+      const guard="EXISTS(SELECT 1 FROM coast_archive_segmented_targets t JOIN coast_archive_sessions s ON s.id=t.session_id AND s.expires_at>? JOIN coast_history_inc_heads h ON h.conversation_id=t.target_id AND h.revision=? WHERE t.session_id=? AND t.conversation_id=? AND t.target_id=? AND t.manifest_sha=? AND t.readback_position=? AND t.ledger_verified=0)";
+      const args=[Date.now(),head.revision,sessionId,cid,row.target_id,fingerprint,v.total_turns];
+      // Existing active identities were independently read back. Add only
+      // missing retired identities and persist archival ledger evidence;
+      // no old operation or generation receipt is activated in this target.
+      const inserted=await db.batch([
+        db.prepare("INSERT OR IGNORE INTO coast_history_inc_message_ids(conversation_id,message_id,turn_id,role,parent_id) SELECT ?,json_extract(value,'$.message_id'),json_extract(value,'$.turn_id'),json_extract(value,'$.role'),json_extract(value,'$.parent_id') FROM json_each(?) WHERE "+guard).bind(row.target_id,encoded,...args),
+        db.prepare("UPDATE coast_archive_segmented_targets SET ledger_verified=1 WHERE session_id=? AND conversation_id=? AND "+guard+" AND (SELECT COUNT(*) FROM coast_history_inc_message_ids WHERE conversation_id=?)=?").bind(sessionId,cid,...args,row.target_id,l.identities.length),
+        db.prepare("UPDATE coast_archive_segmented_targets SET ledger_verified=NULL WHERE session_id=? AND conversation_id=? AND "+guard).bind(sessionId,cid,...args)
+      ]);
+      check(inserted[1]?.meta?.changes===1,'isolated identity ledger commit unconfirmed');
+      row=await load();check(row?.ledger_verified===1,'isolated ledger session changed');
+    }
+    const finalCount=await db.prepare('SELECT COUNT(*) AS n FROM coast_history_inc_message_ids WHERE conversation_id=?').bind(row.target_id).first();
+    check(finalCount.n===l.identities.length,'isolated permanent identity count mismatch');
   }
-  return {conversation_id:cid,target_id:row.target_id,checked_turns:head.next_position,verified_turns:row.readback_position,total_turns:v.total_turns,isolated_restored:complete,can_commit:false,scope:'segmented_content_only',reason:'live_restore_and_operational_ledgers_not_supported'};
+  return {conversation_id:cid,target_id:row.target_id,checked_turns:head.next_position,verified_turns:row.readback_position,total_turns:v.total_turns,isolated_restored:complete&&row.ledger_verified===1,identity_ledger_verified:row.ledger_verified===1,can_commit:false,scope:'segmented_content_and_identity',reason:'live_restore_and_operational_ledgers_not_supported'};
 }
