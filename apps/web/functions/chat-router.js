@@ -178,14 +178,17 @@ async function attachments(request, env, pathname) {
   const targetConversationId = sanitizeId(url.searchParams.get('conversation_id') || '', 'conversation');
   if (request.method === 'GET') {
     const row = await getChatAttachmentRecord(env.COAST_CHAT_DB, targetConversationId, attachmentId);
-    const inline = row.kind === 'image';
+    const inline = row.kind === 'image' && (!row.archive_read_only || ['image/png','image/jpeg','image/webp','image/gif','image/avif'].includes(row.mime));
     const safeName = String(row.name || 'attachment').replace(/[\r\n"]/g, '_');
+    const asciiName = safeName.replace(/[^\x20-\x7e]/g,'_').replace(/\\/g,'_');
+    const disposition = row.archive_read_only ? `${inline?'inline':'attachment'}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(safeName).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase())}` : `${inline ? 'inline' : 'attachment'}; filename="${safeName}"`;
     return new Response(row.data, {
       headers: {
         'Content-Type': row.mime || 'application/octet-stream',
         'Content-Length': String(row.size || 0),
-        'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${safeName}"`,
-        'Cache-Control': 'private, max-age=31536000, immutable',
+        'Content-Disposition': disposition,
+        'Cache-Control': row.archive_read_only?'private, no-store':'private, max-age=31536000, immutable',
+        ...(row.archive_read_only?{'Content-Security-Policy':"sandbox; default-src 'none'"}:{}),
         'X-Content-Type-Options': 'nosniff',
       },
     });
