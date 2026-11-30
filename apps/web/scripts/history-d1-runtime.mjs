@@ -80,6 +80,7 @@ try{
     assert.deepEqual(await sql('SELECT state_json,updated_at FROM conversation_states WHERE conversation_id=?',race.id).first(),beforeFailure);
     assert.deepEqual(await sql('SELECT updated_at FROM conversations WHERE id=?',race.id).first(),beforeWindow);
     assert.equal(await sql('SELECT operation_id FROM coast_history_write_receipts WHERE conversation_id=? AND operation_id=?',race.id,failure.operation_id).first(),null);
+    assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_write_identities WHERE conversation_id=? AND turn_id=?',race.id,'runtime-fail').first()).n,0);
   }finally{await db.prepare('DROP TRIGGER coast_runtime_fail_turn').run();}
   const retried=await writeHistoryTurnOperation(db,race.id,failure);
   assert.equal(retried.replayed,false);
@@ -87,6 +88,29 @@ try{
   assert.equal(finalState.revision,retried.history_revision);
   assert.deepEqual(finalState.state.turns.map(t=>t.id),[candidates[winnerIndex].turn_id,'runtime-same','runtime-fail']);
   assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_write_receipts WHERE conversation_id=?',race.id).first()).n,3);
+
+
+  // Retired identities are never reintroduced through a fresh operation,
+  // even when an earlier successful receipt remains replayable.
+  const retired='runtime-same';
+  const removed=await writeHistoryTurnOperation(db,race.id,{operation_id:'runtime-delete-op',base_revision:finalState.revision,kind:'delete',turn_id:retired});
+  assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_write_identities WHERE conversation_id=? AND turn_id=?',race.id,retired).first()).n,2);
+  const afterRemove=await readConversationState(db,race.id,{withRevision:true});
+  assert.equal(afterRemove.revision,removed.history_revision);
+  const resurrect={...operation(retired,removed.history_revision),operation_id:'runtime-resurrect-op'};
+  await assert.rejects(()=>writeHistoryTurnOperation(db,race.id,resurrect),e=>e.type==='history_identity_conflict');
+  const moved=operation('runtime-moved',removed.history_revision);
+  moved.turn.user.variants[0].id=retired+'-u';
+  await assert.rejects(()=>writeHistoryTurnOperation(db,race.id,moved),e=>e.type==='history_identity_conflict');
+  const replayOld=await writeHistoryTurnOperation(db,race.id,same);
+  assert.equal(replayOld.replayed,true);assert.equal(replayOld.history_revision,duplicates[0].history_revision);
+  assert.equal((await readConversationState(db,race.id,{withRevision:true})).revision,removed.history_revision);
+  // Removing only an assistant variant also retires its identity.
+  const keep=afterRemove.state.turns.find(t=>t.id==='runtime-fail');
+  const edited={...keep,assistant:{...keep.assistant,variantsByUserVariant:{0:[]}}};
+  const edit=await writeHistoryTurnOperation(db,race.id,{operation_id:'runtime-edit-op',base_revision:removed.history_revision,kind:'replace',turn_id:keep.id,turn:edited});
+  await assert.rejects(()=>writeHistoryTurnOperation(db,race.id,{operation_id:'runtime-revive-variant-op',base_revision:edit.history_revision,kind:'replace',turn_id:keep.id,turn:keep}),e=>e.type==='history_identity_conflict');
+  assert.equal((await readConversationState(db,race.id,{withRevision:true})).revision,edit.history_revision);
 
   // Large UTF-8 turn through actual D1 bound BLOBs, not the old single JSON row.
   const id='runtime-large',head=await beginIncrementalRehearsal(db,id);

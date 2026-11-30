@@ -752,18 +752,26 @@ async function writeConversationStateInternal(db, id, value, {deleteRevision=nul
     const revision=await historyRevision(nextJson),nonce=crypto.randomUUID();
     const bind=(sql,...args)=>db.prepare(sql).bind(...args);
     const gate="EXISTS(SELECT 1 FROM coast_history_write_receipts WHERE conversation_id=? AND operation_id=? AND nonce=?)";
+    // Identity claims and their receipt share the same transaction and nonce.
+    const identityJson=JSON.stringify(operation.identities);
+    const identityConflict=turnIdentityConflictSql();
+
     const results=await db.batch([
       bind(`INSERT OR IGNORE INTO coast_history_write_receipts(conversation_id,operation_id,request_sha,base_revision,revision,nonce)
         SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)
         AND EXISTS(SELECT 1 FROM conversations WHERE id=? AND user_id='owner' AND deleted_at IS NULL)
         AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running')
         AND NOT EXISTS(SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND status='running')
-        AND NOT EXISTS(SELECT 1 FROM chat_single_runs WHERE conversation_id=?)`,
-        conversationId,operation.id,operation.sha,baseRevision,revision,nonce,conversationId,previous.state_json,conversationId,conversationId,conversationId,conversationId),
+        AND NOT EXISTS(SELECT 1 FROM chat_single_runs WHERE conversation_id=?)
+        AND NOT EXISTS(${identityConflict})`,
+        conversationId,operation.id,operation.sha,baseRevision,revision,nonce,conversationId,previous.state_json,conversationId,conversationId,conversationId,conversationId,identityJson,conversationId),
+      bind(`INSERT OR IGNORE INTO coast_history_write_identities(conversation_id,message_id,turn_id,role,parent_id)
+        SELECT ?,json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),json_extract(j.value,'$[2]'),json_extract(j.value,'$[3]')
+        FROM json_each(?) j WHERE ${gate}`,conversationId,identityJson,conversationId,operation.id,nonce),
       bind('UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND '+gate,nextJson,timestamp,conversationId,conversationId,operation.id,nonce),
       bind('UPDATE conversations SET updated_at=? WHERE id=? AND '+gate,timestamp,conversationId,conversationId,operation.id,nonce)
     ]);
-    if(results[0]?.meta?.changes===1&&results[1]?.meta?.changes===1)return {operation_id:operation.id,base_revision:baseRevision,history_revision:revision,replayed:false};
+    if(results[0]?.meta?.changes===1&&results[2]?.meta?.changes===1)return {operation_id:operation.id,base_revision:baseRevision,history_revision:revision,replayed:false};
     const prior=await readTurnWriteReceipt(db,conversationId,operation);
     if(prior)return prior;
     throw new ChatStoreError('history_changed','历史或执行状态已变化，未提交轮次操作。',409);
@@ -802,6 +810,13 @@ function turnIdentities(t){
   if(new Set(result.map(x=>x[0])).size!==result.length)throw turnWriteError();
   return result;
 }
+// A registered message is bound to its original turn, role and parent.
+ // If it no longer appears in the current target turn, its ID is retired.
+function turnIdentityConflictSql(){
+  return `SELECT 1 FROM json_each(?) j JOIN coast_history_write_identities i ON i.message_id=json_extract(j.value,'$[0]')
+    WHERE i.conversation_id=? AND (json_extract(j.value,'$[4]')=0 OR
+      i.turn_id<>json_extract(j.value,'$[1]') OR i.role<>json_extract(j.value,'$[2]') OR i.parent_id<>json_extract(j.value,'$[3]'))`;
+}
 // Explicit per-turn operations over legacy authority. No segmented storage switch.
 // Only ordinary turns accepted; specialized producers retain their own protocols.
 export async function writeHistoryTurnOperation(db,id,input){
@@ -814,6 +829,7 @@ export async function writeHistoryTurnOperation(db,id,input){
   if(turn&&!incoming.length)throw turnWriteError();
   await ensureChatSchema(db);await requireActiveConversation(db,id);
   await run(db,'CREATE TABLE IF NOT EXISTS coast_history_write_receipts (conversation_id TEXT NOT NULL,operation_id TEXT NOT NULL,request_sha TEXT NOT NULL,base_revision TEXT NOT NULL,revision TEXT NOT NULL,nonce TEXT NOT NULL,PRIMARY KEY(conversation_id,operation_id))');
+  await run(db,'CREATE TABLE IF NOT EXISTS coast_history_write_identities (conversation_id TEXT NOT NULL,message_id TEXT NOT NULL,turn_id TEXT NOT NULL,role TEXT NOT NULL,parent_id TEXT NOT NULL,PRIMARY KEY(conversation_id,message_id))');
   const operation={id:operation_id,sha:await historyRevision(JSON.stringify({kind,turn_id,base_revision,turn}))};
   const replay=await readTurnWriteReceipt(db,id,operation);if(replay)return replay;
   const previous=await first(db,'SELECT state_json FROM conversation_states WHERE conversation_id=?',[id]);
@@ -835,6 +851,14 @@ export async function writeHistoryTurnOperation(db,id,input){
     const prior=known.get(mid);
     if(prior&&(prior[0]!==turn_id||prior[1]!==role||prior[2]!==parent))throw new ChatStoreError('history_identity_conflict','消息身份或所属分支发生冲突。',409);
   }
+  // Register both removed and surviving identities of the touched turn.
+  // This is intentionally limited to this protocol until all producers are migrated.
+  const touched=new Map();
+  if(index>=0)for(const [mid,role,parent] of turnIdentities(state.turns[index]))touched.set(mid,[mid,turn_id,role,parent,1]);
+  for(const [mid,role,parent] of incoming)if(!touched.has(mid))touched.set(mid,[mid,turn_id,role,parent,0]);
+  operation.identities=[...touched.values()];
+  if(await first(db,turnIdentityConflictSql(),[JSON.stringify(operation.identities),id]))
+    throw new ChatStoreError('history_identity_conflict','消息身份已经退役或属于其他分支。',409);
   if(kind==='append')state.turns.push(turn);
   else if(kind==='replace')state.turns[index]=turn;
   else state.turns.splice(index,1);
