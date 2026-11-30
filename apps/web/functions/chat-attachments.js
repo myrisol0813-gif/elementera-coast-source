@@ -1,3 +1,4 @@
+import {isArchivedWindow,readArchivedAttachment} from './chat-history-archive-attachments.js';
 import {prepareLegacyHistoryWrite} from './chat-history-write-boundary.js';
 import { fetchModelCatalog } from './models/model-catalog.js';
 import {canUseReplyMedia,replyMediaGuard} from './reply-media-guard.js';
@@ -137,6 +138,7 @@ export async function uploadChatAttachment(db, conversationId, file) {
   const id = sanitizeId(`att_${crypto.randomUUID()}`, 'attachment');
   const targetConversationId = sanitizeId(conversationId || '', 'conversation');
   await getConversation(db, targetConversationId);
+  if(await isArchivedWindow(db,targetConversationId))throw new ChatAttachmentError('archive_window_read_only','归档恢复窗口仅供阅读。',409);
   await ensureChatAttachmentSchema(db);
 
   if (!file || typeof file.arrayBuffer !== 'function') {
@@ -204,6 +206,10 @@ export async function listChatAttachmentMetadata(db, conversationId, ids = []) {
   const targetConversationId = sanitizeId(conversationId || '', 'conversation');
   const cleanIds = normalizeAttachmentIds(ids);
   const rows = [];
+  if(await isArchivedWindow(db,targetConversationId)){
+    for(const id of cleanIds){try{const item=await readArchivedAttachment(db,targetConversationId,id);rows.push(item.metadata);}catch(e){if(e.status!==404)throw e;}}
+    return rows.map(metadata);
+  }
   for (const id of cleanIds) {
     const row = await first(db, `SELECT id, conversation_id, turn_id, kind, name, mime, size, created_at
       FROM chat_attachments WHERE id = ? AND conversation_id = ?`, [id, targetConversationId]);
@@ -216,6 +222,8 @@ export async function getChatAttachmentRecord(db, conversationId, attachmentId) 
   await ensureChatAttachmentSchema(db);
   const targetConversationId = sanitizeId(conversationId || '', 'conversation');
   const id = sanitizeId(attachmentId || '', 'attachment');
+  const archived=await readArchivedAttachment(db,targetConversationId,id);
+  if(archived){const data=new Uint8Array(archived.descriptor.size);let offset=0;for(const chunk of archived.chunks){data.set(chunk,offset);offset+=chunk.length;}return {...archived.metadata,data:data.buffer};}
   const row = await first(db, `SELECT id, conversation_id, turn_id, kind, name, mime, size, data, created_at
     FROM chat_attachments WHERE id = ? AND conversation_id = ?`, [id, targetConversationId]);
   if (!row) throw new ChatAttachmentError('attachment_not_found', '找不到这个附件。', 404);
@@ -247,6 +255,7 @@ export async function getChatAttachmentRecord(db, conversationId, attachmentId) 
 export async function bindChatAttachmentsToTurn(db, conversationId, turnId, ids = []) {
   await ensureChatAttachmentSchema(db);
   const targetConversationId = sanitizeId(conversationId || '', 'conversation');
+  if(await isArchivedWindow(db,targetConversationId))throw new ChatAttachmentError('archive_window_read_only','归档恢复窗口仅供阅读。',409);
   const targetTurnId = sanitizeId(turnId || '', 'turn');
   const cleanIds = normalizeAttachmentIds(ids);
   for (const id of cleanIds) {
@@ -260,6 +269,7 @@ export async function deleteChatAttachment(db, conversationId, attachmentId) {
   await ensureChatAttachmentSchema(db);
   const targetConversationId = sanitizeId(conversationId || '', 'conversation');
   const id = sanitizeId(attachmentId || '', 'attachment');
+  if(await isArchivedWindow(db,targetConversationId))throw new ChatAttachmentError('archive_window_read_only','归档恢复窗口仅供阅读。',409);
   const existing = await first(db, 'SELECT id, turn_id FROM chat_attachments WHERE id = ? AND conversation_id = ?', [id, targetConversationId]);
   if (!existing) return { deleted: false };
   if (existing.turn_id || id.startsWith('att_dream_')) {
