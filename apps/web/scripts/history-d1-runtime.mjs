@@ -729,6 +729,14 @@ try{
     const retiredIdentity=await sql('SELECT turn_id,role FROM coast_history_inc_message_ids WHERE conversation_id=? AND message_id=?',rebuilt.target_id,'client-u').first();
     assert.deepEqual(retiredIdentity,{turn_id:'client-turn',role:'user'});
     assert.equal(await sql('SELECT turn_id FROM coast_history_inc_turns WHERE conversation_id=? AND turn_id=?',rebuilt.target_id,'client-turn').first(),null);
+    assert.ok(await sql('SELECT turn_id FROM coast_history_inc_retired_turns WHERE conversation_id=? AND turn_id=?',rebuilt.target_id,'client-turn').first());
+    const restoreHead=await sql('SELECT revision FROM coast_history_inc_heads WHERE conversation_id=?',rebuilt.target_id).first();
+    const resurrect=normalizeState({turns:[{id:'client-turn',user:{variants:[{id:'never-used-new-id',content:'must not revive old turn'}]},assistant:{variantsByUserVariant:{0:[]}}}]}).turns[0];
+    const resurrectOp=await describeIncrementalOperation({operationId:'restore-resurrection-test',baseRevision:restoreHead.revision,kind:'append',turnId:resurrect.id,turn:resurrect});
+    await stageIncrementalManifest(db,rebuilt.target_id,resurrectOp);
+    await stageIncrementalPart(db,rebuilt.target_id,resurrectOp.operationId,0,new TextEncoder().encode(JSON.stringify(resurrect)));
+    await assert.rejects(()=>publishIncrementalOperation(db,rebuilt.target_id,resurrectOp.operationId),/incremental_publish_conflict/);
+    assert.equal((await sql('SELECT revision FROM coast_history_inc_heads WHERE conversation_id=?',rebuilt.target_id).first()).revision,restoreHead.revision);
     assert.equal(rebuilt.verified_turns,header.total_turns);
     assert.equal((await (await rebuild()).json()).target_id,rebuilt.target_id);
     assert.equal(await sql('SELECT id FROM conversations WHERE id=?',rebuilt.target_id).first(),null);
@@ -739,7 +747,7 @@ try{
     assert.equal(isolatedLarge.sha256,await digestBytes(new TextEncoder().encode(JSON.stringify(largeArchiveTurn))));
     assert.equal((await readHeader(replyCv.id)).segmented.history_revision,header.history_revision);
     await cancelArchiveSession(db,session.id);
-    for(const table of ['heads','ops','parts','turns','message_ids'])assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_inc_'+table+' WHERE conversation_id=?',rebuilt.target_id).first()).n,0);
+    for(const table of ['heads','ops','parts','turns','message_ids','retired_turns'])assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_inc_'+table+' WHERE conversation_id=?',rebuilt.target_id).first()).n,0);
     assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_archive_segmented_checks WHERE session_id=?',session.id).first()).n,0);
     assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_archive_segmented_ids WHERE session_id=?',session.id).first()).n,0);
   }

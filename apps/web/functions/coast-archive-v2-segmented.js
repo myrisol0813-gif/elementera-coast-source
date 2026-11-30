@@ -25,7 +25,11 @@ async function readArchiveLedger(db,s){
   const identities=await ledgerRows(db,'coast_history_inc_message_ids','message_id,turn_id,role,parent_id',s.target_id,'message_id');
   const retired_turns=await ledgerRows(db,'coast_history_inc_turns','turn_id,position',s.target_id,'turn_id',' AND deleted=1');
   // Identities retired before cutover may have no segmented tombstone.
+  const reserved=await ledgerRows(db,'coast_history_inc_retired_turns','turn_id,original_position AS position',s.target_id,'turn_id');
+  const retiredById=new Map(retired_turns.map(r=>[r.turn_id,r]));
+  for(const r of reserved){const prior=retiredById.get(r.turn_id);check(!prior||prior.position===r.position,'retired turn position mismatch');if(!prior){retired_turns.push(r);retiredById.set(r.turn_id,r);}}
   const knownTurns=new Set((await ledgerRows(db,'coast_history_inc_turns','turn_id',s.target_id,'turn_id')).map(r=>r.turn_id));
+  for(const r of retired_turns)knownTurns.add(r.turn_id);
   for(const r of identities)if(!knownTurns.has(r.turn_id)){retired_turns.push({turn_id:r.turn_id,position:null});knownTurns.add(r.turn_id);}
   retired_turns.sort((a,b)=>a.turn_id<b.turn_id?-1:a.turn_id>b.turn_id?1:0);
   check(retired_turns.length<=LEDGER_ROWS,'segmented archive retired turn capacity',413);
@@ -175,7 +179,7 @@ export async function stepSegmentedArchiveRestore(db,sessionId,manifest,cid){
   check(size===checked.bytes&&size<=64*1024*1024,'isolated target exceeds 64 MiB capacity',413);
   await db.prepare("CREATE TABLE IF NOT EXISTS coast_archive_segmented_targets(session_id TEXT NOT NULL,conversation_id TEXT NOT NULL,manifest_sha TEXT NOT NULL,root_hash TEXT NOT NULL,target_id TEXT NOT NULL UNIQUE,reserved_bytes INTEGER NOT NULL,verified_positions INTEGER NOT NULL DEFAULT 0,readback_position INTEGER NOT NULL DEFAULT 0,ledger_verified INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(session_id,conversation_id),FOREIGN KEY(session_id) REFERENCES coast_archive_sessions(id) ON DELETE CASCADE)").run();
   await ensureIncrementalSchema(db);
-  const cleanup=['parts','ops','turns','message_ids','heads'].map(t=>"DELETE FROM coast_history_inc_"+t+" WHERE conversation_id IN (SELECT target_id FROM coast_archive_segmented_targets WHERE session_id=OLD.id);").join(' ');
+  const cleanup=['parts','ops','turns','message_ids','retired_turns','heads'].map(t=>"DELETE FROM coast_history_inc_"+t+" WHERE conversation_id IN (SELECT target_id FROM coast_archive_segmented_targets WHERE session_id=OLD.id);").join(' ');
   await db.prepare("CREATE TRIGGER IF NOT EXISTS coast_archive_segmented_target_cleanup BEFORE DELETE ON coast_archive_sessions BEGIN "+cleanup+" END").run();
   const live="EXISTS(SELECT 1 FROM coast_archive_sessions s WHERE s.id=? AND s.expires_at>?)";
   await db.prepare("INSERT OR IGNORE INTO coast_archive_segmented_targets(session_id,conversation_id,manifest_sha,root_hash,target_id,reserved_bytes) SELECT ?,?,?,?,?,? WHERE "+live+" AND (SELECT COALESCE(SUM(reserved_bytes),0) FROM coast_archive_segmented_targets)+?<=?").bind(sessionId,cid,fingerprint,root.record_object,'archive-restore-'+crypto.randomUUID(),size,sessionId,Date.now(),size,128*1024*1024).run();
@@ -215,7 +219,7 @@ export async function stepSegmentedArchiveRestore(db,sessionId,manifest,cid){
   const complete=head.next_position===v.total_turns&&row.readback_position===v.total_turns;
   if(complete){
     const count=await db.prepare('SELECT COUNT(*) AS n FROM coast_history_inc_message_ids WHERE conversation_id=?').bind(row.target_id).first();
-    const l=validateArchiveLedger(v),encoded=JSON.stringify(l.identities);
+    const l=validateArchiveLedger(v),encoded=JSON.stringify(l.identities),retired=JSON.stringify(l.retired_turns);
     const mismatched=await db.prepare("SELECT 1 FROM coast_history_inc_message_ids m LEFT JOIN json_each(?) j ON json_extract(j.value,'$.message_id')=m.message_id WHERE m.conversation_id=? AND (j.value IS NULL OR m.turn_id<>json_extract(j.value,'$.turn_id') OR m.role<>json_extract(j.value,'$.role') OR m.parent_id<>json_extract(j.value,'$.parent_id')) LIMIT 1").bind(encoded,row.target_id).first();
     check(!mismatched,'isolated target identity ledger mismatch');
     if(!row.ledger_verified){
@@ -227,14 +231,17 @@ export async function stepSegmentedArchiveRestore(db,sessionId,manifest,cid){
       // no old operation or generation receipt is activated in this target.
       const inserted=await db.batch([
         db.prepare("INSERT OR IGNORE INTO coast_history_inc_message_ids(conversation_id,message_id,turn_id,role,parent_id) SELECT ?,json_extract(value,'$.message_id'),json_extract(value,'$.turn_id'),json_extract(value,'$.role'),json_extract(value,'$.parent_id') FROM json_each(?) WHERE "+guard).bind(row.target_id,encoded,...args),
-        db.prepare("UPDATE coast_archive_segmented_targets SET ledger_verified=1 WHERE session_id=? AND conversation_id=? AND "+guard+" AND (SELECT COUNT(*) FROM coast_history_inc_message_ids WHERE conversation_id=?)=?").bind(sessionId,cid,...args,row.target_id,l.identities.length),
+        db.prepare("INSERT OR IGNORE INTO coast_history_inc_retired_turns(conversation_id,turn_id,original_position) SELECT ?,json_extract(value,'$.turn_id'),json_extract(value,'$.position') FROM json_each(?) WHERE "+guard).bind(row.target_id,retired,...args),
+        db.prepare("UPDATE coast_archive_segmented_targets SET ledger_verified=1 WHERE session_id=? AND conversation_id=? AND "+guard+" AND (SELECT COUNT(*) FROM coast_history_inc_message_ids WHERE conversation_id=?)=? AND (SELECT COUNT(*) FROM coast_history_inc_retired_turns WHERE conversation_id=?)=?").bind(sessionId,cid,...args,row.target_id,l.identities.length,row.target_id,l.retired_turns.length),
         db.prepare("UPDATE coast_archive_segmented_targets SET ledger_verified=NULL WHERE session_id=? AND conversation_id=? AND "+guard).bind(sessionId,cid,...args)
       ]);
-      check(inserted[1]?.meta?.changes===1,'isolated identity ledger commit unconfirmed');
+      check(inserted[2]?.meta?.changes===1,'isolated identity ledger commit unconfirmed');
       row=await load();check(row?.ledger_verified===1,'isolated ledger session changed');
     }
     const finalCount=await db.prepare('SELECT COUNT(*) AS n FROM coast_history_inc_message_ids WHERE conversation_id=?').bind(row.target_id).first();
     check(finalCount.n===l.identities.length,'isolated permanent identity count mismatch');
+    const reserved=await ledgerRows(db,'coast_history_inc_retired_turns','turn_id,original_position AS position',row.target_id,'turn_id');
+    check(JSON.stringify(reserved)===JSON.stringify([...l.retired_turns].sort((a,b)=>a.turn_id<b.turn_id?-1:a.turn_id>b.turn_id?1:0)),'isolated retired turn ledger mismatch');
   }
   return {conversation_id:cid,target_id:row.target_id,checked_turns:head.next_position,verified_turns:row.readback_position,total_turns:v.total_turns,isolated_restored:complete&&row.ledger_verified===1,identity_ledger_verified:row.ledger_verified===1,can_commit:false,scope:'segmented_content_and_identity',reason:'live_restore_and_operational_ledgers_not_supported'};
 }

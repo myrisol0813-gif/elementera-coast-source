@@ -91,7 +91,7 @@ export async function installHistoryFreezeRehearsal(db){
     ['coast_history_migration_runs','migration_id','migration_id'],
     ['coast_history_migration_checks','migration_id','migration_id'],
     ...['roots','turns','parts','verified'].map(t=>['coast_history_shadow_'+t,'conversation_id','shadow_id']),
-    ...['heads','ops','parts','turns','message_ids'].map(t=>['coast_history_inc_'+t,'conversation_id','target_id'])
+    ...['heads','ops','parts','turns','message_ids','retired_turns'].map(t=>['coast_history_inc_'+t,'conversation_id','target_id'])
   ]){
     const blocked=side=>'EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal f WHERE f.'+field+'='+side+'.'+col+(field==='target_id'?" AND f.read_side<>'incremental_write'":'')+')';
     specs.push([table,'INSERT',blocked('NEW')],[table,'UPDATE',blocked('OLD')+' OR '+blocked('NEW')],[table,'DELETE',blocked('OLD')]);
