@@ -1,3 +1,4 @@
+import {saveTreasure,resolveTreasureSource} from '../functions/coast-vault-treasures.js';
 import {readArchiveChat} from '../functions/coast-archive-v2-records.js';
 import {listMediaLibrary} from '../functions/coast-vault-media.js';
 import {ensureChatAttachmentSchema} from '../functions/chat-attachments.js';
@@ -502,6 +503,15 @@ try{
   const mediaResult=await listMediaLibrary(db,{kind:'file',q:'runtime-source.txt'});
   const mediaItem=mediaResult.items.find(x=>x.id==='runtime-media-deleted');
   assert.equal(mediaItem.origin_status,'missing');assert.equal(mediaItem.message_id,null);
+
+  // Real treasure writes follow the selected message identity, not old bytes.
+  const collected=await saveTreasure(db,{kind:'text',conversation_id:replyCv.id,source_id:'single-assistant',notes:'runtime treasure'});
+  assert.equal(collected.message_id,'single-assistant');
+  assert.equal(collected.role,'assistant');
+  assert.equal(collected.excerpt,'ordinary assistant');
+  await assert.rejects(()=>resolveTreasureSource(db,{kind:'text',conversation_id:replyCv.id,source_id:'client-u'}),e=>e.type==='source_not_found');
+  await assert.rejects(()=>saveTreasure(db,{kind:'file',conversation_id:replyCv.id,source_id:'runtime-media-deleted'}),e=>e.type==='source_not_found');
+  await assert.rejects(()=>readSelectedProducerState(db,archiveSelection,{maxTurns:0}),e=>e.type==='history_read_capacity');
 
   // Exercise the actual legacy-authority turn operation, not the isolated
   // incremental prototype. Two operations share a revision; only one may win.

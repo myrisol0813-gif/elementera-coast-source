@@ -1,3 +1,5 @@
+import {getWritableHistoryRehearsal,selectedHeadGate} from './chat-history-writable.js';
+import {readIncrementalTurn} from './chat-history-incremental.js';
 import { attachmentOrigin } from './attachment-origin.js';
 import { ensureChatSchema, getConversation, readConversationState } from './chat-store.js';
 import { ensureChatAttachmentSchema } from './chat-attachments.js';
@@ -114,7 +116,14 @@ export async function listTreasures(db, { kind = 'all', q = '', cursor = 0, conv
   };
 }
 
-export async function resolveTreasureSource(db, input = {}) {
+async function selectedSourceTurn(db,selection,turnId){
+  if(!turnId)return {turns:[]};
+  const live=await db.prepare('SELECT 1 FROM coast_history_inc_turns WHERE conversation_id=? AND turn_id=? AND deleted=0').bind(selection.target_id,turnId).first();
+  if(!live)return {turns:[]};
+  try{return {turns:[(await readIncrementalTurn(db,selection.target_id,selection.target_revision,turnId)).turn]};}
+  catch{throw new TreasureError('source_changed','收藏来源版本已变化，请重新读取。',409);}
+}
+export async function resolveTreasureSource(db, input = {}, authority=undefined) {
   await initialize(db);
   const conversationId = validId(input.conversation_id, 'conversation');
   const sourceId = validId(input.source_id || input.message_id, 'source');
@@ -123,13 +132,15 @@ export async function resolveTreasureSource(db, input = {}) {
     throw new TreasureError('invalid_kind', '暂不支持该收藏类型。');
   }
   await getConversation(db, conversationId);
+  const selection=authority===undefined?await getWritableHistoryRehearsal(db,conversationId):authority;
   const notes = String(input.notes || '').trim();
   if (notes.length > TREASURE_LIMITS.note_chars) throw new TreasureError('notes_too_long', '备注最多 1200 字。');
   let messageId = null, turnId = null, role = null, excerpt = '', indices = [];
   if (kind === 'text') {
-    const state = await readConversationState(db, conversationId);
+    const identity=selection?await db.prepare('SELECT turn_id FROM coast_history_inc_message_ids WHERE conversation_id=? AND message_id=?').bind(selection.target_id,sourceId).first():null;
+    const state=selection?await selectedSourceTurn(db,selection,identity?.turn_id):await readConversationState(db,conversationId);
     const found = findMessage(state, sourceId);
-    if (!found) throw new TreasureError('source_not_found', '这条聊天原文已不存在。', 404);
+    if (!found || (selection&&found.variant.hidden===true)) throw new TreasureError('source_not_found', '这条聊天原文已不存在。', 404);
     const selected = selectTreasureParagraphs(found.variant.content, input.paragraph_indices);
     excerpt = selected.excerpt;
     indices = selected.indices;
@@ -173,7 +184,8 @@ export async function resolveTreasureSource(db, input = {}) {
     if (!row || row.kind !== kind) throw new TreasureError('source_not_found', '这份图片或附件已不存在。', 404);
     excerpt = row.name || '';
     turnId = row.turn_id;
-    const origin=attachmentOrigin(await readConversationState(db,conversationId),row);
+    const origin=attachmentOrigin(selection?await selectedSourceTurn(db,selection,row.turn_id):await readConversationState(db,conversationId),row);
+    if(selection&&row.turn_id&&(!origin.role||!origin.messageId))throw new TreasureError('source_not_found','当前历史无法唯一确认原件的消息来源。',409);
     if(origin.status==='ambiguous')throw new TreasureError('source_ambiguous','同一原件关联了不同发送者，不能猜测收藏来源。',409);
     // Legacy human attachment favorites stored no message ID. Keep restore
     // compatibility while giving new assistant originals their exact variant.
@@ -187,11 +199,16 @@ export async function resolveTreasureSource(db, input = {}) {
   // A provider/imported message ID may recur in another conversation.
   // Tie the unique favorite to its owner conversation, not just the message.
   const sourceKey = kind + ':' + conversationId + ':' + sourceId;
+  if(selection){const gate=selectedHeadGate(selection);if(!await db.prepare('SELECT 1 WHERE '+gate.sql).bind(...gate.args).first())throw new TreasureError('source_changed','收藏来源版本已变化，请重新读取。',409);}
   return {sourceKey,kind,conversationId,turnId,messageId,sourceId,role,excerpt,indices,notes};
 }
 
 export async function saveTreasure(db,input={}){
-  const {sourceKey,kind,conversationId,turnId,messageId,sourceId,role,excerpt,indices,notes}=await resolveTreasureSource(db,input);
+  const cid=validId(input.conversation_id,'conversation');
+  const selection=await getWritableHistoryRehearsal(db,cid);
+  const {sourceKey,kind,conversationId,turnId,messageId,sourceId,role,excerpt,indices,notes}=await resolveTreasureSource(db,input,selection);
+  const hasSelection=!!await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='coast_history_freeze_rehearsal'").first();
+  const fence=selection?selectedHeadGate(selection):hasSelection?{sql:"NOT EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal WHERE conversation_id=? AND read_side='incremental_write')",args:[cid]}:null;
   const now = Date.now();
   const id = 'treasure_' + crypto.randomUUID();
   // The original may be attached to a formal autonomous message between the
@@ -201,10 +218,10 @@ export async function saveTreasure(db,input={}){
   const guard=autonomousImage?" WHERE EXISTS(SELECT 1 FROM chat_attachments WHERE id=? AND conversation_id=? AND turn_id IS ?)":autonomousVoice?" WHERE EXISTS(SELECT 1 FROM coast_voice_clips WHERE id=? AND conversation_id=? AND turn_id IS ? AND message_id IS ?)":" WHERE 1";
   const resultWrite=await db.prepare(
     'INSERT INTO coast_vault_treasures (id,source_key,kind,conversation_id,turn_id,message_id,source_id,role,excerpt,selections_json,notes,created_at,updated_at) ' +
-    'SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?'+guard+' ON CONFLICT(source_key) DO UPDATE SET ' +
+    'SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?'+guard+(fence?' AND '+fence.sql:'')+' ON CONFLICT(source_key) DO UPDATE SET ' +
     'turn_id = excluded.turn_id, message_id = excluded.message_id, role = excluded.role, excerpt = excluded.excerpt, selections_json = excluded.selections_json, notes = excluded.notes, updated_at = excluded.updated_at'
   ).bind(id, sourceKey, kind, conversationId, turnId, messageId, sourceId, role,
-    excerpt, JSON.stringify(indices), notes, now, now,...(autonomousImage?[sourceId,conversationId,turnId]:autonomousVoice?[sourceId,conversationId,turnId,messageId]:[])).run();
+    excerpt, JSON.stringify(indices), notes, now, now,...(autonomousImage?[sourceId,conversationId,turnId]:autonomousVoice?[sourceId,conversationId,turnId,messageId]:[]),...(fence?.args||[])).run();
   if(!resultWrite.meta?.changes)throw new TreasureError('source_changed','原件刚刚关联到正式消息，请刷新后重新收藏。',409);
   const result = await db.prepare('SELECT * FROM coast_vault_treasures WHERE source_key = ?').bind(sourceKey).first();
   return shape(result);

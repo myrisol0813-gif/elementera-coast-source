@@ -55,12 +55,16 @@ export async function readArchiveChat(db,conversationId){
     const idle=async()=>Boolean(await db.prepare("SELECT 1 WHERE "+gate.sql+" AND NOT EXISTS(SELECT 1 FROM chat_single_runs WHERE conversation_id=?) AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running') AND NOT EXISTS(SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND status='running')").bind(...gate.args,conversationId,conversationId,conversationId).first());
     if(!await idle())throw Object.assign(Error('分段历史正在变化或生成中，请结束任务后重新导出。'),{status:409,type:'archive_history_changed'});
     const dream_tide=await readDreamArchive(db,conversationId);
-    const state=await readSelectedProducerState(db,selected,{maxBytes:limit,maxTurns:10000});
+    const state=await readSelectedProducerState(db,selected,{maxBytes:limit,maxTurns:400});
     const raw=JSON.stringify(state);
     if(new TextEncoder().encode(raw).length>limit)throw Object.assign(Error('分段历史超过旧版完整归档容量1500000字节，未裁剪。'),{status:413,type:'archive_history_capacity'});
     const lastDream=await readDreamArchive(db,conversationId);
     if(JSON.stringify(lastDream)!==JSON.stringify(dream_tide)||!await idle())throw Object.assign(Error('归档期间历史或自主活动已变化，请重新导出。'),{status:409,type:'archive_history_changed'});
-    return {conversation:{...conversation,updated_at:selected.history_updated_at},history_json:raw,history_updated_at:selected.history_updated_at,...(dream_tide?{dream_tide}:{})};
+    const result={conversation:{...conversation,updated_at:selected.history_updated_at},history_json:raw,history_updated_at:selected.history_updated_at,...(dream_tide?{dream_tide}:{})};
+    // The restore reader limits the *encoded record envelope*, not just its
+    // nested history string (JSON escaping and wake receipts add bytes).
+    if(new TextEncoder().encode(JSON.stringify({kind:'chat',data:result})).length>1800000)throw Object.assign(Error('完整归档记录超过恢复容量1800000字节，未裁剪。'),{status:413,type:'archive_history_capacity'});
+    return result;
   }
   await recoverStaleReplyRuns(db,Date.now(),conversationId);
   if(conversation.source==='rikkahub')await (await import('./rikkahub-import-store.js')).migrateLegacyRikkaAttachments(db,conversationId);
@@ -71,6 +75,7 @@ export async function readArchiveChat(db,conversationId){
   if(row.reply_active)throw Object.assign(Error('该窗口正在连续回复，请结束本组后重新导出。'),{status:409,type:'archive_reply_run_active'});
   // Preserve the persisted JSON text, including historical receipt numeric tokens.
   const dream_tide=await readDreamArchive(db,conversationId);
+  if(await getWritableHistoryRehearsal(db,conversationId))throw Object.assign(Error('归档期间历史权威已变化，请重新导出。'),{status:409,type:'archive_history_changed'});
   return {conversation,history_json:row.state_json,history_updated_at:row.updated_at,...(dream_tide?{dream_tide}:{})};
 }
 export async function readArchiveVoice(db,clipId){
