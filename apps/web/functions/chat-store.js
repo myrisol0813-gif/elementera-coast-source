@@ -609,12 +609,16 @@ export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()
   // Only originals produced by successful earlier events of this very claim
   // can move from the independent activity library into a formal message.
   const attachments=[];
+  const mediaStorage=imageIds.length||stickerIds.length?await import('./chat-attachments.js'):null;
+  if(mediaStorage)await mediaStorage.ensureChatAttachmentSchema(db);
   for(const imageId of imageIds){
     const event=events.find(e=>e.tool_name==='image_generate'&&e.status==='completed'&&
       imageId==='att_dream_'+claim.claimId+'_'+e.step_index+'_'+e.call_index&&
       e.receipt_json&&JSON.parse(e.receipt_json).record_id===imageId);
     if(!event)return {ok:false,reason:'image_source_invalid'};
-    const image=await first(db,'SELECT id,name,mime,size,created_at FROM chat_attachments WHERE id=? AND conversation_id=? AND turn_id IS NULL AND kind=\'image\'',[imageId,cid]);
+    let image;
+    try{image=await mediaStorage.getChatAttachmentRecord(db,cid,imageId);}catch(error){if(error instanceof mediaStorage.ChatAttachmentError)return {ok:false,reason:'image_unavailable'};throw error;}
+    if(image.turn_id!==null||image.kind!=='image')return {ok:false,reason:'image_unavailable'};
     if(!image||!['image/png','image/jpeg','image/webp'].includes(image.mime)||!Number.isSafeInteger(image.size)||image.size<1||image.size>8*1024*1024)return {ok:false,reason:'image_unavailable'};
     attachments.push({id:image.id,type:'image',name:image.name,mime:image.mime,size:image.size,storage_key:'chat-attachment:'+image.id,created_at:iso(image.created_at)});
   }
@@ -670,9 +674,9 @@ export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()
     assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:mid,content:body,created_at:stamp,model_id:claim.modelId,generation_source:'dream_tide',finish_reason:'stop',furniture_runs:furniture,attachments,voice_ids:voiceIds,desk_slip:deskSlip,archive_retained_desk_slip:true}]}}}));
   state.updated_at=stamp;
   const nextState=JSON.stringify(normalizeState(state));
-  const mediaGuard=generatedAttachments.map(()=> " AND EXISTS(SELECT 1 FROM chat_attachments WHERE id=? AND conversation_id=? AND turn_id IS NULL AND kind='image' AND mime=? AND size=?)").join('');
+  const mediaGuard=generatedAttachments.map(()=> " AND EXISTS(SELECT 1 FROM chat_attachments WHERE id=? AND conversation_id=? AND turn_id IS NULL AND kind='image' AND mime=? AND size=? AND NOT EXISTS(SELECT 1 FROM chat_attachment_integrity i WHERE i.attachment_id=chat_attachments.id AND i.state<>'ready'))").join('');
   const stickerGuard=stickers.length?" AND json_extract((SELECT config_json FROM dream_tide_arms WHERE conversation_id=? AND revision=?),'$.execution.allowStickerSend')=1"+
-    stickers.map(()=> " AND EXISTS(SELECT 1 FROM coast_sticker_library x JOIN chat_attachments a ON a.id=x.attachment_id AND a.conversation_id=x.conversation_id JOIN conversations c ON c.id=a.conversation_id WHERE x.id=? AND x.enabled=1 AND x.updated_at=? AND x.conversation_id=? AND x.attachment_id=? AND a.size=? AND a.mime=? AND c.deleted_at IS NULL AND c.user_id='owner')").join(''):'';
+    stickers.map(()=> " AND EXISTS(SELECT 1 FROM coast_sticker_library x JOIN chat_attachments a ON a.id=x.attachment_id AND a.conversation_id=x.conversation_id JOIN conversations c ON c.id=a.conversation_id WHERE x.id=? AND x.enabled=1 AND x.updated_at=? AND x.conversation_id=? AND x.attachment_id=? AND a.size=? AND a.mime=? AND c.deleted_at IS NULL AND c.user_id='owner' AND NOT EXISTS(SELECT 1 FROM chat_attachment_integrity i WHERE i.attachment_id=a.id AND i.state<>'ready'))").join(''):'';
   const stickerArgs=stickers.length?[cid,claim.revision,...stickers.flatMap(({source})=>[source.id,source.sourceRevision,source.sourceConversationId,source.sourceAttachmentId,source.bytes.length,source.mime])]:[];
   const voiceGuard=voiceIds.length?" AND NOT EXISTS(SELECT 1 FROM json_each(?) v WHERE NOT EXISTS(SELECT 1 FROM coast_voice_clips clip WHERE clip.id=v.value AND clip.conversation_id=conversation_states.conversation_id AND clip.turn_id IS NULL AND clip.message_id IS NULL AND clip.source='dream_tide' AND clip.audio_bytes BETWEEN 1 AND 4194304))":"";
   const statement=db.prepare(`UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=?
@@ -692,6 +696,7 @@ export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()
   for(const {source,attachment:a} of stickers){
     copied.push(db.prepare('INSERT INTO chat_attachments (id,conversation_id,turn_id,kind,name,mime,size,data,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)').bind(a.id,cid,tid,'image',a.name,a.mime,a.size,new Uint8Array(),now,now,cid,nextState));
     for(let p=0,i=0;p<source.bytes.length;p+=1500000,i++)copied.push(db.prepare('INSERT INTO chat_attachment_chunks (attachment_id,chunk_index,data) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM chat_attachments WHERE id=? AND turn_id=?)').bind(a.id,i,source.bytes.slice(p,p+1500000),a.id,tid));
+    copied.push(await mediaStorage.attachmentIntegrityInsert(db,a.id,source.bytes,{guard:'EXISTS(SELECT 1 FROM chat_attachments WHERE id=? AND turn_id=?)',args:[a.id,tid]}));
   }
   const voiceLinks=voiceIds.map(id=>db.prepare("UPDATE coast_voice_clips SET turn_id=?,message_id=? WHERE id=? AND conversation_id=? AND turn_id IS NULL AND message_id IS NULL AND EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)").bind(tid,mid,id,cid,cid,nextState));
   const arrival=db.prepare("INSERT OR IGNORE INTO dream_tide_arrivals(conversation_id,turn_id,message_id) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)").bind(cid,tid,mid,cid,nextState);

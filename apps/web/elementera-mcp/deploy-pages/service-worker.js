@@ -138,14 +138,14 @@ async function networkFirst(request) {
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE)));
-  self.skipWaiting();
+  // Let the browser wait for old controlled pages to close naturally.
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(caches.keys().then((keys) => Promise.all(
-    keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)),
+    keys.filter((key) => key.startsWith("elementera-coast-source-app-") && key !== CACHE_NAME).map((key) => caches.delete(key)),
   )));
-  self.clients.claim();
+  // Existing pages keep their controller; never force a mid-session switch.
 });
 
 self.addEventListener('fetch', (event) => {
@@ -157,10 +157,6 @@ self.addEventListener('fetch', (event) => {
     || url.pathname.startsWith('/mcp')
     || url.pathname.startsWith('/.well-known/')
     || ['/login', '/logout', '/mailbox'].includes(url.pathname)) return;
-
-    event.respondWith(networkFirst(request));
-    return;
-  }
 
   if (request.mode === 'navigate') {
     event.respondWith(fetch(request).catch(async () => (
