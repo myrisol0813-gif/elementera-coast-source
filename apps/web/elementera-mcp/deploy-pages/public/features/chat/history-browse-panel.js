@@ -71,7 +71,32 @@ export function createHistoryBrowsePanel({readerFactory=null,clientFactory=creat
       }catch(e){if(alive()){voiceRows.replaceChildren();voiceStatus.textContent=e?.message||'语音读取失败';}}
       finally{if(alive())voices.disabled=false;}
     });
-    actions.append(older,restart,voices,exit);dialog.append(heading,note,status,recovery,rows,actions,detail,voiceBox,compose);
+    const relatedBox=el('section',undefined,'history-browse-detail');relatedBox.hidden=true;
+    const relatedStatus=el('p');relatedStatus.setAttribute('role','status');
+    const relatedRows=el('div',undefined,'rikka-preview-rows');relatedBox.append(el('h4','历史纸条与私密快照'),relatedStatus,relatedRows);
+    const relatedButton=button('查看历史纸条',async()=>{
+      if(!alive()||relatedButton.disabled)return;relatedButton.disabled=true;relatedBox.hidden=false;relatedRows.replaceChildren();relatedStatus.textContent='读取只读历史目录…';
+      const base='/api/archive/v2/records/chat/'+encodeURIComponent(conversationId)+'/related';
+      const get=async path=>{const r=await fetch(path,{credentials:'same-origin',cache:'no-store',signal});const d=await r.json();if(!r.ok||!d.ok)throw Error(d.error?.message||'历史记录读取失败');return d;};
+      try{
+        const d=await get(base);if(!alive())return;
+        if(d.conversation_id!==conversationId||d.read_only!==true||!Array.isArray(d.records)||d.records.length>80)throw Error('历史目录校验失败');
+        for(const key of d.records){
+          const parts=typeof key==='string'?key.split('/'):[],[module,rid]=parts;
+          const labels={thinking_soil:'归档思维壤',thinking_soil_history:'历史思维壤纸条',dogtalk_records:'私密记录',dogtalk_snapshots:'私密快照'};
+          if(parts.length!==2||!Object.hasOwn(labels,module)||!/^[A-Za-z0-9_.:-]{1,160}$/.test(rid))throw Error('历史身份校验失败');
+          const row=el('article',undefined,'rikka-preview-row'),body=el('div'),content=el('pre');content.hidden=true;
+          const read=button(labels[module],async()=>{if(!alive()||read.disabled)return;if(!content.hidden){content.hidden=true;return;}read.disabled=true;try{
+            const item=await get(base+'/'+encodeURIComponent(module)+'/'+encodeURIComponent(rid));if(!alive())return;
+            if(item.id!==rid||item.module!==module||item.data?.conversation_id!==conversationId||item.read_only!==true)throw Error('历史记录归属校验失败');
+            content.textContent=JSON.stringify(item.data,null,2);content.hidden=false;
+          }catch(e){if(alive()){content.textContent=e?.message||'读取失败';content.hidden=false;}}finally{if(alive())read.disabled=false;}});
+          body.append(read,content);row.append(body);relatedRows.append(row);
+        }
+        relatedStatus.textContent=d.records.length?'已保存 '+d.records.length+' 份历史记录；只读，不参与自动记忆。':'本档案暂无历史纸条。';
+      }catch(e){if(alive()){relatedRows.replaceChildren();relatedStatus.textContent=e?.message||'读取失败';}}finally{if(alive())relatedButton.disabled=false;}
+    });
+    actions.append(older,restart,voices,relatedButton,exit);dialog.append(heading,note,status,recovery,rows,actions,detail,voiceBox,relatedBox,compose);
     function pendingUser(){
       const t=latestTurn,k=String(t?.user?.active??0),u=t?.user?.variants?.[Number(k)],list=t?.assistant?.variantsByUserVariant?.[k];
       return t&&!t.turn_type&&u&&!u.hidden&&typeof u.content==='string'&&u.content.trim()&&!u.attachments?.length&&Array.isArray(list)&&list.length===0?u:null;
