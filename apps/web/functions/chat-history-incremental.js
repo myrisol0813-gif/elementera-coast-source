@@ -261,3 +261,11 @@ export async function readIncrementalOrdinalPage(db,id,{revision,before=null,lim
   await ensureRevision(db,id,revision);
   return {revision,total_turns:total.n,next_before:start>0?start:null,turns:rows.reverse().map(({published_revision,position,...r},i)=>({...r,position:start+i})),metadata_only:true};
 }
+
+// Read a published immutable payload for receipt-preserving rollback. Migration
+// targets cannot be pruned by the rehearsal compactor.
+export async function readPublishedIncrementalOperation(db,id,operationId){
+  const row=await opRow(db,id,operationId);
+  check(row?.published_revision&&!row.prune_started,'incremental_operation_unavailable');
+  return {kind:row.kind,turn_id:row.turn_id,base_revision:row.base_revision,published_revision:row.published_revision,turn:await readOperationData(db,id,row)};
+}

@@ -1,9 +1,10 @@
+import {restoreLegacyHistoryRehearsal} from '../functions/chat-history-rollback.js';
 import {routeChatApi} from '../functions/chat-router.js';
 // Independent workerd/Miniflare D1 integration. No production credentials.
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
-import {createConversation,readConversationState,writeConversationState,writeHistoryTurnOperation} from '../functions/chat-store.js';
+import {createConversation,readConversationState,writeConversationState,writeHistoryTurnOperation,normalizeState} from '../functions/chat-store.js';
 import {stageHistoryShadowPart,verifyHistoryShadow} from '../functions/chat-history-shadow.js';
 import {beginHistoryMigrationRehearsal,stepHistoryMigrationRehearsal,beginHistoryMigrationVerification,stepHistoryMigrationVerification} from '../functions/chat-history-migration.js';
 import {captureLegacyHistoryForRehearsal,beginBoundHistoryCutoverRehearsal,installHistoryFreezeRehearsal,acquireHistoryFreezeRehearsal,beginWritableHistoryRehearsal,selectFrozenHistoryReadSide,readFrozenHistoryPage,readFrozenHistoryTurn,releaseHistoryFreezeRehearsal} from '../functions/chat-history-cutover.js';
@@ -90,7 +91,7 @@ try{
   const writeView=async(query={},method='GET',payload=null,enabled=true)=>routeChatApi(new Request('https://coast.test/api/chat/history?'+new URLSearchParams({conversation_id:cv.id,...query}),{method,headers:{Origin:'https://coast.test','Content-Type':'application/json'},...(payload?{body:JSON.stringify(payload)}:{})}),{COAST_CHAT_DB:db,COAST_HISTORY_REHEARSAL_READ:enabled?'1':'0',COAST_HISTORY_REHEARSAL_WRITE:enabled?'1':'0'});
   const beforeWrite=await (await writeView({view:'page',limit:'2'})).json();
   assert.equal(beforeWrite.source,'d1-segmented-v1');
-  const freshTurn={id:'new-t',user:{active:0,variants:[{id:'new-u',content:'new user'}]},assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:'new-a',content:'new reply'}]}}};
+  const freshTurn=normalizeState({turns:[{id:'new-t',user:{active:0,variants:[{id:'new-u',content:'new user'}]},assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:'new-a',content:'new reply'}]}}}]}).turns[0];
   const appendInput={operation_id:'new-op',base_revision:beforeWrite.history_revision,kind:'append',turn_id:freshTurn.id,turn:freshTurn};
   assert.equal((await writeView({operation:'turn'},'POST',appendInput,false)).status,409);
   const appendedResponse=await writeView({operation:'turn'},'POST',appendInput);
@@ -116,6 +117,26 @@ try{
   await assert.rejects(()=>selectFrozenHistoryReadSide(db,{...writeOld,selectionEpoch:writable.selection_epoch},'legacy'),/cutover_selection_changed/);
   await assert.rejects(()=>releaseHistoryFreezeRehearsal(db,cv.id,writeFreeze.token),/cutover_freeze_not_owned/);
   assert.equal((await sql('SELECT state_json FROM conversation_states WHERE conversation_id=?',cv.id).first()).state_json,source.raw);
+
+
+  const selectedRow=await sql('SELECT target_revision FROM coast_history_freeze_rehearsal WHERE conversation_id=?',cv.id).first();
+  const rollbackArgs={conversationId:cv.id,token:writeFreeze.token,selectionEpoch:writable.selection_epoch,expectedTargetRevision:selectedRow.target_revision};
+  await assert.rejects(()=>restoreLegacyHistoryRehearsal(db,{...rollbackArgs,expectedTargetRevision:'stale'}),/rollback_selection_changed/);
+  await db.prepare("CREATE TRIGGER coast_runtime_rollback_fail BEFORE UPDATE ON conversations WHEN NEW.id='"+cv.id+"' BEGIN SELECT RAISE(ABORT,'runtime_rollback_failed'); END").run();
+  try{
+    await assert.rejects(()=>restoreLegacyHistoryRehearsal(db,rollbackArgs),/runtime_rollback_failed/);
+    assert.equal((await sql('SELECT state_json FROM conversation_states WHERE conversation_id=?',cv.id).first()).state_json,source.raw);
+    assert.equal((await sql('SELECT read_side FROM coast_history_freeze_rehearsal WHERE conversation_id=?',cv.id).first()).read_side,'incremental_write');
+  }finally{await db.prepare('DROP TRIGGER coast_runtime_rollback_fail').run();}
+  const restored=await restoreLegacyHistoryRehearsal(db,rollbackArgs);
+  assert.equal(restored.total_turns,3);assert.equal(restored.restored_receipts,2);
+  const recovered=await readConversationState(db,cv.id,{withRevision:true});
+  assert.equal(recovered.revision,restored.history_revision);
+  assert.deepEqual(recovered.state.turns.map(t=>t.id),['t-0','t-2','new-t']);
+  assert.deepEqual(recovered.state.turns.at(-1),freshTurn);
+  const restoredReplay=await writeHistoryTurnOperation(db,cv.id,appendInput);
+  assert.equal(restoredReplay.replayed,true);assert.equal(restoredReplay.history_revision,appended.history_revision);
+  await assert.rejects(()=>writeHistoryTurnOperation(db,cv.id,{operation_id:'retired-after-rollback',base_revision:recovered.revision,kind:'append',turn_id:'t-1',turn:saved.state.turns[1]}),e=>e.type==='history_identity_conflict');
 
   // Exercise the actual legacy-authority turn operation, not the isolated
   // incremental prototype. Two operations share a revision; only one may win.
