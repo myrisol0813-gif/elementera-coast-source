@@ -1,4 +1,5 @@
 import {appendTurn} from '../chat-state.js';
+import {API} from '../../core/api.js';
 import {createSelectedHistoryClient} from './history-selected-client.js';
 function browserStorage(){return globalThis.localStorage;}
 // Independent paged surface. No full history cache or legacy save callback.
@@ -66,11 +67,11 @@ export function createHistoryBrowsePanel({readerFactory=null,clientFactory=creat
         const turn=await reader.turn(meta,page.history_revision,{signal});if(!alive())return;
         detail.append(el('h4','第 '+(meta.position+1)+' 轮 · 全部分支'));
         let located=null;
-        const append=(label,v)=>{const card=el('article',undefined,'rikka-preview-row history-browse-message'),body=el('div');if(target&&v?.id===target.message_id&&v.hidden!==true){card.classList.add('coast-search-target');located=card;}body.append(el('strong',label),el('p',typeof v?.content==='string'?v.content:''));const count=Array.isArray(v?.attachments)?v.attachments.length:0;if(count)body.append(el('small','附件引用：'+count+' 项（此处不加载原件）'));card.append(body);detail.append(card);};
+        const append=(label,v)=>{const card=el('article',undefined,'rikka-preview-row history-browse-message'),body=el('div');if(target&&v?.id===target.message_id&&v.hidden!==true){card.classList.add('coast-search-target');located=card;}body.append(el('strong',label),el('p',typeof v?.content==='string'?v.content:''));const count=Array.isArray(v?.attachments)?v.attachments.length:0;if(count){body.append(el('small','附件原件：'+count+' 项（点击读取）'));for(const item of v.attachments){if(typeof item?.id!=='string'||!/^[A-Za-z0-9_.:-]{1,160}$/.test(item.id))continue;const link=el('a',item.name||'查看原件');link.href=API.attachments+'/'+encodeURIComponent(item.id)+'?'+new URLSearchParams({conversation_id:conversationId});link.target='_blank';link.rel='noopener noreferrer';body.append(link);}}card.append(body);detail.append(card);};
         for(const [i,v] of (turn.user?.variants||[]).entries())append('屋主版本 '+(i+1),v);
         for(const [key,variants] of Object.entries(turn.assistant?.variantsByUserVariant||{}))for(const [i,v] of variants.entries())append('回复分支 '+(Number(key)+1)+' · 版本 '+(i+1),v);
         if(target&&!located){detail.replaceChildren();status.textContent='原消息已不存在或隐藏，请重新搜索。';return false;}
-        status.textContent=target?'已定位原消息版本；未修改任何分支。':'本轮校验通过。仅显示已保存正文与附件引用。';
+        status.textContent=target?'已定位原消息版本；未修改任何分支。':'本轮校验通过。原件按需读取，不修改已保存内容。';
         located?.scrollIntoView?.({block:'center'});return true;
       }catch(e){failure(e);}finally{if(alive()){busy=false;sync();}}
     }
