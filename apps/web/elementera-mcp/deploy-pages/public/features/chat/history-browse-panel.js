@@ -1,7 +1,8 @@
+import {appendTurn} from '../chat-state.js';
 import {createSelectedHistoryClient} from './history-selected-client.js';
 function browserStorage(){return globalThis.localStorage;}
-// Independent read-only surface; no history cache, composer or save callback.
-export function createHistoryBrowsePanel({readerFactory=null,clientFactory=createSelectedHistoryClient,storageFactory=browserStorage,documentRef=document}={}){
+// Independent paged surface. No full history cache or legacy save callback.
+export function createHistoryBrowsePanel({readerFactory=null,clientFactory=createSelectedHistoryClient,storageFactory=browserStorage,documentRef=document,generationOptions=()=>null}={}){
   let active=null;
   function close(){if(!active)return;const a=active;active=null;a.controller.abort();if(a.dialog.open)a.dialog.close();a.dialog.remove();}
   function el(tag,text,cls){const node=documentRef.createElement(tag);if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;}
@@ -11,7 +12,7 @@ export function createHistoryBrowsePanel({readerFactory=null,clientFactory=creat
     if(!readerFactory)try{const storage=storageFactory();if(!storage)throw Error('storage unavailable');client=clientFactory(conversationId,{storage});}catch{storageUnavailable=true;}
     const reader=readerFactory?readerFactory(conversationId):client||clientFactory(conversationId),controller=new AbortController(),signal=controller.signal;
     const dialog=el('dialog',undefined,'rikka-import-preview history-browse-panel');dialog.setAttribute('aria-label','只读历史浏览');
-    const a={dialog,controller};active=a;let page=null,busy=false;
+    const a={dialog,controller};active=a;let page=null,busy=false,latest=false,pendingCount=null,latestTurn=null;
     const heading=el('h3',title||'聊天历史'),note=el('p','浏览已保存的版本，不覆盖聊天、分支或草稿。单页20轮，单轮上限16 MiB。');
     const status=el('p','正在读取目录…');status.setAttribute('role','status');
     const rows=el('div',undefined,'rikka-preview-rows'),detail=el('section',undefined,'history-browse-detail'),actions=el('div',undefined,'rikka-preview-actions');
@@ -19,9 +20,45 @@ export function createHistoryBrowsePanel({readerFactory=null,clientFactory=creat
     const recovery=el('section',undefined,'history-browse-detail'),recoveryRows=el('div',undefined,'rikka-preview-rows'),recoveryStatus=el('p'),original=el('pre');
     recovery.hidden=true;original.hidden=true;recoveryStatus.setAttribute('role','status');
     recovery.append(el('h4','本机待确认保存'),el('p','原请求保存在本浏览器。保存可以重试，生成仅查询状态；不会自动调用模型。'),recoveryStatus,recoveryRows,original);
-    actions.append(older,restart,exit);dialog.append(heading,note,status,recovery,rows,actions,detail);
+    const compose=el('section',undefined,'history-browse-detail'),composeStatus=el('p'),draft=el('textarea'),modelLabel=el('p');
+    const draftKey='coast.history.selected.draft.v1.'+encodeURIComponent(conversationId);
+    let draftStore=null;
+    compose.hidden=true;composeStatus.setAttribute('role','status');draft.placeholder='写一条纯文字消息';draft.setAttribute('aria-label','分段聊天草稿');
+    if(client&&!storageUnavailable)try{draftStore=storageFactory();draft.value=draftStore.getItem(draftKey)||'';}catch{draftStore=null;}
+    draft.addEventListener('input',()=>{try{if(draft.value)draftStore.setItem(draftKey,draft.value);else draftStore.removeItem(draftKey);}catch{composeStatus.textContent='本机草稿保存失败，请勿关闭。';}sync();});
+    const saveText=button('保存用户消息',async()=>{
+      if(!canCompose()||!draft.value.trim()||!alive()||pendingUser())return;
+      busy=true;sync();const text=draft.value;
+      try{
+        const {turn}=appendTurn({},text,{message_source:'xiaohan_web'});
+        const operation=client.prepare(page,{kind:'append',turnId:turn.id,turn});
+        const receipt=await client.submit(operation,{signal});
+        if(!alive())return;
+        if(draft.value===text){draft.value='';try{draftStore.removeItem(draftKey);}catch{composeStatus.textContent='消息已保存，但本机草稿未清除。';}}
+        composeStatus.textContent=receipt.recovery_pending?'消息已保存，本机待确认记录尚未清除。':'用户消息已保存，请明确选择生成回复。';
+      }catch(e){if(alive())composeStatus.textContent='保存未确认，原草稿保留：'+(e.message||'未知错误');}
+      finally{if(alive()){busy=false;await load(null);}}
+    });
+    const generateText=button('生成回复',async()=>{
+      const user=pendingUser(),options=generationOptions(conversationId);
+      if(!canCompose()||!user||!options||!alive())return;
+      busy=true;sync();composeStatus.textContent='正在生成，关闭页面后可查询原生成状态。';
+      try{
+        const operation=client.prepareGeneration(page,{turnId:latestTurn.id,userVariantId:user.id,model:options.model,settings:options.settings||{}});
+        const receipt=await client.submitGeneration(operation,{signal});
+        if(alive())composeStatus.textContent=receipt.recovery_pending?'回复已保存，本机清理未完成。':'回复已保存。';
+      }catch(e){if(alive())composeStatus.textContent='生成未确认，请查询原状态：'+(e.message||'未知错误');}
+      finally{if(alive()){busy=false;await load(null);}}
+    });
+    compose.append(el('h4','分段纯文字聊天 · 演练'),el('p','先保存文字，再明确生成回复。暂不支持流式、附件、工具和套餐模型。'),modelLabel,draft,saveText,generateText,composeStatus);
+    actions.append(older,restart,exit);dialog.append(heading,note,status,recovery,rows,actions,detail,compose);
+    function pendingUser(){
+      const t=latestTurn,k=String(t?.user?.active??0),u=t?.user?.variants?.[Number(k)],list=t?.assistant?.variantsByUserVariant?.[k];
+      return t&&!t.turn_type&&u&&!u.hidden&&typeof u.content==='string'&&u.content.trim()&&!u.attachments?.length&&Array.isArray(list)&&list.length===0?u:null;
+    }
+    function canCompose(){return !busy&&latest&&pendingCount===0&&!!draftStore&&page?.write_contract?.generation==='single-text-v1'&&!!generationOptions(conversationId)&&typeof client?.prepareGeneration==='function';}
     const alive=()=>active===a&&!signal.aborted;
-    function sync(){older.disabled=busy||!page||page.next_before===null;restart.disabled=busy;for(const b of rows.querySelectorAll('button'))b.disabled=busy;for(const b of recoveryRows.querySelectorAll('button'))b.disabled=busy||(b.dataset.retry==='true'&&page?.write_contract?.version!==1);}
+    function sync(){const options=generationOptions(conversationId);compose.hidden=!latest||page?.write_contract?.generation!=='single-text-v1'||!options||!draftStore||typeof client?.prepareGeneration!=='function';modelLabel.textContent=options?'当前模型：'+options.model:'';draft.disabled=busy||!!pendingUser()||pendingCount!==0;saveText.disabled=!canCompose()||!!pendingUser()||!draft.value.trim();generateText.disabled=!canCompose()||!pendingUser();older.disabled=busy||!page||page.next_before===null;restart.disabled=busy;for(const b of rows.querySelectorAll('button'))b.disabled=busy;for(const b of recoveryRows.querySelectorAll('button'))b.disabled=busy||(b.dataset.retry==='true'&&page?.write_contract?.version!==1);}
     function failure(e){if(alive())status.textContent=e?.type==='history_changed'?'历史已变化，请重新读取最新目录。':'读取失败：'+(e?.message||'校验未通过');}
     async function show(meta,target=null){
       if(busy||!page||!alive())return;busy=true;sync();detail.replaceChildren();status.textContent='正在验证第 '+(meta.position+1)+' 轮…';
@@ -38,12 +75,12 @@ export function createHistoryBrowsePanel({readerFactory=null,clientFactory=creat
       }catch(e){failure(e);}finally{if(alive()){busy=false;sync();}}
     }
     async function refreshRecovery(){
-      if(!alive())return;
+      if(!alive())return;pendingCount=null;
       recoveryRows.replaceChildren();original.hidden=true;original.textContent='';
       if(storageUnavailable){recovery.hidden=false;recoveryStatus.textContent='本机存储不可读取，无法确认是否有待保存记录。';return;}
       if(!client?.pending)return;
       try{
-        const pending=await client.pending();if(!alive())return;
+        const pending=await client.pending();if(!alive())return;pendingCount=pending.length;
         recovery.hidden=pending.length===0;
         recoveryStatus.textContent=page?.write_contract?.version===1?'请选择需要确认的原保存请求。':'当前窗口未开放分段写入，仅可查看原请求。';
         for(const item of pending){
@@ -84,10 +121,14 @@ export function createHistoryBrowsePanel({readerFactory=null,clientFactory=creat
     async function load(before,revision=null){
       if(busy||!alive())return;busy=true;sync();status.textContent='正在读取目录…';
       try{const next=await reader.page({limit:20,...(before!==null?{before,revision:revision||page.history_revision}:{}),signal});if(!alive())return;
-        page=next;rows.replaceChildren();detail.replaceChildren();
+        page=next;latest=before===null;latestTurn=null;rows.replaceChildren();detail.replaceChildren();
+        if(latest&&page.write_contract?.generation==='single-text-v1'&&page.turns.length&&generationOptions(conversationId)&&client?.prepareGeneration){
+          latestTurn=await reader.turn(page.turns.at(-1),page.history_revision,{signal});
+          if(!alive())return;
+        }
         for(const meta of page.turns)rows.append(button('第 '+(meta.position+1)+' 轮 · '+Math.ceil(meta.byte_length/1024)+' KiB',()=>void show(meta)));
         status.textContent=page.turns.length?'第 '+(page.turns[0].position+1)+'–'+(page.turns.at(-1).position+1)+' 轮，共 '+page.total_turns+' 轮。':'此窗口暂无历史。';
-      }catch(e){failure(e);return false;}finally{if(alive()){await refreshRecovery();if(alive()){busy=false;sync();}}}
+      }catch(e){latest=false;failure(e);return false;}finally{if(alive()){await refreshRecovery();if(alive()){busy=false;sync();}}}
       return alive();
     }
     dialog.addEventListener('cancel',e=>{e.preventDefault();close();});dialog.addEventListener('close',()=>{if(active===a)close();});

@@ -286,4 +286,28 @@ findButton('查询生成状态').click();
 await waitFor(()=>document.querySelector('.history-browse-panel').textContent.includes('原生成已认领'));
 assert.equal(generationChecks,1);assert.equal(uiSubmits,2);
 browse.close();
+// The paged conversation has an explicit two-step pure-text composer.
+const composerStorage=new Map(),composerStore={getItem:k=>composerStorage.get(k)??null,setItem:(k,v)=>composerStorage.set(k,v),removeItem:k=>composerStorage.delete(k)};
+let composedTurn=null,saveCount=0,generateCount=0,composerPending=[],composerRevision='b'.repeat(64);
+const composingClient={
+  page:async()=>({history_revision:composerRevision,turns:composedTurn?[{position:0,turn_id:composedTurn.id,byte_length:100}]:[],total_turns:composedTurn?1:0,next_before:null,write_contract:{version:1,generation:'single-text-v1'}}),
+  turn:async()=>composedTurn,pending:async()=>composerPending,
+  prepare:(page,op)=>op,
+  submit:async op=>{saveCount++;composedTurn=op.turn;return {recovery_pending:false};},
+  prepareGeneration:(page,op)=>op,
+  submitGeneration:async op=>{generateCount++;assert.equal(op.userVariantId,composedTurn.user.variants[0].id);composedTurn.assistant.variantsByUserVariant['0']=[{id:'reply',content:'saved reply'}];return {recovery_pending:false};}
+};
+const composingBrowse=createHistoryBrowsePanel({documentRef:document,storageFactory:()=>composerStore,clientFactory:()=>composingClient,generationOptions:()=>({model:'test/text'})});
+await composingBrowse.open('conversation-2','Compose fixture');
+const input=document.querySelector('.history-browse-panel textarea');
+input.value='new persisted message';input.dispatchEvent(new window.Event('input'));
+assert.equal(findButton('保存用户消息').disabled,false);
+findButton('保存用户消息').click();
+await waitFor(()=>!findButton('生成回复').disabled);
+assert.equal(saveCount,1);assert.equal(generateCount,0);assert.equal(composedTurn.user.variants[0].content,'new persisted message');
+assert.equal(findButton('保存用户消息').disabled,true);
+findButton('生成回复').click();
+await waitFor(()=>generateCount===1&&findButton('生成回复').disabled);
+assert.equal(saveCount,1);assert.equal(composerStore.getItem('coast.history.selected.draft.v1.conversation-2'),null);
+composingBrowse.close();
 console.log('pwa-chat-menu-composer: ok');

@@ -34,7 +34,12 @@ const HANDLER_NAMES = Object.freeze({
 });
 
 export function createChat({ storage, toast, dogtalk, router }) {
-  const historyBrowser=createHistoryBrowsePanel();
+  const historyBrowser=createHistoryBrowsePanel({generationOptions:id=>{
+    const conversation=runtime.conversations.find(c=>c.id===id);
+    const model=runtime.profile.current_chat_model||DEFAULT_MODEL;
+    if(!conversation||conversation.source==='rikkahub'||!['main','radio'].includes(conversation.room_type)||model.startsWith('chatgpt-plan:')||runtime.profile.model_box.image.includes(model)||/gpt-image-|dall-e/i.test(model)||runtime.generation||runtime.finalizing||runtime.pendingComposerSend||runtime.historyConflicts.has(id))return null;
+    return {model,settings:{...runtime.runSettings(),streamingEnabled:false}};
+  }});
   const layoutKey='coast.sidebar.partition-layout.v1';
   let layout={};
   try { layout=JSON.parse(localStorage.getItem(layoutKey)||'{}')||{}; } catch { /* display preferences only */ }
