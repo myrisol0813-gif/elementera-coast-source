@@ -1,5 +1,5 @@
 import {armDreamTide,claimDreamTide,settleDreamTide} from '../functions/dream-tide-ledger.js';
-import {reserveDreamStep,recordDreamStep,reserveDreamTool,recordDreamTool} from '../functions/dream-tide-records.js';
+import {reserveDreamStep,recordDreamStep,reserveDreamTool,recordDreamTool,readDreamHistory} from '../functions/dream-tide-records.js';
 import {executeDurableReplyRun,acquireReplyRun,reserveReplyStep,claimReplyStep,commitReplyStep,recoverStaleReplyRuns} from '../functions/chat-reply-run.js';
 import {getWritableHistoryRehearsal,readSelectedProducerState,writeSelectedHistoryTurn,selectedHistoryRevision} from '../functions/chat-history-writable.js';
 import {restoreLegacyHistoryRehearsal} from '../functions/chat-history-rollback.js';
@@ -301,9 +301,16 @@ try{
   assert.equal(await recordDreamTool(db,wake,0,0,{ok:true,record_id:sent.record_id},wakeNow),true);
   assert.equal(await recordDreamTool(db,wake,0,0,{ok:true,record_id:'different'},wakeNow),false);
   assert.equal((await appendDreamMessage(db,wake,0,0,'wake text',wakeNow)).ok,false);
+  assert.equal(await recordDreamTool(db,{...wake,revision:'wrong-revision'},0,0,{ok:true,record_id:sent.record_id},wakeNow),false);
+  assert.equal(await recordDreamTool(db,{...wake,conversationId:cv.id},0,0,{ok:true,record_id:sent.record_id},wakeNow),false);
+  assert.equal(await recordDreamTool(db,{...wake,modelId:'wrong/model'},0,0,{ok:true,record_id:sent.record_id},wakeNow),false);
   const wakeAfter=await getWritableHistoryRehearsal(db,replyCv.id);
   const wakeState=await readSelectedProducerState(db,wakeAfter);
   assert.equal(wakeState.turns.at(-1).wake_activity_id,wake.claimId);
+  const readback=await readDreamHistory(db,replyCv.id,{mode:'window',start:wakeState.turns.length-1,count:1,maxTurns:2});
+  assert.equal(readback.turns[0].messages[0].id,sent.record_id);
+  assert.equal(readback.turns[0].messages[0].content,'wake text');
+  assert.equal(readback.turns[0].messages[0].wake_activity_id,wake.claimId);
   assert.equal(wakeState.turns.at(-1).assistant.variantsByUserVariant['0'][0].content,'wake text');
   assert.equal((await sql("SELECT COUNT(*) AS n FROM dream_tide_arrivals WHERE conversation_id=? AND message_id=?",replyCv.id,sent.record_id).first()).n,1);
   assert.equal(await settleDreamTide(db,wake,'completed',wakeNow),true);

@@ -166,6 +166,12 @@ export async function claimDreamTide(db,cid,{now=Date.now(),currentModelId,busy=
   // The actual scheduler/device execution remains blocked until its other
   // reads and tools have been migrated.
   if(selected&&!segmentedDeliveryRehearsal)return null;
+  if(selected&&(currentModelId.startsWith('chatgpt-plan:')||!segmentedDeliveryRehearsal))return null;
+  // Guard the selection again in the same admission transaction; a legacy
+  // claim that races cutover must never acquire the new authority.
+  const hasSelectionTable=!!await stmt(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='coast_history_freeze_rehearsal'").first();
+  const authoritySql=selected?" AND EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal f JOIN coast_history_inc_heads h ON h.conversation_id=f.target_id AND h.revision=f.target_revision WHERE f.conversation_id=? AND f.token=? AND f.selection_epoch=? AND f.read_side='incremental_write' AND f.target_revision=?)":hasSelectionTable?" AND NOT EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal WHERE conversation_id=?)":"";
+  const authorityArgs=selected?[cid,selected.token,selected.selection_epoch,selected.target_revision]:hasSelectionTable?[cid]:[];
   const config=JSON.parse(arm.config_json);
   const state={armed:true,armedAt:arm.armed_at,busy:false,
     extra:arm.extra_id?{id:arm.extra_id,at:arm.extra_at}:null};
@@ -188,8 +194,8 @@ export async function claimDreamTide(db,cid,{now=Date.now(),currentModelId,busy=
     SELECT ?,?,?,?,?,?,?,'running',?,?,? WHERE EXISTS(${liveWindow})
     AND EXISTS(SELECT 1 FROM dream_tide_arms WHERE conversation_id=? AND revision=? AND enabled=1 AND model_id=? AND extra_id IS ? AND extra_at IS ?)
     AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running')
-    AND NOT EXISTS(SELECT 1 FROM chat_single_runs WHERE conversation_id=?)`,
-    cid,candidate.key,candidate.day,candidate.kind,arm.revision,claimId,arm.model_id,now,now,initial,cid,cid,arm.revision,arm.model_id,arm.extra_id,arm.extra_at,cid,cid);
+    AND NOT EXISTS(SELECT 1 FROM chat_single_runs WHERE conversation_id=?)${authoritySql}`,
+    cid,candidate.key,candidate.day,candidate.kind,arm.revision,claimId,arm.model_id,now,now,initial,cid,cid,arm.revision,arm.model_id,arm.extra_id,arm.extra_at,cid,cid,...authorityArgs);
   const [r]=await db.batch([admission,stmt(db,`INSERT OR IGNORE INTO dream_tide_arrivals(conversation_id,turn_id,message_id,kind) SELECT conversation_id,claim_id,'start:'||claim_id,'start' FROM dream_tide_runs WHERE claim_id=? AND status='running' AND model_id NOT LIKE 'chatgpt-plan:%'`,claimId)]);
   if(!changed(r))return null;
   return {conversationId:cid,claimId,revision:arm.revision,modelId:arm.model_id,...candidate};

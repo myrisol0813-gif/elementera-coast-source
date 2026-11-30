@@ -1,3 +1,4 @@
+import {getWritableHistoryRehearsal,readSelectedProducerState} from './chat-history-writable.js';
 import {prepareGeneratedImageReadback} from './independent-image.js';
 import {getChatAttachmentRecord} from './chat-attachments.js';
 import {sanitizeFurnitureRuns} from './tool-furniture-summary.js';
@@ -65,7 +66,18 @@ export async function recordDreamTool(db,claim,step,index,receipt,now=Date.now()
   // A segmented send commits its success receipt with the actual delivery.
   // The caller's usual receipt recording can acknowledge the same fact only.
   if(safe.ok&&safe.record_id&&!Object.keys(safe).some(k=>!['ok','record_id'].includes(k))){
-    const saved=await stmt(db,"SELECT receipt_json FROM dream_tide_tool_events WHERE claim_id=? AND step_index=? AND call_index=? AND tool_name='dream_send_message' AND status='completed'",claim.claimId,step,index).first();
+    const selected=await getWritableHistoryRehearsal(db,claim.conversationId);
+    if(!selected)return false;
+    const mid='msg_dream_'+claim.claimId+'_'+step+'_'+index,tid='turn_dream_'+claim.claimId+'_'+step+'_'+index;
+    if(safe.record_id!==mid)return false;
+    const saved=await stmt(db,`SELECT e.receipt_json FROM dream_tide_tool_events e
+      JOIN dream_tide_runs r ON r.claim_id=e.claim_id
+      JOIN coast_history_freeze_rehearsal f ON f.conversation_id=r.conversation_id
+      JOIN coast_history_inc_ops o ON o.conversation_id=f.target_id AND o.op_id=? AND o.turn_id=? AND o.published_revision IS NOT NULL
+      JOIN dream_tide_arrivals a ON a.conversation_id=r.conversation_id AND a.turn_id=? AND a.message_id=? AND a.kind='message'
+      WHERE e.claim_id=? AND e.step_index=? AND e.call_index=? AND e.tool_name='dream_send_message' AND e.status='completed'
+      AND r.conversation_id=? AND r.arm_revision=? AND r.model_id=? AND f.token=? AND f.selection_epoch=? AND f.read_side='incremental_write'`,
+      'dream-'+mid,tid,tid,mid,claim.claimId,step,index,claim.conversationId,claim.revision,claim.modelId,selected.token,selected.selection_epoch).first();
     const prior=saved?.receipt_json?JSON.parse(saved.receipt_json):null;
     if(prior?.ok===true&&prior.record_id===safe.record_id&&Object.keys(prior).length===2)return true;
   }
@@ -120,7 +132,8 @@ export async function previousDream(db,claim){
 }
 export async function readDreamHistory(db,cid,{mode='window',start=0,count=1,since=null,maxTurns=1,until=Date.now(),includeAttachments=false}={}){
   if(!['window','since_previous'].includes(mode)||!Number.isSafeInteger(start)||start<0||!Number.isSafeInteger(count)||count<1||count>maxTurns)throw new TypeError('invalid history range');
-  const history=await readConversationState(db,cid);
+  const selected=await getWritableHistoryRehearsal(db,cid);
+  const history=selected?await readSelectedProducerState(db,selected):await readConversationState(db,cid);
   const describe=v=>includeAttachments&&v.attachments?.length?{attachments:v.attachments.map(({id,type,name,mime,size})=>({id,type,name,mime,size,delivery:'metadata_only'}))}:{};
   const turns=history.turns.flatMap((turn,index)=>{
     const key=String(turn.user.active),u=turn.user.variants[turn.user.active];

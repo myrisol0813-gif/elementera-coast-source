@@ -1,3 +1,4 @@
+import {getWritableHistoryRehearsal,readSelectedProducerState} from './chat-history-writable.js';
 import { projectContextForConversation } from './chat-projects.js';
 import {readDreamHistoryFile,prepareDreamHistoryImage} from './dream-tide-records.js';
 import {prepareWakeDogtalk,reserveWakeDogtalkSnapshot,confirmWakeDogtalkDelivery} from './dogtalk-store.js';
@@ -48,6 +49,11 @@ function safeError(error){return String(error?.type||error?.name||'execution_fai
 function clockText(now,zone){
   return new Intl.DateTimeFormat('zh-CN',{timeZone:zone,dateStyle:'full',timeStyle:'long'}).format(now);
 }
+async function readDreamWindowState(db,cid){
+  const selected=await getWritableHistoryRehearsal(db,cid);
+  return selected?readSelectedProducerState(db,selected):readConversationState(db,cid);
+}
+
 export async function buildDreamContext(db,claim,settings,now,env={COAST_CHAT_DB:db},offeredTools=[]){
   const e=settings.execution,prev=await previousDream(db,claim);
   const modules=['【自主唤醒 · 系统发起的独立活动】这不是用户新发言。可以探索或安静结束；无需产出聊天消息，不必使用任何工具。',e.invitation];
@@ -101,7 +107,7 @@ export async function buildDreamContext(db,claim,settings,now,env={COAST_CHAT_DB
   if(e.includeUserPortrait){const doc=await readUserPortrait(db);if(doc?.body?.trim())userPortraitText=doc.body;}
   if(e.includeSelfPortrait){const doc=await readGlobalExcerpt(db);if(doc?.body?.trim())globalExcerptText=doc.body;}
   if(e.includeConversationCount||e.includeWeather||e.includeCalendar){
-    const history=await readConversationState(db,claim.conversationId);
+    const history=await readDreamWindowState(db,claim.conversationId);
     if(e.includeConversationCount&&prev){
       const n=history.turns.filter(t=>{const u=t.user.variants[t.user.active],at=Date.parse(u?.created_at);return u&&!u.hidden&&Number.isFinite(at)&&at>prev.started_at&&at<=now;}).length;
       modules.push('【期间新增对话轮数】'+n+'（当前窗口，按用户消息实际时间）');
@@ -127,7 +133,7 @@ export async function buildDreamContext(db,claim,settings,now,env={COAST_CHAT_DB
 // Shared tool definitions and permissions for cloud and device-executed wakes.
 export async function buildDreamToolContext(env,claim,actual,now,modelEntry=cachedCatalogModel){
     const db=env.COAST_CHAT_DB,cid=claim.conversationId,currentModelId=claim.modelId,e=actual.execution;
-    const windowSettings=(await readConversationState(db,cid)).context_settings||{};
+    const windowSettings=(await readDreamWindowState(db,cid)).context_settings||{};
     const soilEnabled=(e.allowSelfPortraitProposal||e.allowUserPortraitProposal)?(await readSoil(db,cid)).auto_refresh_enabled===true:false;
     const toolContext={global_excerpt_write_enabled:soilEnabled&&e.includeSelfPortrait===true&&e.allowSelfPortraitProposal===true&&(await readGlobalExcerpt(db)).write_enabled===true,user_portrait_write_enabled:soilEnabled&&e.includeUserPortrait===true&&e.allowUserPortraitProposal===true&&(await readUserPortrait(db)).write_enabled===true,cross_window_mode:e.allowCrossWindow&&windowSettings.cross_window_auto===true?'model_decides':'off',dream_readback_enabled:e.allowDreamReadback&&windowSettings.dream_readback_enabled===true,permission:'owner',surface:'main_chat',env,conversation_id:cid,source_turn_id:null,
       model_label:currentModelId,local_date:localClock(now,actual.timeZone).day,autonomous_activity:true,autonomous_claim:claim,autonomous_tool_names:dreamToolNames(actual).filter(name=>name!=='voice_create'||autonomousVoiceConfigured(env)),
