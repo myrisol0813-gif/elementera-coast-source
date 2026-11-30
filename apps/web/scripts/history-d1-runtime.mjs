@@ -1,3 +1,4 @@
+import {searchChatMessages} from '../functions/chat-search.js';
 import {createSelectedHistoryClient} from '../elementera-mcp/deploy-pages/public/features/chat/history-selected-client.js';
 import {executeSelectedSingleTextRehearsal} from '../functions/chat-history-single.js';
 import {acquireSingleChatRun,recoverSingleChatRuns} from '../functions/chat-single-run.js';
@@ -460,6 +461,18 @@ try{
   assert.throws(()=>legacyClient.prepare(legacyPage,{kind:'delete',turnId:'t-0'}),e=>e.type==='history_authority_unavailable');
   const refused=await clientFetch('/api/chat/history?operation=turn&conversation_id='+cv.id,{method:'POST',headers:{'Content-Type':'application/json','X-Coast-History-Authority':'d1-segmented-v1'},body:op.body});
   assert.equal(refused.status,409);
+
+  // Search must inspect the selected head, not the frozen original JSON.
+  const searchNew=await searchChatMessages(db,{q:'client original'});
+  assert.ok(searchNew.results.some(x=>x.conversation_id===replyCv.id&&x.message_id==='client-u'));
+  const searchWake=await searchChatMessages(db,{q:'executor wake delivered'});
+  assert.ok(searchWake.results.some(x=>x.conversation_id===replyCv.id&&x.role==='assistant'));
+  const searchAssistant=await searchChatMessages(db,{q:'ordinary assistant'});
+  assert.ok(searchAssistant.results.some(x=>x.message_id==='single-assistant'));
+  const currentSearch=await getWritableHistoryRehearsal(db,replyCv.id);
+  await writeSelectedHistoryTurn(db,currentSearch,{operation_id:'search-delete-client',base_revision:await selectedHistoryRevision(currentSearch),kind:'delete',turn_id:'client-turn'});
+  const searchDeleted=await searchChatMessages(db,{q:'client original'});
+  assert.ok(!searchDeleted.results.some(x=>x.conversation_id===replyCv.id&&x.message_id==='client-u'));
 
   // Exercise the actual legacy-authority turn operation, not the isolated
   // incremental prototype. Two operations share a revision; only one may win.
