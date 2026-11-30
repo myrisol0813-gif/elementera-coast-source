@@ -15,6 +15,7 @@ import {
   findMailboxVisitorByLookup,
   getMailboxVisitor,
   listMailboxMessages,
+  listMailboxMessagePage,
   listMailboxMemoryPockets,
   listOwnerMailboxVisitors,
   listVisitorNotebook,
@@ -129,6 +130,12 @@ export async function currentMailboxVisitor(db, visitorId, { touch = false } = {
     ? await touchMailboxVisitor(db, visitorId)
     : await getMailboxVisitor(db, visitorId);
   return activeVisitor(visitor);
+}
+
+export async function mailboxMessagePage(db,visitorId,options){
+  await currentMailboxVisitor(db,visitorId);
+  try{return await listMailboxMessagePage(db,visitorId,options);}
+  catch(error){if(error instanceof MailboxRepositoryError)throw new MailboxServiceError(error.type,error.message,error.status);throw error;}
 }
 
 export async function mailboxMessages(db, visitorId) {

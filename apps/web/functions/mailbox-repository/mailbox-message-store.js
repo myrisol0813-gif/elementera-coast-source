@@ -9,11 +9,23 @@ import {
 } from './mailbox-db.js';
 import { messageFromRow } from './mailbox-mappers.js';
 
-export async function listMailboxMessages(db, visitorId, limit = 500) {
+export async function listMailboxMessagePage(db,visitorId,{limit=100,before=null}={}){
   await ensureMailboxSchema(db);
-  const rows = await all(db, `SELECT * FROM mailbox_messages
-    WHERE visitor_id = ? AND status != 'hidden'
-    ORDER BY created_at ASC, id ASC LIMIT ?`, [visitorId, limit]);
+  if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw new MailboxRepositoryError('invalid_mailbox_cursor','信箱每页最多100条。',400);
+  let cursor=null;
+  if(before!==null){
+    try{cursor=JSON.parse(before);}catch{}
+    if(!Array.isArray(cursor)||cursor.length!==2||typeof cursor[0]!=='string'||cursor[0].length>40||!Number.isFinite(Date.parse(cursor[0]))||typeof cursor[1]!=='string'||!/^mailbox-message-[a-zA-Z0-9_.:-]{1,180}$/.test(cursor[1]))
+      throw new MailboxRepositoryError('invalid_mailbox_cursor','信箱翻页位置无效。',400);
+  }
+  const predicate=cursor?' AND (created_at<? OR (created_at=? AND id<?))':'';
+  const rows=await all(db,'SELECT * FROM mailbox_messages WHERE visitor_id=? AND status<>\'hidden\''+predicate+' ORDER BY created_at DESC,id DESC LIMIT ?',[visitorId,...(cursor?[cursor[0],cursor[0],cursor[1]]:[]),limit+1]);
+  const page=rows.slice(0,limit),oldest=page.at(-1);
+  return {messages:page.reverse().map(messageFromRow),next_cursor:rows.length>limit?JSON.stringify([oldest.created_at,oldest.id]):null,limit};
+}
+export async function listMailboxMessages(db,visitorId,limit=500){
+  await ensureMailboxSchema(db);
+  const rows=await all(db,`SELECT * FROM (SELECT * FROM mailbox_messages WHERE visitor_id=? AND status<>'hidden' ORDER BY created_at DESC,id DESC LIMIT ?) ORDER BY created_at ASC,id ASC`,[visitorId,limit]);
   return rows.map(messageFromRow);
 }
 

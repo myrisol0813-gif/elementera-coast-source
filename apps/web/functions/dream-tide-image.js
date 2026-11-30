@@ -1,5 +1,5 @@
 import {readProfile} from './chat-store.js';
-import {ensureChatAttachmentSchema,getChatAttachmentRecord} from './chat-attachments.js';
+import {ensureChatAttachmentSchema,getChatAttachmentRecord,attachmentIntegrityInsert} from './chat-attachments.js';
 import {discoverImageModels,generateIndependentImage,prepareGeneratedImageReadback} from './independent-image.js';
 import {prepareAutonomousRecord} from './dream-tide-write-fence.js';
 
@@ -49,6 +49,7 @@ export async function generateDreamImage(db,env,input,context,{expectedModel,dis
   for(let p=0,i=0;p<generated.bytes.length;p+=chunkBytes,i++){
     batch.push(db.prepare('INSERT INTO chat_attachment_chunks (attachment_id,chunk_index,data) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM chat_attachments WHERE id=?)').bind(id,i,generated.bytes.slice(p,p+chunkBytes),id));
   }
+  batch.push(await attachmentIntegrityInsert(db,id,generated.bytes,{guard:'EXISTS(SELECT 1 FROM chat_attachments WHERE id=?)',args:[id]}));
   if((await db.batch(batch))[0]?.meta?.changes!==1)throw Error('自主生图权限已撤回，未保存');
   const row=await getChatAttachmentRecord(db,cid,id);
   const original=new Uint8Array(row.data);

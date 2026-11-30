@@ -1,3 +1,4 @@
+import { RESTORE_CAPACITY } from './coast-archive-v2-capacity.js';
 import { ensureLibrarySchema,LIBRARY_LIMITS } from './tidal-library.js';
 import { COVER_LIMIT_BYTES } from './tidal-library-cover.js';
 import { stageVerifiedObject,digestBytes } from './coast-archive-v2-chunks.js';
@@ -26,10 +27,10 @@ export async function restoreArchiveBook(db,sessionId,manifest,bookId,confirm=fa
  check(['backend','local'].includes(manifest.workspace)&&id(bookId),'invalid library archive source');
  const rootKey='library/'+await identity('library_books',[bookId]);
  const group=manifest.records.filter(r=>r.module==='library'&&('library/'+r.id===rootKey||r.dependencies.includes(rootKey)));
- check(group.length>0&&group.length<=89,'book exceeds current 89-record transaction limit');
+ check(group.length>0&&group.length<=RESTORE_CAPACITY.book_records,'book exceeds current 89-record transaction limit');
  const objects=new Map(manifest.objects.map(o=>[o.object_sha256,o]));
  const used=new Set(group.flatMap(r=>[r.record_object,...r.media_objects]));
- check([...used].reduce((n,h)=>n+objects.get(h).size,0)<=16*1024*1024,'book exceeds current 16 MiB transaction limit');
+ check([...used].reduce((n,h)=>n+objects.get(h).size,0)<=RESTORE_CAPACITY.group_bytes,'book exceeds current 16 MiB transaction limit');
  const read=async(d,max)=>{
    check(d&&d.size<=max,'library archive object too large');
    const bytes=new Uint8Array(d.size);let at=0;
@@ -37,7 +38,7 @@ export async function restoreArchiveBook(db,sessionId,manifest,bookId,confirm=fa
  };
  const rows=[];
  for(const r of group){
-   const raw=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await read(objects.get(r.record_object),1800000)));
+   const raw=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await read(objects.get(r.record_object),RESTORE_CAPACITY.record_bytes)));
    check(raw&&Object.keys(raw).length===2&&Object.hasOwn(specs,raw.kind)&&raw.data&&typeof raw.data==='object'&&!Array.isArray(raw.data),'invalid library record');
    const spec=specs[raw.kind],fields=spec[1].split(','),v=raw.data;
    check(Object.keys(v).length===fields.length&&fields.every(k=>Object.hasOwn(v,k))&&Object.values(v).every(x=>x===null||typeof x==='string'||Number.isSafeInteger(x)),'library schema mismatch');
@@ -90,7 +91,7 @@ export async function restoreArchiveBook(db,sessionId,manifest,bookId,confirm=fa
    }
    statements.push(insert(table,fields,v));
  }
- check(statements.length<=90,'book exceeds atomic transaction budget');
+ check(statements.length<=RESTORE_CAPACITY.statement_count,'book exceeds atomic transaction budget');
  if(confirm===true)await db.batch(statements);
  return {book_id:bookId,chapters:chapters.length,notes:rows.filter(x=>x.kind==='library_notes').length,statement_count:statements.length,can_commit:true,committed:confirm===true,scope:'book_only'};
 }

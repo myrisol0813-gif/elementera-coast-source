@@ -1,4 +1,4 @@
-import { json, methodNotAllowed } from './http.js';
+import { safeLogError, json, methodNotAllowed } from './http.js';
 import {
   ChatStoreError,
   getConversation,
@@ -63,11 +63,11 @@ export async function saveModelEcho(env, conversationId, messageId, snapshot) {
     await writeMessageModelMetadata(env.COAST_CHAT_DB, conversationId, messageId, snapshot);
     return { ok: true, status: snapshot.status || 'saved' };
   } catch (error) {
-    console.warn('[model-metadata:save]', String(error?.name || 'metadata_save_failed'));
+    safeLogError('model-metadata:save',error,{level:'warn'});
     try {
       await writeMessageModelMetadata(env.COAST_CHAT_DB, conversationId, messageId, failedSnapshot(error));
     } catch (fallbackError) {
-      console.warn('[model-metadata:save-fallback]', String(fallbackError?.name || 'metadata_save_failed'));
+      safeLogError('model-metadata:save-fallback',fallbackError,{level:'warn'});
     }
     return { ok: false, status: 'save_failed' };
   }
@@ -78,7 +78,7 @@ export async function deleteModelEchoesForConversation(env, conversationId) {
   try {
     await deleteConversationModelMetadata(env.COAST_CHAT_DB, conversationId);
   } catch (error) {
-    console.warn('[model-metadata:delete-conversation]', String(error?.name || 'metadata_delete_failed'));
+    safeLogError('model-metadata:delete-conversation',error,{level:'warn'});
   }
 }
 

@@ -1,3 +1,4 @@
+import { RESTORE_CAPACITY } from './coast-archive-v2-capacity.js';
 import {ensureChatPartitions} from './chat-partitions.js';
 import {hasImportTombstone} from './coast-archive-v2-layout.js';
 import {prepareDreamArchive,validateDreamMediaOrigin} from './dream-tide-archive.js';
@@ -24,13 +25,13 @@ export async function prepareArchiveChatGroup(db,sessionId,manifest,conversation
   const root=records.get('chat/'+conversationId);check(root,'chat record missing');
   const group=manifest.records.filter(r=>r===root||(['attachments','dogtalk_records','dogtalk_snapshots','voice','thinking_soil','thinking_soil_history'].includes(r.module)&&r.dependencies.includes('chat/'+conversationId)));
   const keys=new Set(group.map(r=>r.module+'/'+r.id));
-  check(group.length<=80&&group.every(r=>r.dependencies.every(d=>keys.has(d))),'chat restore group is too large or missing a dependency');
+  check(group.length<=RESTORE_CAPACITY.chat_records&&group.every(r=>r.dependencies.every(d=>keys.has(d))),'chat restore group is too large or missing a dependency');
   const unique=new Set(group.flatMap(r=>[r.record_object,...r.media_objects]));
-  check([...unique].reduce((n,h)=>n+objects.get(h).size,0)<=16*1024*1024,'chat restore transaction exceeds 16 MiB safety budget');
+  check([...unique].reduce((n,h)=>n+objects.get(h).size,0)<=RESTORE_CAPACITY.group_bytes,'chat restore transaction exceeds 16 MiB safety budget');
   async function read(r){
-    const d=objects.get(r.record_object);check(d.size<=1800000,'record exceeds database size limit');
+    const d=objects.get(r.record_object);check(d.size<=RESTORE_CAPACITY.record_bytes,'record exceeds database size limit');
     const bytes=new Uint8Array(d.size);let offset=0;
-    await stageVerifiedObject(d,readStagedArchiveChunks(db,sessionId,d.object_sha256),async b=>{bytes.set(b,offset);offset+=b.length;},{maxBytes:1800000});
+    await stageVerifiedObject(d,readStagedArchiveChunks(db,sessionId,d.object_sha256),async b=>{bytes.set(b,offset);offset+=b.length;},{maxBytes:RESTORE_CAPACITY.record_bytes});
     const value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
     check(value&&typeof value.kind==='string'&&value.data&&typeof value.data==='object'&&!Array.isArray(value.data),'invalid record envelope');
     return value;
@@ -47,7 +48,7 @@ export async function prepareArchiveChatGroup(db,sessionId,manifest,conversation
   const {conversation:c,history_json:raw,history_updated_at:updated}=canonical;
   check(c?.id===conversationId&&Object.keys(c).every(k=>['id','title','room_type','created_at','updated_at','deleted_at','title_manual','title_generated_at','title_model_id','source','source_window_id'].includes(k)),'invalid conversation metadata');
   check(typeof c.title==='string'&&c.title.trim()&&c.title.length<=1000&&['main','radio','lighthouse'].includes(c.room_type)&&stamp(c.created_at)&&stamp(c.updated_at)&&c.deleted_at==null&&[0,1].includes(c.title_manual)&&[c.title_generated_at].every(v=>v==null||stamp(v))&&[c.title_model_id,c.source_window_id].every(v=>v==null||typeof v==='string')&&typeof c.source==='string'&&c.source.length<=160,'invalid conversation fields');
-  check(typeof raw==='string'&&new TextEncoder().encode(raw).length<=1800000&&stamp(updated),'invalid history storage');
+  check(typeof raw==='string'&&new TextEncoder().encode(raw).length<=RESTORE_CAPACITY.record_bytes&&stamp(updated),'invalid history storage');
   const history=JSON.parse(raw);check(history.version===4&&Array.isArray(history.turns)&&history.turns.length<=400,'invalid history structure');
   // Raw persisted history is retained byte-for-byte. Refuse records whose visible
   // representation would change under the target's normalizer.
@@ -102,7 +103,7 @@ export async function prepareArchiveChatGroup(db,sessionId,manifest,conversation
   }
   check(voiceRefs.size===0&&[...attachmentRefs.keys()].every(k=>foundAttachments.has(k))&&[...snapshotRefs].every(([k,t])=>snapshots.some(s=>s.id===k&&s.source_type==='turn'&&s.source_id===t)),'chat original or historical snapshot missing');
   if(parents.length||snapshots.length)statements.push(...await prepareArchiveDogtalk(db,{records:parents,snapshots},{conversationIds,sourceIds:new Set([...Array.from(turns,t=>'turn:'+t),...(entry.data.dream_tide?.runs||[]).filter(r=>r.conversation_id===c.id).map(r=>'dream_tide:'+r.claim_id)])}));
-  check(statements.length<=90,'chat restore exceeds atomic statement budget');
+  check(statements.length<=RESTORE_CAPACITY.statement_count,'chat restore exceeds atomic statement budget');
   return {statements,report:{conversation_id:c.id,turns:turns.size,variants:variants.size,attachments:foundAttachments.size,snapshots:snapshots.length,voices,soils,statement_count:statements.length,can_commit:true,scope:'chat_group_only'}};
 }
 export async function restoreArchiveChatGroup(db,sessionId,manifest,conversationId,confirm=false){

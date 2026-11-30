@@ -12,6 +12,8 @@ export async function ensureArchiveStage(db){
     await db.prepare('CREATE TABLE IF NOT EXISTS coast_archive_sessions (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)').run();
     await db.prepare('CREATE TABLE IF NOT EXISTS coast_archive_objects (session_id TEXT NOT NULL, object_hash TEXT NOT NULL, size INTEGER NOT NULL, descriptor TEXT NOT NULL, PRIMARY KEY(session_id,object_hash), FOREIGN KEY(session_id) REFERENCES coast_archive_sessions(id) ON DELETE CASCADE)').run();
     await db.prepare('CREATE TABLE IF NOT EXISTS coast_archive_chunks (session_id TEXT NOT NULL, object_hash TEXT NOT NULL, chunk_index INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(session_id,object_hash,chunk_index), FOREIGN KEY(session_id,object_hash) REFERENCES coast_archive_objects(session_id,object_hash) ON DELETE CASCADE)').run();
+    await db.prepare('CREATE TABLE IF NOT EXISTS coast_archive_verified_objects (session_id TEXT NOT NULL, manifest_hash TEXT NOT NULL, object_hash TEXT NOT NULL, verified_at INTEGER NOT NULL, PRIMARY KEY(session_id,object_hash), FOREIGN KEY(session_id,object_hash) REFERENCES coast_archive_objects(session_id,object_hash) ON DELETE CASCADE)').run();
+    await db.prepare('CREATE TABLE IF NOT EXISTS coast_archive_resume_keys (manifest_hash TEXT PRIMARY KEY, session_id TEXT NOT NULL UNIQUE, FOREIGN KEY(session_id) REFERENCES coast_archive_sessions(id) ON DELETE CASCADE)').run();
   })();ready.set(db,p);}
   try{await p;}catch(e){ready.delete(db);throw e;}
 }
@@ -27,6 +29,8 @@ async function session(db,id,{expired=false}={}){
 export async function reapExpiredArchiveSessions(db,now=Date.now()){
   await ensureArchiveStage(db);
   await db.batch([
+    db.prepare('DELETE FROM coast_archive_resume_keys WHERE session_id IN (SELECT id FROM coast_archive_sessions WHERE expires_at<=?)').bind(now),
+    db.prepare('DELETE FROM coast_archive_verified_objects WHERE session_id IN (SELECT id FROM coast_archive_sessions WHERE expires_at<=?)').bind(now),
     db.prepare('DELETE FROM coast_archive_chunks WHERE session_id IN (SELECT id FROM coast_archive_sessions WHERE expires_at<=?)').bind(now),
     db.prepare('DELETE FROM coast_archive_objects WHERE session_id IN (SELECT id FROM coast_archive_sessions WHERE expires_at<=?)').bind(now),
     db.prepare('DELETE FROM coast_archive_sessions WHERE expires_at<=?').bind(now)
@@ -39,6 +43,31 @@ export async function createArchiveSession(db){
   check(r.meta.changes===1,'archive staging session quota reached; cancel unused sessions',409);
   return {id,created_at:now,expires_at:now+STAGING_LIMITS.ttlMs,limits:STAGING_LIMITS};
 }
+const canonicalManifest=v=>Array.isArray(v)?v.map(canonicalManifest):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonicalManifest(v[k])])):v;
+export async function archiveManifestFingerprint(manifest){
+  return digestBytes(new TextEncoder().encode(JSON.stringify(canonicalManifest(manifest))));
+}
+// Only an exact, validated selected manifest can recover an earlier staging
+// session. A session is not a grant to publish and contains no credentials.
+export async function acquireArchiveSession(db,manifest){
+  await validateArchiveManifest(manifest,{maxBytes:STAGING_LIMITS.sessionBytes,maxObjects:STAGING_LIMITS.objects});
+  const hash=await archiveManifestFingerprint(manifest);
+  await reapExpiredArchiveSessions(db);
+  const lookup=()=>db.prepare('SELECT s.id,s.created_at,s.expires_at FROM coast_archive_resume_keys k JOIN coast_archive_sessions s ON s.id=k.session_id WHERE k.manifest_hash=? AND s.expires_at>?').bind(hash,Date.now()).first();
+  const found=await lookup();
+  if(found)return {...found,limits:STAGING_LIMITS,manifest_hash:hash,resumed:true};
+  const id=crypto.randomUUID(),now=Date.now();
+  try{
+    const results=await db.batch([
+      db.prepare('INSERT INTO coast_archive_sessions(id,created_at,expires_at) SELECT ?,?,? WHERE (SELECT COUNT(*) FROM coast_archive_sessions)<? AND NOT EXISTS(SELECT 1 FROM coast_archive_resume_keys WHERE manifest_hash=?)').bind(id,now,now+STAGING_LIMITS.ttlMs,STAGING_LIMITS.sessions,hash),
+      db.prepare('INSERT INTO coast_archive_resume_keys(manifest_hash,session_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM coast_archive_sessions WHERE id=?)').bind(hash,id,id),
+    ]);
+    if(results[0]?.meta?.changes===1&&results[1]?.meta?.changes===1)return {id,created_at:now,expires_at:now+STAGING_LIMITS.ttlMs,limits:STAGING_LIMITS,manifest_hash:hash,resumed:false};
+  }catch(error){const concurrent=await lookup();if(concurrent)return {...concurrent,limits:STAGING_LIMITS,manifest_hash:hash,resumed:true};throw error;}
+  const concurrent=await lookup();
+  check(concurrent,'archive staging session quota reached; cancel unused sessions',409);
+  return {...concurrent,limits:STAGING_LIMITS,manifest_hash:hash,resumed:true};
+}
 export async function listArchiveSessions(db){
   await ensureArchiveStage(db);
   return (await db.prepare('SELECT s.id,s.created_at,s.expires_at,COALESCE(SUM(o.size),0) AS reserved_bytes,COUNT(o.object_hash) AS objects FROM coast_archive_sessions s LEFT JOIN coast_archive_objects o ON o.session_id=s.id GROUP BY s.id ORDER BY s.created_at').all()).results;
@@ -49,6 +78,8 @@ export async function cancelArchiveSession(db,id){
   await ensureArchiveStage(db);
   // Explicit deletion also works in SQLite test environments with foreign keys disabled.
   await db.batch([
+    db.prepare('DELETE FROM coast_archive_resume_keys WHERE session_id=?').bind(id),
+    db.prepare('DELETE FROM coast_archive_verified_objects WHERE session_id=?').bind(id),
     db.prepare('DELETE FROM coast_archive_chunks WHERE session_id=?').bind(id),
     db.prepare('DELETE FROM coast_archive_objects WHERE session_id=?').bind(id),
     db.prepare('DELETE FROM coast_archive_sessions WHERE id=?').bind(id)

@@ -63,7 +63,7 @@ export async function listMediaLibrary(db, { kind = 'all', q = '', cursor = 0 } 
     "SELECT a.id, a.conversation_id, a.turn_id, NULL AS message_id,",
     "a.kind AS kind, a.name, a.mime, a.size, NULL AS source_text, a.created_at",
     'FROM chat_attachments a JOIN conversations c ON c.id = a.conversation_id',
-    "WHERE c.user_id = 'owner' AND c.deleted_at IS NULL AND c.conversation_kind = 'chat'",
+    "WHERE c.user_id = 'owner' AND c.deleted_at IS NULL AND c.conversation_kind = 'chat' AND NOT EXISTS (SELECT 1 FROM chat_attachment_integrity i WHERE i.attachment_id=a.id AND i.state<>'ready')",
     'UNION ALL',
     'SELECT v.id, v.conversation_id, v.turn_id, v.message_id,',
     "'audio' AS kind, CASE WHEN v.source='dream_tide' THEN '自主活动语音' ELSE '已生成语音' END AS name, 'audio/mpeg' AS mime,",

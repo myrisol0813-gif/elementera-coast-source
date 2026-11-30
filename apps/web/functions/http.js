@@ -32,7 +32,7 @@ export function methodNotAllowed(allow) {
 }
 
 export function isRequestBodyError(error) {
-  return error?.message === 'invalid_json' || error?.message === 'body_too_large';
+  return error?.message === 'invalid_json' || error?.message === 'body_too_large' || error?.message === 'invalid_content_length';
 }
 
 export function requestBodyError(error, {
@@ -49,38 +49,50 @@ export function requestBodyError(error, {
   };
 }
 
-function safeLogToken(value, maxLength = 120) {
-  const text = String(value || '').trim();
-  return /^[a-z0-9_.:-]+$/i.test(text) ? text.slice(0, maxLength) : '';
-}
+// Diagnostic logs are not a content channel. Only literal, reviewed codes
+// may leave this boundary; the shape of a string cannot establish provenance.
+const LOG_NAMES=new Set(['Error','TypeError','RangeError','SyntaxError','ReferenceError','AbortError','TimeoutError','NetworkError','QuotaExceededError']);
+const LOG_CODES=new Set([
+  'invalid_json','body_too_large','invalid_request','method_not_allowed',
+  'mailbox_failed','owner_mailbox_failed','chat_store_failed','memory_store_failed',
+  'daily_store_failed','voice_failed','calendar_failed','transfer_failed',
+  'vault_failure','cross_window_failed','dogtalk_failed','rikkahub_import_failed',
+  'library_failed','workbench_failed','archive_failed','history_changed',
+  'image_pending','image_history_changed','wake_history_changed','reply_group_history_changed',
+  'metadata_save_failed','metadata_delete_failed','network_unreachable',
+  'request_failed','stream_incomplete','timeout','unauthorized','forbidden'
+]);
+const LOG_SCOPES=new Set([
+  'mailbox-api','owner-mailbox-api','chat-api','memory-api','daily-api',
+  'daily-model-partner-comment','daily-model-partner-comment-stream','voice-api','calendar-api',
+  'transfer','coast-vault-api','cross-window-api','dogtalk-api','rikkahub-api',
+  'tidal-library','workbench-api','archive_v2','model-metadata:save',
+  'model-metadata:save-fallback','model-metadata:delete-conversation'
+]);
+const LOG_OPERATIONS=new Set(['instant','contextual']);
+function approved(value,allowed){return typeof value==='string'&&allowed.has(value)?value:'';}
 
 export function safeErrorSummary(error, operation = '') {
-  const summary = {
-    name: safeLogToken(error?.name) || (error instanceof Error ? 'Error' : 'NonError'),
-  };
-  for (const [source, target] of [
-    ['type', 'type'],
-    ['code', 'code'],
-    ['failureCode', 'failure_code'],
-  ]) {
-    const value = safeLogToken(error?.[source]);
-    if (value) summary[target] = value;
+  const summary={name:approved(error?.name,LOG_NAMES)||(error instanceof Error?'Error':'NonError')};
+  for(const [source,target] of [['type','type'],['code','code'],['failureCode','failure_code']]){
+    const value=approved(error?.[source],LOG_CODES);
+    if(value)summary[target]=value;
   }
-  const status = Number(error?.status);
-  if (Number.isInteger(status) && status >= 100 && status <= 599) summary.status = status;
-  const messageCode = safeLogToken(error?.message, 80);
-  if (messageCode) summary.message_code = messageCode;
-  const safeOperation = safeLogToken(operation);
-  if (safeOperation) summary.operation = safeOperation;
+  const status=error?.status;
+  if(typeof status==='number'&&Number.isInteger(status)&&status>=100&&status<=599)summary.status=status;
+  const safeOperation=approved(operation,LOG_OPERATIONS);
+  if(safeOperation)summary.operation=safeOperation;
   return summary;
 }
 
-export function safeLogError(scope, error, { reference = '', operation = '', level = 'error' } = {}) {
-  const safeScope = safeLogToken(scope) || 'coast-error';
-  const safeReference = safeLogToken(reference, 32);
-  const tag = `[${safeScope}${safeReference ? `:${safeReference}` : ''}]`;
-  const log = level === 'warn' ? console.warn : console.error;
-  log(tag, JSON.stringify(safeErrorSummary(error, operation)));
+export function safeLogError(scope,error,{reference='',operation='',level='error'}={}){
+  const safeScope=approved(scope,LOG_SCOPES)||'coast-error';
+  // A reference is an eight-character diagnostic correlation ID, not an
+  // arbitrary caller supplied string, visitor ID or message ID.
+  const safeReference=typeof reference==='string'&&/^[a-f0-9]{8}$/.test(reference)?reference:'';
+  const tag='['+safeScope+(safeReference?':'+safeReference:'')+']';
+  const log=level==='warn'?console.warn:console.error;
+  log(tag,JSON.stringify(safeErrorSummary(error,operation)));
 }
 
 export function unexpectedApiError(scope, error, type, message) {
@@ -109,29 +121,31 @@ export function sameOrigin(request, { allowMissingReferer = false } = {}) {
   }
 }
 
-export async function readText(request, limit = MAX_API_BODY_BYTES) {
-  const reader = request.body?.getReader();
-  if (!reader) return '';
-  const chunks = [];
-  let length = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    length += value.byteLength;
-    if (length > limit) {
-      const error = new Error('body_too_large');
-      error.status = 413;
-      throw error;
+export async function readBoundedBytes(request,limit=MAX_API_BODY_BYTES){
+  const declared=request.headers.get('content-length');
+  if(declared!==null&&(!/^\d+$/.test(declared)||!Number.isSafeInteger(Number(declared))))throw Object.assign(new Error('invalid_content_length'),{status:400});
+  const tooLarge=()=>Object.assign(new Error('body_too_large'),{status:413});
+  if(declared!==null&&Number(declared)>limit){
+    try{await request.body?.cancel();}catch{}
+    throw tooLarge();
+  }
+  const reader=request.body?.getReader();
+  if(!reader)return new Uint8Array();
+  const parts=[];let size=0;
+  try{
+    for(;;){
+      const {done,value}=await reader.read();if(done)break;
+      size+=value.byteLength;
+      if(size>limit){try{await reader.cancel();}catch{}throw tooLarge();}
+      parts.push(value);
     }
-    chunks.push(value);
-  }
-  const body = new Uint8Array(length);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(body);
+  }finally{reader.releaseLock();}
+  const bytes=new Uint8Array(size);let offset=0;
+  for(const part of parts){bytes.set(part,offset);offset+=part.byteLength;}
+  return bytes;
+}
+export async function readText(request,limit=MAX_API_BODY_BYTES){
+  return new TextDecoder().decode(await readBoundedBytes(request,limit));
 }
 
 export async function readJson(request, limit = MAX_API_BODY_BYTES) {
