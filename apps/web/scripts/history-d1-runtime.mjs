@@ -615,6 +615,32 @@ try{
   assert.equal(generationPosts,1);assert.equal(generationCalls,1);
   assert.ok(!(await reloadedGeneration.pending()).some(p=>p.kind==='generate'));
 
+  // A provider failure leaves a durable uncertain attempt. Status checks
+  // and repeating the original POST must never execute that attempt again.
+  const failedTurn=normalizeState({turns:[{id:'http-failed-turn',user:{variants:[{id:'http-failed-u',content:'question retained after failure'}]},assistant:{variantsByUserVariant:{0:[]}}}]}).turns[0];
+  const failedBase=await getWritableHistoryRehearsal(db,replyCv.id);
+  const failedAppend=await writeSelectedHistoryTurn(db,failedBase,{operation_id:'http-failed-user',base_revision:await selectedHistoryRevision(failedBase),kind:'append',turn_id:failedTurn.id,turn:failedTurn});
+  const failedInput={...httpInput,source_turn_id:failedTurn.id,user_variant_id:'http-failed-u',message_id:'http-failed-a',base_revision:failedAppend.history_revision};
+  let failedCalls=0;
+  const failedInvoke=async()=>{failedCalls++;return {content:'incomplete reply',finish_reason:'length',model_id:'test/text'};};
+  const staleInput={...failedInput,base_revision:httpReceipt.history_revision};
+  assert.equal((await callHttp(staleInput,httpEnv,failedInvoke)).status,409);
+  assert.equal(failedCalls,0);
+  const statusQuery=async input=>routeChatApi(new Request('https://coast.test/api/chat/history?'+new URLSearchParams({operation:'single-status',conversation_id:input.conversation_id,message_id:input.message_id,request_sha:await digestBytes(new TextEncoder().encode(JSON.stringify(input)))})),httpEnv);
+  assert.equal((await (await statusQuery(failedInput)).json()).status,'not_claimed');
+  assert.equal((await callHttp(failedInput,httpEnv,failedInvoke)).status,409);
+  assert.equal(failedCalls,1);
+  assert.equal((await (await statusQuery(failedInput)).json()).status,'unconfirmed');
+  assert.equal((await callHttp(failedInput,httpEnv,failedInvoke)).status,409);
+  assert.equal(failedCalls,1);
+  const afterFailed=await getWritableHistoryRehearsal(db,replyCv.id);
+  assert.equal(await selectedHistoryRevision(afterFailed),failedAppend.history_revision);
+  const afterFailedState=await readSelectedProducerState(db,afterFailed);
+  assert.equal(afterFailedState.turns.at(-1).user.variants[0].content,'question retained after failure');
+  assert.equal(afterFailedState.turns.at(-1).assistant.variantsByUserVariant['0'].length,0);
+  assert.equal(await sql('SELECT claim_id FROM chat_single_runs WHERE conversation_id=?',replyCv.id).first(),null);
+  assert.equal((await statusQuery({...failedInput,model:'test/wrong'})).status,409);
+
   // Exercise the actual legacy-authority turn operation, not the isolated
   // incremental prototype. Two operations share a revision; only one may win.
   const race=await createConversation(db,'Synthetic write race','main');

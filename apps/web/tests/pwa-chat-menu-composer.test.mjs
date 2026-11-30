@@ -299,8 +299,8 @@ const composingClient={
 };
 const composingBrowse=createHistoryBrowsePanel({documentRef:document,storageFactory:()=>composerStore,clientFactory:()=>composingClient,generationOptions:()=>({model:'test/text'})});
 await composingBrowse.open('conversation-2','Compose fixture');
-const input=document.querySelector('.history-browse-panel textarea');
-input.value='new persisted message';input.dispatchEvent(new window.Event('input'));
+const segmentedDraftInput=document.querySelector('.history-browse-panel textarea');
+segmentedDraftInput.value='new persisted message';segmentedDraftInput.dispatchEvent(new window.Event('input'));
 assert.equal(findButton('保存用户消息').disabled,false);
 findButton('保存用户消息').click();
 await waitFor(()=>!findButton('生成回复').disabled);
