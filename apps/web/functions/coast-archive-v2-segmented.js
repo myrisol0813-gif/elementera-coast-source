@@ -86,13 +86,15 @@ export async function readSegmentedArchiveHeader(db,cid){
   const header={...JSON.parse(row.header_json),updated_at:iso};
   // A published window has a new authority. Its synthetic reconstruction
   // operations are not the historical ledger: use the immutable source evidence.
-  let ledger;
+  let ledger,archiveAttachmentRecords;
   if(published){
     const evidence=await db.prepare("SELECT source_conversation_id,root_json FROM coast_history_archive_publications WHERE publication_id=? AND conversation_id=? AND target_id=? AND root_hash=?").bind(s.migration_id,cid,s.target_id,s.source_revision).first();
     check(evidence&&c.source==='archive_segmented'&&c.source_window_id===evidence.source_conversation_id&&!dream,'published archive evidence unavailable');
     const original=JSON.parse(evidence.root_json);
     check(original.conversation?.id===evidence.source_conversation_id&&original.total_turns===page.total_turns&&Array.isArray(original.turns)&&original.turns.length===page.total_turns&&JSON.stringify(original.header)===row.header_json,'published archive evidence mismatch');
     ledger=validateArchiveLedger(original);
+    archiveAttachmentRecords=await hasArchivedAttachmentSchema(db)?(await db.prepare('SELECT record_id FROM coast_history_archive_attachments WHERE conversation_id=? ORDER BY record_id').bind(cid).all()).results.map(r=>r.record_id):[];
+    check(archiveAttachmentRecords.length<=80,'published attachment directory exceeds capacity',413);
     // Verify every immutable ordinal against the original directory, without
     // loading the entire history into memory. The ZIP collector checks bytes.
     let before=null;
@@ -106,7 +108,7 @@ export async function readSegmentedArchiveHeader(db,cid){
       before=current.next_before;
     }while(before!==null);
   }else ledger=await readArchiveLedger(db,s);
-  const result={conversation:{...c,updated_at:updated},history_revision:await selectedHistoryRevision(s),history_updated_at:updated,header,total_turns:page.total_turns,ledger,...(dream?{dream_tide:dream}:{})};
+  const result={conversation:{...c,updated_at:updated},history_revision:await selectedHistoryRevision(s),history_updated_at:updated,header,total_turns:page.total_turns,ledger,...(published?{archive_attachment_records:archiveAttachmentRecords}:{}),...(dream?{dream_tide:dream}:{})};
   check(enc.encode(JSON.stringify(result)).length<=MAX_ROOT,'segmented archive header exceeds record capacity',413);
   check((published||JSON.stringify(await readArchiveLedger(db,s))===JSON.stringify(ledger))&&await idle(),'segmented history or ledger changed');
   return result;
@@ -133,6 +135,11 @@ async function readRoot(db,sessionId,manifest,cid){
     check(objects.get(t.object_sha256)?.size===t.byte_length,'segmented turn length mismatch');
   }
   validateArchiveLedger(v);
+  if(v.conversation.source==='archive_segmented'){
+    const linked=manifest.records.filter(r=>r.module==='attachments'&&r.dependencies.includes('chat/'+cid)).map(r=>r.id).sort();
+    const declared=v.archive_attachment_records??[];
+    check(Array.isArray(declared)&&declared.length<=80&&declared.every(x=>typeof x==='string'&&/^archive-att-[a-f0-9]{64}$/.test(x))&&JSON.stringify(declared)===JSON.stringify(linked),'published archive attachment directory mismatch');
+  }else check(v.archive_attachment_records===undefined,'unexpected archived attachment directory');
   return {root,v,objects};
 }
 async function verifyTurn(db,sessionId,objects,t,ledger){
@@ -404,6 +411,7 @@ export async function publishSegmentedArchiveWindow(db,sessionId,manifest,cid,co
   }
   const row=await db.prepare("SELECT t.*,h.revision,h.next_position FROM coast_archive_segmented_targets t JOIN coast_archive_sessions s ON s.id=t.session_id JOIN coast_history_inc_heads h ON h.conversation_id=t.target_id WHERE t.session_id=? AND t.conversation_id=? AND t.manifest_sha=? AND t.root_hash=? AND t.verified_positions=? AND t.readback_position=? AND t.ledger_verified=1 AND t.verified_revision=h.revision AND (?=1 OR t.unsupported_turns=0) AND h.next_position=? AND s.expires_at>?").bind(sessionId,cid,fingerprint,root.record_object,v.total_turns,v.total_turns,Number(withAttachments),v.total_turns,Date.now()).first();
   check(row,'complete compatible isolated restoration first');
+  check(attachmentPlan.reduce((n,item)=>n+1+item.descriptor.chunks.length,0)+8<=90,'archive publication exceeds atomic statement budget',413);
   if(confirm!==true)return {source_conversation_id:cid,read_only:true,can_commit:true,committed:false,scope,attachments:linked.length};
   const publication='archive-publication-'+crypto.randomUUID(),newId='archive-window-'+crypto.randomUUID(),token=crypto.randomUUID(),epoch=crypto.randomUUID(),header=JSON.stringify(v.header),headerHash=await digestBytes(enc.encode(header)),rootJson=JSON.stringify(v);
   const gate="EXISTS(SELECT 1 FROM coast_history_archive_publications WHERE publication_id=? AND conversation_id=? AND target_id=?)",ga=[publication,newId,row.target_id];
