@@ -40,9 +40,9 @@ export async function collectArchiveV2({sink,applicationId,transport=archiveV2Tr
       await zip.entry('objects/'+d.object_sha256,d.size,checked());
       objects.set(d.object_sha256,d);manifest.objects.push(d);bytes+=d.size;return d.object_sha256;
     }
-    async function record(module,id,kind,data,dependencies=[],media=null){
+    async function record(module,id,kind,data,dependencies=[],media=null,extraObjects=[]){
       const key=module+'/'+id;check(typeof id==='string'&&/^[A-Za-z0-9_.:-]{1,200}$/.test(id)&&!records.has(key),'duplicate or invalid archive record');
-      available(module);const media_objects=[];
+      available(module);const media_objects=[...extraObjects];
       if(media)media_objects.push(await saveObject(media.descriptor,media.read));
       const raw=utf8.encode(JSON.stringify({kind,data}));const d=await describe(raw);
       const record_object=await saveObject(d,()=>slices(raw));
@@ -50,10 +50,41 @@ export async function collectArchiveV2({sink,applicationId,transport=archiveV2Tr
       onProgress({module,records:manifest.records.length,bytes});
     }
     const mediaReader=(d,read)=>({descriptor:d,read:async function*(){for(let i=0;i<d.chunks.length;i++)yield await read(i);}});
+    const segmentedHeaders=[];
+    async function collectSegmented(id,root){
+      check(root.conversation?.id===id&&root.header?.version===4&&Number.isSafeInteger(root.total_turns)&&root.total_turns>=0&&root.total_turns<=4096&&/^[0-9a-f]{64}$/.test(root.history_revision),'invalid segmented archive header');
+      const reader=transport.segmentedReader(id),directory=[],refs=[];
+      let before=null;
+      do{
+        const page=await reader.page({revision:root.history_revision,before,limit:50});
+        check(page.source==='d1-segmented-v1'&&page.total_turns===root.total_turns&&JSON.stringify(page.header)===JSON.stringify(root.header),'segmented archive source changed');
+        // Reader pages are newest first as a group; preserve each ordinal.
+        for(const meta of page.turns){
+          const turn=await reader.turn(meta,page.history_revision);
+          const raw=utf8.encode(JSON.stringify(turn));
+          check(raw.length===meta.byte_length&&await sha(raw)===meta.sha256,'segmented turn bytes changed');
+          const object=await saveObject(await describe(raw),()=>slices(raw));
+          directory.push({position:meta.position,turn_id:meta.turn_id,byte_length:meta.byte_length,sha256:meta.sha256,object_sha256:object});
+        }
+        before=page.next_before;
+      }while(before!==null);
+      directory.sort((a,b)=>a.position-b.position);
+      check(directory.length===root.total_turns&&directory.every((t,i)=>t.position===i)&&new Set(directory.map(t=>t.turn_id)).size===directory.length,'segmented archive directory incomplete');
+      refs.push(...directory.map(t=>t.object_sha256));
+      check(new Set(refs).size===refs.length,'duplicate segmented turn object');
+      const data={...root,turns:directory};
+      check(utf8.encode(JSON.stringify({kind:'chat_segmented_v1',data})).length<=1800000,'segmented archive root exceeds capacity');
+      await record('chat',id,'chat_segmented_v1',data,[],null,refs);
+      segmentedHeaders.push({id,root});
+    }
     for(const module of caps.record_modules){
       available(module);
       for await(const row of pages(c=>transport.recordPage(module,c))){
-        if(module==='chat'){const {conversation,history_json,history_updated_at,dream_tide}=await transport.chat(row.id);await record(module,row.id,'chat',{conversation,history_json,history_updated_at,...(dream_tide?{dream_tide}:{})});}
+        if(module==='chat'){
+          const selected=caps.segmented_archive_rehearsal?(await transport.segmentedChat(row.id)).segmented:null;
+          if(selected)await collectSegmented(row.id,selected);
+          else{const {conversation,history_json,history_updated_at,dream_tide}=await transport.chat(row.id);await record(module,row.id,'chat',{conversation,history_json,history_updated_at,...(dream_tide?{dream_tide}:{})});}
+        }
         else if(module==='voice'){const {metadata,descriptor}=await transport.voice(row.id);await record(module,row.id,'voice',metadata,linkChat(metadata),mediaReader(descriptor,i=>transport.voiceChunk(row.id,descriptor,i)));}
         else await record(module,row.id,module,row,linkChat(row));
       }
@@ -79,6 +110,8 @@ export async function collectArchiveV2({sink,applicationId,transport=archiveV2Tr
     if(deviceBasic!==null)await record('appearance',DEVICE_SETTINGS_ID,'device_basic_settings',{basic_settings:captureDeviceBasic(deviceBasic)});
     // Fail closed rather than silently dropping dependencies that were not collected.
     check(manifest.records.every(r=>r.dependencies.every(d=>records.has(d))),'archive contains an uncollected dependency');
+    for(const {id,root} of segmentedHeaders)check(JSON.stringify((await transport.segmentedChat(id)).segmented)===JSON.stringify(root),'segmented archive source changed before finalization');
+    check(utf8.encode(JSON.stringify(manifest)).length<=2*1024*1024,'archive manifest exceeds validation capacity');
     await transport.validateManifest(manifest);
     const raw=utf8.encode(JSON.stringify(manifest));await zip.entry('manifest.json',raw.length,slices(raw));await zip.finish();
     return manifest;

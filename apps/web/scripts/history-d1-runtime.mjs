@@ -1,3 +1,9 @@
+import {routeArchiveV2} from '../functions/coast-archive-v2-api.js';
+import {collectArchiveV2} from '../elementera-mcp/deploy-pages/public/core/archive-v2-collect.js';
+import {openArchiveV2} from '../elementera-mcp/deploy-pages/public/core/archive-v2-read.js';
+import {MODULES,validateArchiveManifest} from '../functions/coast-archive-v2-manifest.js';
+import {createArchiveSession,registerArchiveObject,putArchiveChunk,cancelArchiveSession} from '../functions/coast-archive-v2-stage.js';
+import {createSegmentedHistoryReader} from '../elementera-mcp/deploy-pages/public/features/chat/history-segment-reader.js';
 import {inspectLegacyHearts} from '../functions/coast-vault-legacy.js';
 import {prepareArchiveVault} from '../functions/coast-archive-v2-restore-vault.js';
 import {readCrossWindow,listCrossWindowSources,searchCrossWindowMessages} from '../functions/cross-window-service.js';
@@ -655,6 +661,32 @@ try{
   const nextInput={...failedInput,message_id:'http-failed-new-attempt'};
   const nextReceipt=await (await callHttp(nextInput,httpEnv,async()=>({content:'explicit new response',finish_reason:'stop',model_id:'test/text'}))).json();
   assert.equal(nextReceipt.status,'completed');
+  }
+
+  {
+    // Actual V2 ZIP collector, verified history HTTP reader, and isolated
+    // restore staging on D1. Other module coverage intentionally partial.
+    const archiveEnv={...httpEnv,COAST_HISTORY_REHEARSAL_ARCHIVE:'1'};
+    const archiveFetch=async(path,options={})=>routeArchiveV2(new Request(new URL(path,'https://coast.test'),options),archiveEnv,{owner:true});
+    const readHeader=async cid=>{const r=await archiveFetch('/api/archive/v2/records/chat/'+cid+'/segmented');assert.equal(r.status,200);return r.json();};
+    const header=(await readHeader(replyCv.id)).segmented;
+    const parts=[],sink={write:async b=>parts.push(b.slice()),close:async()=>{},abort:async()=>{parts.length=0;}};
+    const empty=async()=>({items:[],next_cursor:null});
+    const archived=await collectArchiveV2({sink,applicationId:'com.elementeracoast.source',transport:{
+      capabilities:async()=>({manifest_modules:MODULES,record_modules:['chat'],detail_modules:{},segmented_archive_rehearsal:true}),
+      recordPage:async()=>({items:[{id:replyCv.id}],next_cursor:null}),segmentedChat:readHeader,
+      segmentedReader:cid=>createSegmentedHistoryReader(cid,{fetcher:(path,opts)=>routeChatApi(new Request(new URL(path,'https://coast.test'),opts),archiveEnv)}),
+      chat:async()=>{throw Error('must not use legacy chat');},attachmentPage:empty,dogtalkPage:empty,validateManifest:validateArchiveManifest
+    }});
+    const opened=await openArchiveV2(new Blob(parts),validateArchiveManifest);
+    assert.deepEqual(opened.manifest,archived);
+    const session=await createArchiveSession(db);
+    for(const d of archived.objects){await registerArchiveObject(db,session.id,d);let i=0;for await(const chunk of opened.objectChunks(d))await putArchiveChunk(db,session.id,d.object_sha256,i++,chunk);}
+    const verify=await archiveFetch('/api/archive/v2/sessions/'+session.id+'/segmented-verify/'+replyCv.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({manifest:archived})});
+    assert.equal(verify.status,200);
+    const report=await verify.json();assert.equal(report.content_verified,true);assert.equal(report.can_commit,false);assert.equal(report.turns,header.total_turns);
+    assert.equal((await readHeader(replyCv.id)).segmented.history_revision,header.history_revision);
+    await cancelArchiveSession(db,session.id);
   }
 
   // Exercise the actual legacy-authority turn operation, not the isolated

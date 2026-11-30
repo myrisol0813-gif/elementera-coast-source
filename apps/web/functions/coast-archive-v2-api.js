@@ -1,3 +1,4 @@
+import {readSegmentedArchiveHeader,verifySegmentedArchiveContent} from './coast-archive-v2-segmented.js';
 import { apiError, json, readJson, securityHeaders, safeLogError } from './http.js';
 import { listArchiveAttachments, readArchiveAttachment, listArchiveDogtalk } from './coast-archive-v2-media.js';
 import { STAGING_LIMITS, createArchiveSession, listArchiveSessions, cancelArchiveSession, registerArchiveObject, putArchiveChunk, archiveObjectStatus, preflightArchiveSession } from './coast-archive-v2-stage.js';
@@ -51,7 +52,7 @@ export async function routeArchiveV2(request,env,session){
   if(!db)return apiError('database_unavailable','海岸数据库不可用。',503);
   const url=new URL(request.url),parts=url.pathname.slice(BASE.length).split('/').filter(Boolean),method=request.method;
   try{
-    if(method==='GET'&&parts.length===0)return json({ok:true,limits:STAGING_LIMITS,record_modules:RECORD_MODULES,manifest_modules:MODULES,detail_modules:DETAIL_MODULES,chat_group_restore_supported:true,book_restore_supported:true,record_restore_modules:['chat_layout','dogtalk_records','calendar','worldbook','model_profile','memory_entries','memory_pockets','user_portrait','self_portrait','daily','vault','custom_instructions','thinking_soil','thinking_soil_history','tools'],local_record_restore_modules:['chat_layout','dogtalk_records','chat','calendar','daily','model_profile','worldbook','custom_instructions','memory_entries','memory_pockets','user_portrait','self_portrait','thinking_soil','thinking_soil_history','tools','vault'],restore_supported:false,stage_only:true});
+    if(method==='GET'&&parts.length===0)return json({ok:true,...(env.COAST_HISTORY_REHEARSAL_ARCHIVE==='1'&&env.COAST_HISTORY_REHEARSAL_READ==='1'?{segmented_archive_rehearsal:true}:{}),limits:STAGING_LIMITS,record_modules:RECORD_MODULES,manifest_modules:MODULES,detail_modules:DETAIL_MODULES,chat_group_restore_supported:true,book_restore_supported:true,record_restore_modules:['chat_layout','dogtalk_records','calendar','worldbook','model_profile','memory_entries','memory_pockets','user_portrait','self_portrait','daily','vault','custom_instructions','thinking_soil','thinking_soil_history','tools'],local_record_restore_modules:['chat_layout','dogtalk_records','chat','calendar','daily','model_profile','worldbook','custom_instructions','memory_entries','memory_pockets','user_portrait','self_portrait','thinking_soil','thinking_soil_history','tools','vault'],restore_supported:false,stage_only:true});
     const opts={cursor:url.searchParams.get('cursor')||'',limit:Number(url.searchParams.get('limit')||50)};
     if(method==='POST'&&parts.join('/')==='manifest/validate')return json({ok:true,...await validateArchiveManifest(await readJson(request,2*1024*1024)),restore_supported:false});
     if(method==='GET'&&parts[0]==='details'&&parts.length===2)return json({ok:true,...await archiveDetailPage(db,parts[1],opts)});
@@ -64,6 +65,10 @@ export async function routeArchiveV2(request,env,session){
       return new Response(item.chunks[index],{headers:securityHeaders({'Content-Type':'application/octet-stream','X-Coast-Chunk-SHA256':item.descriptor.chunks[index]})});
     }
     if(method==='GET'&&parts[0]==='records'&&parts.length===2)return json({ok:true,...await archiveRecordPage(db,parts[1],opts)});
+    if(method==='GET'&&parts[0]==='records'&&parts[1]==='chat'&&parts.length===4&&parts[3]==='segmented'){
+      if(env.COAST_HISTORY_REHEARSAL_ARCHIVE!=='1'||env.COAST_HISTORY_REHEARSAL_READ!=='1')return apiError('archive_unavailable','分段归档演练未启用。',409);
+      return json({ok:true,segmented:await readSegmentedArchiveHeader(db,parts[2])});
+    }
     if(method==='GET'&&parts[0]==='records'&&parts[1]==='chat'&&parts.length===3)return json({ok:true,...await readArchiveChat(db,parts[2])});
     if(method==='GET'&&parts[0]==='voice'&&(parts.length===2||parts.length===4&&parts[2]==='chunks')){
       const item=await readArchiveVoice(db,parts[1]);
@@ -101,6 +106,11 @@ export async function routeArchiveV2(request,env,session){
         const body=await readJson(request,2*1024*1024);
         if(!body||typeof body.confirm!=='boolean')return apiError('invalid_restore','必须明确指定预览或确认恢复。',400);
         return json({ok:true,...await restoreArchiveChatGroup(db,parts[1],body.manifest,parts[3],body.confirm)});
+      }
+      if(parts.length===4&&parts[2]==='segmented-verify'&&method==='POST'){
+        if(env.COAST_HISTORY_REHEARSAL_ARCHIVE!=='1')return apiError('archive_unavailable','分段归档演练未启用。',409);
+        const input=await readJson(request,2*1024*1024);
+        return json({ok:true,...await verifySegmentedArchiveContent(db,parts[1],input.manifest,parts[3])});
       }
       if(parts.length===3&&parts[2]==='preflight'&&method==='POST')return json({ok:true,...await preflightArchiveSession(db,parts[1],await readJson(request,2*1024*1024))});
       if(parts.length===3&&parts[2]==='objects'&&method==='POST')return json({ok:true,...await registerArchiveObject(db,parts[1],await readJson(request,256*1024))});

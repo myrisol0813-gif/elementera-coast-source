@@ -1,3 +1,4 @@
+import {createSegmentedHistoryReader} from '../features/chat/history-segment-reader.js';
 // V2 transport only. No import publication is implemented here.
 import { requestJson } from './api.js';
 const base='/api/archive/v2';
@@ -10,6 +11,9 @@ export const archiveV2Transport=Object.freeze({
   recordPage:(module,cursor='',limit=20)=>requestJson(base+'/records/'+segment(module)+'?'+new URLSearchParams({cursor,limit})),
   detailPage:(kind,cursor='',limit=20)=>requestJson(base+'/details/'+segment(kind)+'?'+new URLSearchParams({cursor,limit})),
   chat:id=>requestJson(base+'/records/chat/'+segment(id)),
+  segmentedChat:id=>requestJson(base+'/records/chat/'+segment(id)+'/segmented'),
+  segmentedReader:id=>createSegmentedHistoryReader(id),
+  verifySegmentedChat:(session,manifest,id)=>requestJson(sessions+'/'+segment(session)+'/segmented-verify/'+segment(id),{method:'POST',body:JSON.stringify({manifest})}),
   voice:id=>requestJson(base+'/voice/'+segment(id)),
   libraryCover:id=>requestJson(base+'/library-cover/'+segment(id)),
   preflight:(id,manifest)=>requestJson(sessions+'/'+segment(id)+'/preflight',{method:'POST',body:JSON.stringify(manifest)}),
