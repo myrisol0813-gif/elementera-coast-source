@@ -4,7 +4,9 @@ import {installHistoryFreezeRehearsal} from './chat-history-cutover.js';
 // publication or claim of complete operational-ledger recovery.
 import {getWritableHistoryRehearsal,selectedHeadGate,selectedHistoryRevision,selectedHistoryUpdatedAt,readSelectedHistoryHeader,isPublishedArchiveSelection} from './chat-history-writable.js';
 import {readIncrementalOrdinalPage,describeIncrementalOperation,beginIncrementalRehearsal,ensureIncrementalSchema,stageIncrementalManifest,stageIncrementalPart,publishIncrementalOperation,readIncrementalTurn} from './chat-history-incremental.js';
-import {readDreamArchive} from './dream-tide-archive.js';
+import {readDreamArchive,validateDreamMediaOrigin} from './dream-tide-archive.js';
+import {MAX_ATTACHMENT_BYTES} from './chat-attachments.js';
+import {VOICE_LIMITS} from './voice-clips.js';
 import {digestBytes,stageVerifiedObject} from './coast-archive-v2-chunks.js';
 import {validateArchiveManifest} from './coast-archive-v2-manifest.js';
 import {readStagedArchiveChunks} from './coast-archive-v2-stage.js';
@@ -274,7 +276,9 @@ export async function stepSegmentedArchiveRestore(db,sessionId,manifest,cid){
 export async function verifySegmentedArchiveDependencies(db,sessionId,manifest,cid){
   const {root,v,objects}=await readRoot(db,sessionId,manifest,cid);
   const modules=new Set(['attachments','voice','dogtalk_records','dogtalk_snapshots','thinking_soil','thinking_soil_history']);
-  const group=manifest.records.filter(r=>modules.has(r.module)&&r.dependencies.includes('chat/'+cid));
+  const linked=manifest.records.filter(r=>r!==root&&r.dependencies.includes('chat/'+cid));
+  const group=linked.filter(r=>modules.has(r.module));
+  const unsupported=linked.filter(r=>!modules.has(r.module)).map(r=>r.module+'/'+r.id);
   const keys=new Set(['chat/'+cid,...group.map(r=>r.module+'/'+r.id)]);
   check(group.length<=80&&group.every(r=>r.dependencies.every(d=>keys.has(d))),'segmented dependency group incomplete or exceeds 80 records');
   const hashes=new Set([...root.media_objects,...group.flatMap(r=>[r.record_object,...r.media_objects])]);
@@ -297,19 +301,26 @@ export async function verifySegmentedArchiveDependencies(db,sessionId,manifest,c
     }
   }
   let binaryBytes=0;
-  const foundAttachments=new Set(),foundVoices=new Set(),foundSnapshots=new Set(),parents=new Set(group.filter(r=>r.module==='dogtalk_records').map(r=>r.id));
+  const foundAttachments=new Set(),foundVoices=new Set(),foundSnapshots=new Set(),parents=new Map(),snapshots=[];
+  const stamp=x=>Number.isSafeInteger(x)&&x>=0;
   for(const r of group){
     const payload=JSON.parse(dec.decode(await readObject(db,sessionId,objects.get(r.record_object),MAX_ROOT))),m=payload?.data;
     check(m&&m.conversation_id===cid&&(['thinking_soil','thinking_soil_history'].includes(r.module)||m.id===r.id),'segmented dependency identity mismatch');
+    check(r.module==='dogtalk_snapshots'?r.dependencies.length===2&&r.dependencies.includes('dogtalk_records/'+m.dogtalk_id):r.dependencies.length===1,'segmented dependency edge mismatch');
     if(r.module==='attachments'||r.module==='voice'){
       const attachment=r.module==='attachments',d=objects.get(r.media_objects[0]);
       check(payload.kind===(attachment?'attachment':'voice')&&r.media_objects.length===1&&d?.size>0&&(attachment?m.size:m.audio_bytes)===d.size&&(m.turn_id==null||turnIds.has(m.turn_id)),'segmented media descriptor or origin mismatch');
+      validateDreamMediaOrigin(v.dream_tide,m,attachment?'image':'voice');
       if(attachment){
+        check(id(m.id)&&['image','file'].includes(m.kind)&&typeof m.name==='string'&&m.name.length>0&&m.name.length<=180&&typeof m.mime==='string'&&m.mime.length<=120&&/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(m.mime)&&stamp(m.created_at)&&stamp(m.updated_at)&&d.size<=MAX_ATTACHMENT_BYTES,'invalid attachment metadata');
         const ref=refs.get(m.id);
+        check(!m.id.startsWith('att_dream_')||(m.turn_id==null?!ref:!!ref&&ref.turns.size===1&&ref.turns.has(m.turn_id)),'autonomous attachment origin differs from history');
         check(!ref||(ref.ref.size===m.size&&ref.ref.type===m.kind&&ref.ref.name===m.name&&ref.ref.mime===m.mime&&(m.turn_id==null||[...ref.turns].every(t=>t===m.turn_id))),'attachment metadata differs from history');
         foundAttachments.add(m.id);
       }else{
+        check(id(m.id)&&typeof m.source==='string'&&m.source.length<=160&&typeof m.voice_id==='string'&&m.voice_id.length<=180&&typeof m.text==='string'&&m.text.length<=VOICE_LIMITS.text_chars&&stamp(m.created_at)&&d.size<=VOICE_LIMITS.audio_bytes,'invalid voice metadata');
         const ref=voiceRefs.get(m.id);
+        check(m.source!=='dream_tide'||m.message_id==null||!!ref,'autonomous voice reference missing');
         check(m.message_id==null||messages.has(m.message_id)&&(!m.turn_id||messages.get(m.message_id).turn===m.turn_id),'voice source missing');
         check(!ref||ref.turn===m.turn_id&&ref.message===m.message_id,'voice source differs from history');
         foundVoices.add(m.id);
@@ -318,17 +329,27 @@ export async function verifySegmentedArchiveDependencies(db,sessionId,manifest,c
       binaryBytes+=d.size;
     }else{
       check(payload.kind===r.module&&r.media_objects.length===0,'invalid segmented related record');
+      if(r.module==='dogtalk_records'||r.module==='dogtalk_snapshots'){
+        check(id(m.id)&&m.owner==='owner'&&m.visibility==='private_to_owner_and_model_partner'&&m.room_scope==='conversation'&&m.scope_key==='conversation:'+cid,'snapshot ownership or scope mismatch');
+      }
+      if(r.module==='dogtalk_records')parents.set(m.id,m);
       if(r.module==='dogtalk_snapshots'){
-        check(parents.has(m.dogtalk_id)&&r.dependencies.includes('dogtalk_records/'+m.dogtalk_id),'snapshot parent missing');
+        snapshots.push(m);
+        check(m.source_type==='turn'?turnIds.has(m.source_id):m.source_type==='dream_tide'&&v.dream_tide?.runs?.some(run=>run.claim_id===m.source_id&&run.conversation_id===cid),'snapshot historical source missing');
         const origin=snapshotRefs.get(m.id);
         check(!origin||m.source_type==='turn'&&m.source_id===origin,'snapshot source differs from history');
         foundSnapshots.add(m.id);
       }
-      if(r.module==='thinking_soil_history')check(messages.get(m.assistant_message_id)?.role==='assistant'&&messages.get(m.assistant_message_id)?.turn===m.turn_id,'soil source missing');
+      if(r.module==='thinking_soil'||r.module==='thinking_soil_history'){
+        const history=r.module==='thinking_soil_history';
+        check(r.id===r.module+':'+await digestBytes(enc.encode(JSON.stringify(history?[cid,m.assistant_message_id]:[cid]))),'soil record identity mismatch');
+        if(history)check(messages.get(m.assistant_message_id)?.role==='assistant'&&messages.get(m.assistant_message_id)?.turn===m.turn_id,'soil source missing');
+      }
     }
   }
+  check(snapshots.every(m=>parents.get(m.dogtalk_id)?.scope_key===m.scope_key),'snapshot parent missing or scope mismatch');
   check([...refs.keys()].every(k=>foundAttachments.has(k))&&[...voiceRefs.keys()].every(k=>foundVoices.has(k))&&[...snapshotRefs.keys()].every(k=>foundSnapshots.has(k)),'referenced archived original or snapshot missing');
-  return {conversation_id:cid,related_records:group.length,binary_bytes:binaryBytes,declared_dependencies_verified:true,referenced_originals_verified:true,can_commit:false,scope:'bounded_declared_dependency_preflight'};
+  return {conversation_id:cid,related_records:group.length,binary_bytes:binaryBytes,declared_dependencies_verified:true,referenced_originals_verified:true,unsupported_linked_records:unsupported,complete_restore_verified:false,can_commit:false,scope:'bounded_declared_dependency_preflight'};
 }
 
 // Actual publication into an owner-visible, immutable archive window. It is
