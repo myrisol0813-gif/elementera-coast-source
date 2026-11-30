@@ -222,8 +222,9 @@ export async function getChatAttachmentRecord(db, conversationId, attachmentId) 
   await ensureChatAttachmentSchema(db);
   const targetConversationId = sanitizeId(conversationId || '', 'conversation');
   const id = sanitizeId(attachmentId || '', 'attachment');
-  const archived=await readArchivedAttachment(db,targetConversationId,id);
-  if(archived){const data=new Uint8Array(archived.descriptor.size);let offset=0;for(const chunk of archived.chunks){data.set(chunk,offset);offset+=chunk.length;}return {...archived.metadata,data:data.buffer};}
+  let archived;
+  try{archived=await readArchivedAttachment(db,targetConversationId,id);}catch(e){throw new ChatAttachmentError(e.status===404?'attachment_not_found':'attachment_read_failed',e.status===404?'找不到这个归档附件。':'归档原件校验失败，未读取。',e.status===404?404:409);}
+  if(archived){const data=new Uint8Array(archived.descriptor.size);let offset=0;for(const chunk of archived.chunks){data.set(chunk,offset);offset+=chunk.length;}return {...archived.metadata,data:data.buffer,archive_read_only:true};}
   const row = await first(db, `SELECT id, conversation_id, turn_id, kind, name, mime, size, data, created_at
     FROM chat_attachments WHERE id = ? AND conversation_id = ?`, [id, targetConversationId]);
   if (!row) throw new ChatAttachmentError('attachment_not_found', '找不到这个附件。', 404);
