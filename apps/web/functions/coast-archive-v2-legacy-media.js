@@ -15,7 +15,7 @@ export const legacyArchiveColumn=`(SELECT json_group_array(json_object(
   'id',a.id,'message_id',a.message_id,'filename',a.filename,'mime_type',a.mime_type,
   'byte_length',a.byte_length,'sha256',a.sha256,'created_at',a.created_at,
   'collision',EXISTS(SELECT 1 FROM chat_attachments x WHERE x.id=a.id)))
-  FROM rikkahub_import_attachments a WHERE a.conversation_id=s.conversation_id) AS legacy_rows`;
+  FROM (SELECT * FROM rikkahub_import_attachments WHERE conversation_id=s.conversation_id ORDER BY id) a) AS legacy_rows`;
 export async function readLegacyArchiveSnapshot(db,cid){
   await ensureLegacyArchiveSchema(db);
   const row=await db.prepare(`SELECT s.state_json,${legacyArchiveColumn}
@@ -32,7 +32,7 @@ function plan(raw,encoded,cid){
   const add=(v,t,path)=>{
     check(v&&id(v.id)&&id(t.id));
     const list=hits.get(v.id)||[];list.push({v,t,path});hits.set(v.id,list);
-    check(v.attachments==null||Array.isArray(v.attachments));
+    check(v.attachments===undefined||Array.isArray(v.attachments));
     for(const a of v.attachments||[])existing.add(a.id);
   };
   state.turns.forEach((t,i)=>{
