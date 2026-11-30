@@ -43,6 +43,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
   const runtime = {
     conversations: [],
     histories: new Map(),
+    segmentedWindows: new Set(),
     treasureIndicators: new Map(),
     searchPreview: new Map(),
     rikkahubAttachments: new Map(),
@@ -194,7 +195,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
   }
 
   function setComposerReady(ready, placeholder = '') {
-    runtime.composerReady = ready === true;
+    runtime.composerReady = ready === true && !runtime.segmentedWindows.has(runtime.currentId);
     if (ui.form) {
       ui.form.setAttribute('aria-busy', runtime.composerReady ? 'false' : 'true');
       ui.form.dataset.ready = runtime.composerReady ? 'true' : 'false';
@@ -299,6 +300,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
     closeMenu,
     voice,
     refreshTreasureIndex: treasures.refreshIndex,
+    browseSegmentedHistory: (id,title)=>historyBrowser.open(id,title),
   });
 
   async function recoverHistory(action){
@@ -747,6 +749,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
     updateProfile,
     importFlatMessages: async (messages) => {
       if (!runtime.currentId) throw new Error('当前没有聊天窗口');
+      if(runtime.segmentedWindows.has(runtime.currentId))throw Error('分段窗口不可导入完整历史。');
       const state = flatMessagesToState(messages);
       setHistory(runtime.currentId, state);
       renderMessages();

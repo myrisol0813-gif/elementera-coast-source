@@ -90,6 +90,7 @@ export function createChatGeneration({
 
   async function generate(conversationId, turnId, { dogtalkSubmission = null, crossWindowSubmission = null } = {}) {
     if (runtime.generation || runtime.finalizing || runtime.deletedIds.has(conversationId)) return;
+    if(runtime.segmentedWindows?.has(conversationId)){toast('分段窗口尚未开放普通生成。');return false;}
     const targetConversation = runtime.conversations.find((item) => item.id === conversationId);
     if (targetConversation?.room_type === 'lighthouse') return;
     const original = runtime.histories.get(conversationId);

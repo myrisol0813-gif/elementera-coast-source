@@ -18,6 +18,7 @@ export function createChatConversations({
   closeMenu,
   voice,
   refreshTreasureIndex,
+  browseSegmentedHistory,
 }) {
   async function fetchConversations() {
     const data = await requestJson(API.conversations);
@@ -143,7 +144,15 @@ export function createChatConversations({
           : Promise.resolve(new Map()),
       ]);
       if (runtime.loadRevision !== loadRevision || runtime.currentId !== conversationId) return false;
-      if (!cachedOnly && !hasTask()) setHistory(conversationId, data.history || {});
+      if(!cachedOnly&&!hasTask()){
+        runtime.segmentedWindows?.delete(conversationId);
+        setHistory(conversationId,data.history||{});
+      }
+      if(runtime.segmentedWindows?.has(conversationId)){
+        setComposerReady(false,'分段历史须通过历史浏览读取。');
+        setStatus('分段历史窗口，普通生成尚未开放。','error');
+        return false;
+      }
       runtime.rikkahubAttachments.set(conversationId, attachments);
       setStatus('');
       renderMessages(conversationId);
@@ -161,6 +170,15 @@ export function createChatConversations({
       return true;
     } catch (error) {
       if (runtime.loadRevision !== loadRevision || runtime.currentId !== conversationId) return false;
+      if(error?.type==='history_authority_unavailable'){
+        runtime.segmentedWindows?.add(conversationId);
+        if(!hasTask())runtime.histories.delete(conversationId);
+        renderMessages(conversationId);
+        setComposerReady(false,'分段历史 · 请使用历史浏览');
+        setStatus('此窗口采用分段历史。普通聊天暂不可写；已保存记录可通过历史浏览查看。','error');
+        if(browseSegmentedHistory)await browseSegmentedHistory(conversationId,conversation?.title);
+        return false;
+      }
       setComposerReady(false, '聊天记录载入失败');
       setStatus(`聊天记录载入失败：${error.message}`, 'error');
       return false;
@@ -169,6 +187,7 @@ export function createChatConversations({
 
   function saveHistory(conversationId, value, {deleteRevision=null}={}) {
     if (runtime.deletedIds.has(conversationId)) return Promise.resolve();
+    if(runtime.segmentedWindows?.has(conversationId))return Promise.reject(Object.assign(new Error('分段窗口不可提交完整历史。'),{type:'history_authority_unavailable',status:409}));
     if(value?.read_only===true||value?.complete===false)return Promise.reject(Object.assign(new Error('只读分页历史不能保存为完整记录。'),{type:'history_partial',status:409}));
     const snapshot = normalizeState(value);
     runtime.histories.set(conversationId, snapshot);
@@ -179,6 +198,7 @@ export function createChatConversations({
     const conflictError=()=>Object.assign(new Error('历史版本冲突；本地未保存记录仍在当前页面，请先复制保留。'),{type:'history_changed',status:409});
     const next=(previous?(initialRevision?previous:previous.catch(()=>undefined)):Promise.resolve()).then(async prior=>{
       if(runtime.deletedIds.has(conversationId))return;
+      if(runtime.segmentedWindows?.has(conversationId))throw Object.assign(new Error('分段窗口不可提交完整历史。'),{type:'history_authority_unavailable',status:409});
       if(journalError)throw Object.assign(new Error('这台设备无法暂存聊天，本次没有提交保存，请先下载聊天备份。'),{type:'history_recovery_unavailable',status:507});
       if(runtime.historyConflicts?.has(conversationId))throw conflictError();
       if(initialRevision&&prior?.revision&&initialRevision!==prior.revision&&initialRevision!==prior.lineage)throw conflictError();
@@ -251,6 +271,7 @@ export function createChatConversations({
   }
 
   async function deleteConversation(conversationId) {
+    if(runtime.segmentedWindows?.has(conversationId)){toast('分段窗口暂不可删除，请先完成历史接管。');return;}
     if(runtime.historyConflicts?.has(conversationId)||(runtime.historyRecovery?.list(conversationId)||[]).length){toast('这个窗口还有可能未保存的聊天，请先下载备份并处理恢复提示。');return;}
     if (runtime.generation?.conversationId === conversationId || runtime.pendingComposerSend === conversationId || runtime.finalizingConversationId === conversationId) {
       toast('这个窗口仍有未结束的生成任务，请先停止或等待完成。'); return;

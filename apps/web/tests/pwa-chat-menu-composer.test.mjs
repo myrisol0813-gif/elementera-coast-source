@@ -79,6 +79,7 @@ let releaseProfile;
 let profileRequested = false;
 const profileGate = new Promise((resolvePromise) => { releaseProfile = resolvePromise; });
 const fetchCalls = [];
+let segmentedFixture=false;
 let partitionMemberships = [];
 globalThis.fetch = async (url, options = {}) => {
   const path = String(url);
@@ -103,6 +104,10 @@ globalThis.fetch = async (url, options = {}) => {
     ] }), { status: 200 });
   }
   if (path.startsWith('/api/chat/history?')) {
+    if(segmentedFixture&&path.includes('conversation_id=conversation-2')){
+      if(path.includes('view=page'))return new Response(JSON.stringify({ok:true,contract_version:1,conversation_id:'conversation-2',source:'d1-segmented-v1',history_revision:'a'.repeat(64),part_bytes:262144,total_turns:0,next_before:null,header:{version:4},turns:[]}),{status:200});
+      return new Response(JSON.stringify({ok:false,error:{type:'history_authority_unavailable',message:'segmented fixture'}}),{status:409});
+    }
     return new Response(JSON.stringify({ history: { turns: [] } }), { status: 200 });
   }
   if (path === '/api/chat/conversations/conversation-1' && method === 'PATCH') {
@@ -192,6 +197,18 @@ const secondTitle = document.querySelector('[data-conversation-id="conversation-
 await spine.dispatch(event('click', secondTitle));
 assert.equal(chat.getCurrentConversationId(), 'conversation-2', 'conversation title still switches chat');
 assert.equal(document.body.classList.contains('sidebar-open'), false, 'conversation navigation still closes mobile drawer');
+segmentedFixture=true;
+const beforeSelected=fetchCalls.length;
+await spine.dispatch(event('click', document.querySelector('[data-conversation-id="conversation-2"] [data-action="chat:open"]')));
+assert.equal(document.querySelector('#promptInput').disabled,true);
+assert.ok(document.querySelector('.history-browse-panel'));
+await assert.rejects(()=>chat.importFlatMessages([{role:'user',content:'must not overwrite'}]),/分段窗口/);
+assert.ok(!fetchCalls.slice(beforeSelected).some(call=>call.method==='PUT'||call.path==='/api/chat'));
+[...document.querySelectorAll('.history-browse-panel button')].find(b=>b.textContent==='关闭')?.click();
+segmentedFixture=false;
+await spine.dispatch(event('click', document.querySelector('[data-conversation-id="conversation-2"] [data-action="chat:open"]')));
+assert.equal(document.querySelector('#promptInput').disabled,false);
+
 
 shell.openSidebar();
 await spine.dispatch(event('click', document.querySelector('[data-conversation-id="conversation-1"] [data-action="chat:menu"]')));
