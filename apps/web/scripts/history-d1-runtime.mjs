@@ -415,7 +415,9 @@ try{
     }
     return response;
   };
-  const client=createSelectedHistoryClient(replyCv.id,{fetcher:clientFetch});
+  const localJournal=new Map();
+  const browserStorage={get length(){return localJournal.size;},key:i=>[...localJournal.keys()][i]??null,getItem:k=>localJournal.get(k)??null,setItem:(k,v)=>localJournal.set(k,v),removeItem:k=>localJournal.delete(k)};
+  const client=createSelectedHistoryClient(replyCv.id,{fetcher:clientFetch,storage:browserStorage});
   const clientPage=await client.page({limit:2});
   assert.equal(clientPage.write_contract.version,1);assert.equal(clientPage.write_contract.max_body_bytes,2*1024*1024);
   const clientTurn=normalizeState({turns:[{id:'client-turn',user:{variants:[{id:'client-u',content:'client original'}]},assistant:{variantsByUserVariant:{0:[]}}}]}).turns[0];
@@ -424,13 +426,32 @@ try{
   dropResponse=true;
   await assert.rejects(()=>client.submit(op),/synthetic network loss/);
   const firstBody=lastBody;
-  const clientReceipt=await client.submit(op);
+  const afterRefresh=createSelectedHistoryClient(replyCv.id,{fetcher:clientFetch,storage:browserStorage});
+  assert.equal(posts,1);
+  const pending=await afterRefresh.pending();
+  assert.equal(pending.length,1);assert.equal(pending[0].operationId,op.operationId);
+  const recoveredOp=await afterRefresh.recover(pending[0].operationId);
+  assert.equal(recoveredOp.body,firstBody);assert.equal(posts,1);
+  const clientReceipt=await afterRefresh.submit(recoveredOp);
+  assert.equal(clientReceipt.recovery_pending,false);assert.equal((await afterRefresh.pending()).length,0);
   assert.equal(lastBody,firstBody);assert.equal(posts,2);assert.equal(clientReceipt.replayed,true);
   const checkedPage=await client.page({revision:clientReceipt.history_revision,limit:2});
   const checkedTurn=await client.turn(checkedPage.turns.at(-1),checkedPage.history_revision);
   assert.equal(checkedTurn.user.variants[0].content,'client original');
   const stale=client.prepare(clientPage,{kind:'append',turnId:'stale-turn',turn:{...clientTurn,id:'stale-turn'},operationId:'stale-client'});
   await assert.rejects(()=>client.submit(stale),e=>e.type==='history_changed');
+  assert.equal((await afterRefresh.pending()).length,1);
+  const savedEntry=[...localJournal.entries()][0];
+  localJournal.set(savedEntry[0],savedEntry[1].replace('not the original','changed contents'));
+  const beforeCorrupt=posts;
+  await assert.rejects(()=>afterRefresh.recover(stale.operationId),e=>e.type==='history_recovery_unavailable');
+  assert.equal(posts,beforeCorrupt);
+  localJournal.set(...savedEntry);
+  const quotaClient=createSelectedHistoryClient(replyCv.id,{fetcher:clientFetch,storage:{getItem:()=>null,setItem:()=>{throw Error('quota');}}});
+  const quotaOp=quotaClient.prepare(checkedPage,{kind:'delete',turnId:clientTurn.id,operationId:'quota-protection'});
+  await assert.rejects(()=>quotaClient.submit(quotaOp),e=>e.type==='history_recovery_unavailable');
+  assert.equal(posts,beforeCorrupt);
+
   const noWrite=await (await routeChatApi(new Request('https://coast.test/api/chat/history?view=page&conversation_id='+replyCv.id),{COAST_CHAT_DB:db,COAST_HISTORY_REHEARSAL_READ:'1'})).json();
   assert.equal(Object.hasOwn(noWrite,'write_contract'),false);
   assert.throws(()=>client.prepare(noWrite,{kind:'delete',turnId:clientTurn.id}),e=>e.type==='history_authority_unavailable');
