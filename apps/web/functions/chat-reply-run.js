@@ -1,3 +1,4 @@
+import {prepareLegacyHistoryWrite} from './chat-history-write-boundary.js';
 import {ensureChatSchema,normalizeState,readConversationState,readVersionedHistory,ChatStoreError} from './chat-store.js';
 
 // Internal durable ledger. No public route or provider call in this module.
@@ -127,8 +128,7 @@ export async function reserveReplyMedia(db,identity,messageId,modelId,{image=fal
   const slot={id:messageId,content:'',created_at:new Date(stamp).toISOString(),model_id:modelId,generation_source:'chat',finish_reason:image?'image_tool_ready':'sticker_tool_ready'};
   turn.assistant.variantsByUserVariant[key]=[...list,slot];
   state.updated_at=new Date(stamp).toISOString();
-  return changes(await stmt(db,`UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=? AND EXISTS(SELECT 1 FROM chat_reply_runs WHERE sequence_id=? AND status='running' AND pending_id=? AND pending_state='claimed' AND receipts_json=?) AND EXISTS(SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL)`,
-    JSON.stringify(normalizeState(state)),stamp,identity.conversationId,raw,identity.sequenceId,messageId,row.receipts_json,identity.conversationId).run());
+  return changes(await prepareLegacyHistoryWrite(db,JSON.stringify(normalizeState(state)),stamp,identity.conversationId,raw,` AND EXISTS(SELECT 1 FROM chat_reply_runs WHERE sequence_id=? AND status='running' AND pending_id=? AND pending_state='claimed' AND receipts_json=?) AND EXISTS(SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL)`,[identity.sequenceId,messageId,row.receipts_json,identity.conversationId]).run());
 }
 export async function commitReplyStep(db,identity,messageId,variant,receipt){
   ids(messageId);
@@ -156,8 +156,7 @@ export async function commitReplyStep(db,identity,messageId,variant,receipt){
   // Both writes run in one D1 transaction. The ledger advance requires the
   // exact new canonical history, while the history requires the claimed step.
   const result=await db.batch([
-    stmt(db,`UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=? AND EXISTS(SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND EXISTS(SELECT 1 FROM chat_reply_runs WHERE sequence_id=? AND status='running' AND pending_id=? AND pending_state='claimed' AND receipts_json=? AND native_plan_calls_json=?)`,
-      newRaw,stamp,identity.conversationId,raw,identity.conversationId,identity.sequenceId,messageId,row.receipts_json,row.native_plan_calls_json),
+    prepareLegacyHistoryWrite(db,newRaw,stamp,identity.conversationId,raw,` AND EXISTS(SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND EXISTS(SELECT 1 FROM chat_reply_runs WHERE sequence_id=? AND status='running' AND pending_id=? AND pending_state='claimed' AND receipts_json=? AND native_plan_calls_json=?)`,[identity.conversationId,identity.sequenceId,messageId,row.receipts_json,row.native_plan_calls_json]),
     stmt(db,`UPDATE chat_reply_runs SET pending_id=NULL,pending_state=NULL,receipts_json=?,updated_at=? WHERE sequence_id=? AND status='running' AND pending_id=? AND pending_state='claimed' AND receipts_json=? AND native_plan_calls_json=? AND EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)`,
       newReceipts,stamp,identity.sequenceId,messageId,row.receipts_json,row.native_plan_calls_json,identity.conversationId,newRaw),
     stmt(db,`UPDATE conversations SET updated_at=? WHERE id=? AND deleted_at IS NULL AND EXISTS(SELECT 1 FROM chat_reply_runs WHERE sequence_id=? AND receipts_json=?)`,
@@ -194,7 +193,7 @@ export async function settleReplyRun(db,identity,status,{expectedUpdatedAt=null}
       const stamp=Date.now();state.updated_at=new Date(stamp).toISOString();
       const encoded=JSON.stringify(normalizeState(state));
       const result=await db.batch([
-        stmt(db,`UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=? AND EXISTS(SELECT 1 FROM chat_reply_runs WHERE sequence_id=? AND status='running' AND pending_id=? AND pending_state IS ? AND receipts_json=? AND updated_at=?)`,encoded,stamp,identity.conversationId,raw,identity.sequenceId,row.pending_id,row.pending_state,row.receipts_json,row.updated_at),
+        prepareLegacyHistoryWrite(db,encoded,stamp,identity.conversationId,raw,` AND EXISTS(SELECT 1 FROM chat_reply_runs WHERE sequence_id=? AND status='running' AND pending_id=? AND pending_state IS ? AND receipts_json=? AND updated_at=?)`,[identity.sequenceId,row.pending_id,row.pending_state,row.receipts_json,row.updated_at]),
         stmt(db,`UPDATE chat_reply_runs SET status=?,updated_at=? WHERE sequence_id=? AND status='running' AND pending_id=? AND pending_state IS ? AND receipts_json=? AND updated_at=? AND EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)`,status,stamp,identity.sequenceId,row.pending_id,row.pending_state,row.receipts_json,row.updated_at,identity.conversationId,encoded)
       ]);
       return changes(result[0])&&changes(result[1]);

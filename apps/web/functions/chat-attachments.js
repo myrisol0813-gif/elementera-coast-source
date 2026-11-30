@@ -1,3 +1,4 @@
+import {prepareLegacyHistoryWrite} from './chat-history-write-boundary.js';
 import { fetchModelCatalog } from './models/model-catalog.js';
 import {canUseReplyMedia,replyMediaGuard} from './reply-media-guard.js';
 import { ModelRequestError } from './models/model-validation.js';
@@ -499,7 +500,7 @@ export async function saveGeneratedImageOriginal(db,{conversationId,turnId,messa
     const guard='EXISTS (SELECT 1 FROM conversation_states s JOIN conversations c ON c.id=s.conversation_id WHERE s.conversation_id=? AND s.state_json=? AND c.deleted_at IS NULL) AND '+cap.sql;
     const guarded=[db.prepare('INSERT INTO chat_attachments (id,conversation_id,turn_id,kind,name,mime,size,data,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE '+guard).bind(id,conversationId,turnId,'image',name,generated.mime,generated.bytes.length,new Uint8Array(),stamp,stamp,conversationId,expected,...cap.args)];
     for(let i=0;i<generated.bytes.length;i+=ATTACHMENT_CHUNK_BYTES)guarded.push(db.prepare('INSERT INTO chat_attachment_chunks (attachment_id,chunk_index,data) SELECT ?,?,? WHERE '+guard).bind(id,Math.floor(i/ATTACHMENT_CHUNK_BYTES),generated.bytes.slice(i,i+ATTACHMENT_CHUNK_BYTES),conversationId,expected,...cap.args));
-    guarded.push(db.prepare('UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=? AND EXISTS (SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND '+cap.sql).bind(encoded,stamp,conversationId,expected,conversationId,...cap.args));
+    guarded.push(prepareLegacyHistoryWrite(db,encoded,stamp,conversationId,expected,' AND EXISTS (SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND '+cap.sql,[conversationId,...cap.args]));
     guarded.push(db.prepare('UPDATE conversations SET updated_at=? WHERE id=? AND deleted_at IS NULL AND EXISTS (SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)').bind(stamp,conversationId,conversationId,encoded));
     const results=await db.batch(guarded);
     if(results.at(-2)?.meta?.changes!==1)throw new ChatAttachmentError('image_state_changed','聊天在保存时发生变化，未覆盖新记录。',409);
@@ -554,7 +555,7 @@ export async function runManualImageGeneration(env,input,{generate=generateIndep
   }
   state.updated_at=iso(stamp);
   const cap=replyMediaGuard(capability);
-  const reserved=await run(db,'UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=? AND EXISTS (SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND '+cap.sql,[JSON.stringify(normalizeState(state)),stamp,cid,snapshot.state_json,cid,...cap.args]);
+  const reserved=await prepareLegacyHistoryWrite(db,JSON.stringify(normalizeState(state)),stamp,cid,snapshot.state_json,' AND EXISTS (SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND '+cap.sql,[cid,...cap.args]).run();
   if(reserved.meta?.changes!==1)fail('image_state_changed','聊天已变化，未发起生成。',409);
   try{
     const generated=await generate({key,model,allowPaid:true},{prompt:prompt.trim()});
@@ -574,7 +575,7 @@ export async function runManualImageGeneration(env,input,{generate=generateIndep
       if(!v||v.finish_reason!=='image_pending')break;
       v.finish_reason='image_failed';v.errorDetail='图像生成或保存未完成；不自动重试，供应商可能已计费。';
       const ts=nowMs();next.updated_at=iso(ts);
-      const changed=await run(db,'UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=? AND EXISTS (SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND '+cap.sql,[JSON.stringify(normalizeState(next)),ts,cid,row.state_json,cid,...cap.args]);
+      const changed=await prepareLegacyHistoryWrite(db,JSON.stringify(normalizeState(next)),ts,cid,row.state_json,' AND EXISTS (SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND '+cap.sql,[cid,...cap.args]).run();
       if(changed.meta?.changes===1)break;
     }
     if(error instanceof ChatAttachmentError)throw error;

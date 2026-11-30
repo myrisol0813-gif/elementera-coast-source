@@ -1,3 +1,4 @@
+import {prepareLegacyHistoryWrite} from './chat-history-write-boundary.js';
 import {ensureChatAttachmentSchema,MAX_ATTACHMENT_BYTES} from './chat-attachments.js';
 import {hasImportTombstone} from './coast-archive-v2-layout.js';
 import {
@@ -302,7 +303,7 @@ export async function migrateLegacyRikkaAttachments(db,cid){
   if(new TextEncoder().encode(encoded).length>1500000)fail('旧附件转换后超过聊天容量，原件未更改。');
   const stmt=(sql,...args)=>db.prepare(sql).bind(...args);
   const guard='EXISTS (SELECT 1 FROM conversation_states s JOIN conversations c ON c.id=s.conversation_id WHERE s.conversation_id=? AND s.state_json=? AND c.deleted_at IS NULL)';
-  const writes=[stmt("UPDATE conversation_states SET state_json=? WHERE conversation_id=? AND state_json=? AND EXISTS (SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running')",encoded,cid,row.state_json,cid,cid)];
+  const writes=[prepareLegacyHistoryWrite(db,encoded,null,cid,row.state_json," AND EXISTS (SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running')",[cid,cid])];
   for(const {a,t,bytes,kind} of prepared){
     writes.push(stmt('INSERT INTO chat_attachments (id,conversation_id,turn_id,kind,name,mime,size,data,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE '+guard,a.id,cid,t.id,kind,a.filename,a.mime_type,bytes.length,new Uint8Array(),a.created_at,a.created_at,cid,encoded));
     for(let offset=0,index=0;offset<bytes.length;offset+=1048576,index++)writes.push(stmt('INSERT INTO chat_attachment_chunks (attachment_id,chunk_index,data) SELECT ?,?,? WHERE '+guard,a.id,index,bytes.slice(offset,offset+1048576),cid,encoded));

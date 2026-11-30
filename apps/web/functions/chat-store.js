@@ -1,3 +1,4 @@
+import {prepareLegacyHistoryWrite} from './chat-history-write-boundary.js';
 import { recoverImageTasks, protectImageHistory } from './image-task-recovery.js';
 import { protectReplyGroupHistory, recoverStaleReplyRuns, isReplyRunActive } from './chat-reply-run.js';
 import { ensureChatSchema as ensureSchema } from './chat-schema.js';
@@ -568,7 +569,7 @@ export async function readConversationState(db, id, {withRevision=false}={}) {
     if(!await isReplyRunActive(db,conversationId)&&recoverImageTasks(state)){
       const stamp=nowMs();state.updated_at=iso(stamp);
       storedJson=JSON.stringify(normalizeState(state));
-      const changed=await run(db,'UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=?',[storedJson,stamp,conversationId,row.state_json]);
+      const changed=await prepareLegacyHistoryWrite(db,storedJson,stamp,conversationId,row.state_json).run();
       if(changed.meta?.changes!==1)return readConversationState(db,conversationId,{withRevision});
     }
     return withRevision?{state,revision:await historyRevision(storedJson)}:state;
@@ -675,14 +676,13 @@ export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()
     stickers.map(()=> " AND EXISTS(SELECT 1 FROM coast_sticker_library x JOIN chat_attachments a ON a.id=x.attachment_id AND a.conversation_id=x.conversation_id JOIN conversations c ON c.id=a.conversation_id WHERE x.id=? AND x.enabled=1 AND x.updated_at=? AND x.conversation_id=? AND x.attachment_id=? AND a.size=? AND a.mime=? AND c.deleted_at IS NULL AND c.user_id='owner')").join(''):'';
   const stickerArgs=stickers.length?[cid,claim.revision,...stickers.flatMap(({source})=>[source.id,source.sourceRevision,source.sourceConversationId,source.sourceAttachmentId,source.bytes.length,source.mime])]:[];
   const voiceGuard=voiceIds.length?" AND NOT EXISTS(SELECT 1 FROM json_each(?) v WHERE NOT EXISTS(SELECT 1 FROM coast_voice_clips clip WHERE clip.id=v.value AND clip.conversation_id=conversation_states.conversation_id AND clip.turn_id IS NULL AND clip.message_id IS NULL AND clip.source='dream_tide' AND clip.audio_bytes BETWEEN 1 AND 4194304))":"";
-  const statement=db.prepare(`UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=?
+  const statement=prepareLegacyHistoryWrite(db,nextState,now,cid,row.state_json,`
     AND EXISTS(SELECT 1 FROM dream_tide_runs r JOIN dream_tide_arms a ON a.conversation_id=r.conversation_id
     JOIN dream_tide_tool_events e ON e.claim_id=r.claim_id JOIN conversations c ON c.id=r.conversation_id
     WHERE r.claim_id=? AND r.conversation_id=? AND r.arm_revision=? AND r.model_id=? AND r.status='running'
     AND a.enabled=1 AND a.revision=r.arm_revision AND json_extract(a.config_json,'$.execution.allowMessage')=1
     AND e.step_index=? AND e.call_index=? AND e.tool_name='dream_send_message' AND e.status='claimed'
-    AND c.user_id='owner' AND c.deleted_at IS NULL AND c.room_type='main' AND c.source='coast' AND c.conversation_kind='chat')`+mediaGuard+stickerGuard+voiceGuard)
-    .bind(nextState,now,cid,row.state_json,claim.claimId,cid,claim.revision,claim.modelId,step,index,...generatedAttachments.flatMap(a=>[a.id,cid,a.mime,a.size]),...stickerArgs,...(voiceIds.length?[JSON.stringify(voiceIds)]:[]));
+    AND c.user_id='owner' AND c.deleted_at IS NULL AND c.room_type='main' AND c.source='coast' AND c.conversation_kind='chat')`+mediaGuard+stickerGuard+voiceGuard,[claim.claimId,cid,claim.revision,claim.modelId,step,index,...generatedAttachments.flatMap(a=>[a.id,cid,a.mime,a.size]),...stickerArgs,...(voiceIds.length?[JSON.stringify(voiceIds)]:[])]);
   // D1 batch is atomic. The original is linked only if the exact new message
   // state exists; the CAS itself checks every selected original is unbound.
   const linked=generatedAttachments.map(a=>db.prepare(
@@ -768,7 +768,7 @@ async function writeConversationStateInternal(db, id, value, {deleteRevision=nul
       bind(`INSERT OR IGNORE INTO coast_history_write_identities(conversation_id,message_id,turn_id,role,parent_id)
         SELECT ?,json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),json_extract(j.value,'$[2]'),json_extract(j.value,'$[3]')
         FROM json_each(?) j WHERE ${gate}`,conversationId,identityJson,conversationId,operation.id,nonce),
-      bind('UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND '+gate,nextJson,timestamp,conversationId,conversationId,operation.id,nonce),
+      prepareLegacyHistoryWrite(db,nextJson,timestamp,conversationId,previous.state_json,' AND '+gate,[conversationId,operation.id,nonce]),
       bind('UPDATE conversations SET updated_at=? WHERE id=? AND '+gate,timestamp,conversationId,conversationId,operation.id,nonce)
     ]);
     if(results[0]?.meta?.changes===1&&results[2]?.meta?.changes===1)return {operation_id:operation.id,base_revision:baseRevision,history_revision:revision,replayed:false};
@@ -776,7 +776,7 @@ async function writeConversationStateInternal(db, id, value, {deleteRevision=nul
     if(prior)return prior;
     throw new ChatStoreError('history_changed','历史或执行状态已变化，未提交轮次操作。',409);
   }
-  const changed=await run(db,'UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=? AND EXISTS (SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status=\'running\')',[nextJson,timestamp,conversationId,previous.state_json,conversationId,conversationId]);
+  const changed=await prepareLegacyHistoryWrite(db,nextJson,timestamp,conversationId,previous.state_json," AND EXISTS (SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running')",[conversationId,conversationId]).run();
   if(changed.meta?.changes!==1)throw new ChatStoreError('history_changed','聊天在保存时发生变化，请刷新；未覆盖原记录。',409);
   await run(db, `UPDATE conversations SET updated_at = ?
     WHERE id = ? AND user_id = ? AND deleted_at IS NULL`, [timestamp, conversationId, USER_ID]);
@@ -1009,11 +1009,9 @@ export async function writeLandingExchange(db, id, value = {}) {
   const landingId = sanitizeId(crypto.randomUUID(), 'landing_letter');
   const nextJson=JSON.stringify(state);
   const statements = [
-    db.prepare(`UPDATE conversation_states SET state_json=?,updated_at=?
-      WHERE conversation_id=? AND state_json=?
+    prepareLegacyHistoryWrite(db,nextJson,timestamp,conversationId,previous.state_json,`
       AND EXISTS(SELECT 1 FROM conversations WHERE id=? AND user_id=? AND deleted_at IS NULL)
-      AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running')`)
-      .bind(nextJson,timestamp,conversationId,previous.state_json,conversationId,USER_ID,conversationId),
+      AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running')`,[conversationId,USER_ID,conversationId]),
     db.prepare(`INSERT INTO conversation_landing_letters (
       id, conversation_id, model_id, letter_text, letter_hash, assistant_turn_id,
       landing_version, sent_at, created_at, updated_at
