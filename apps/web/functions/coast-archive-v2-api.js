@@ -1,3 +1,4 @@
+import {readPublishedDreamEvidence} from './dream-tide-archive.js';
 import {getConversation as getArchiveRelatedConversation} from './chat-store.js';
 import {archivedRelatedDirectory,readArchivedRelated} from './chat-history-archive-related.js';
 import {isArchivedWindow} from './chat-history-archive-attachments.js';
@@ -75,6 +76,11 @@ export async function routeArchiveV2(request,env,session){
     if(method==='GET'&&parts[0]==='records'&&parts[1]==='chat'&&parts.length===4&&parts[3]==='segmented'){
       if(env.COAST_HISTORY_REHEARSAL_ARCHIVE!=='1'||env.COAST_HISTORY_REHEARSAL_READ!=='1')return apiError('archive_unavailable','分段归档演练未启用。',409);
       return json({ok:true,segmented:await readSegmentedArchiveHeader(db,parts[2])});
+    }
+    if(method==='GET'&&parts[0]==='records'&&parts[1]==='chat'&&parts.length===4&&parts[3]==='wake-evidence'){
+      if(env.COAST_HISTORY_REHEARSAL_ARCHIVE!=='1'||env.COAST_HISTORY_REHEARSAL_READ!=='1')return apiError('archive_unavailable','分段归档演练未启用。',409);
+      const cid=parts[2];await getConversationForRelated(db,cid);
+      return json({ok:true,conversation_id:cid,read_only:true,authorization_restored:false,dream_tide:await readPublishedDreamEvidence(db,cid)});
     }
     if(method==='GET'&&parts[0]==='records'&&parts[1]==='chat'&&parts[3]==='related'&&(parts.length===4||parts.length===6)){
       if(env.COAST_HISTORY_REHEARSAL_ARCHIVE!=='1'||env.COAST_HISTORY_REHEARSAL_READ!=='1')return apiError('archive_unavailable','分段归档演练未启用。',409);
