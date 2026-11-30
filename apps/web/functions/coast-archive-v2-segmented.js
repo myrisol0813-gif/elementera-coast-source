@@ -1,6 +1,8 @@
+import {ensureChatSchema} from './chat-store.js';
+import {installHistoryFreezeRehearsal} from './chat-history-cutover.js';
 // Native segmented archive rehearsal. Content verification only; no live
 // publication or claim of complete operational-ledger recovery.
-import {getWritableHistoryRehearsal,selectedHeadGate,selectedHistoryRevision,selectedHistoryUpdatedAt} from './chat-history-writable.js';
+import {getWritableHistoryRehearsal,selectedHeadGate,selectedHistoryRevision,selectedHistoryUpdatedAt,readSelectedHistoryHeader,isPublishedArchiveSelection} from './chat-history-writable.js';
 import {readIncrementalOrdinalPage,describeIncrementalOperation,beginIncrementalRehearsal,ensureIncrementalSchema,stageIncrementalManifest,stageIncrementalPart,publishIncrementalOperation,readIncrementalTurn} from './chat-history-incremental.js';
 import {readDreamArchive} from './dream-tide-archive.js';
 import {digestBytes,stageVerifiedObject} from './coast-archive-v2-chunks.js';
@@ -68,11 +70,11 @@ export async function readSegmentedArchiveHeader(db,cid){
   check(id(cid),'invalid chat id',400);
   const s=await getWritableHistoryRehearsal(db,cid);
   if(!s)return null;
+  check(!isPublishedArchiveSelection(s),'published archive re-export not yet supported; keep original ZIP');
   const gate=selectedHeadGate(s);
   const idle=async()=>Boolean(await db.prepare("SELECT 1 WHERE "+gate.sql+" AND NOT EXISTS(SELECT 1 FROM chat_single_runs WHERE conversation_id=?) AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running') AND NOT EXISTS(SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND status='running')").bind(...gate.args,cid,cid,cid).first());
   check(await idle(),'segmented history changed or active');
-  const row=await db.prepare("SELECT header_json,header_sha256 FROM coast_history_migration_runs WHERE migration_id=? AND target_id=? AND source_revision=? AND complete=1 AND cancelled=0").bind(s.migration_id,s.target_id,s.source_revision).first();
-  check(row&&await digestBytes(enc.encode(row.header_json))===row.header_sha256,'segmented header integrity failed');
+  const row=await readSelectedHistoryHeader(db,s);
   const c=await db.prepare("SELECT id,title,room_type,created_at,updated_at,deleted_at,title_manual,title_generated_at,title_model_id,source,source_window_id FROM conversations WHERE id=? AND user_id='owner' AND deleted_at IS NULL AND conversation_kind='chat'").bind(cid).first();
   check(c,'chat missing',404);
   const page=await readIncrementalOrdinalPage(db,s.target_id,{revision:s.target_revision,limit:1});
@@ -177,7 +179,7 @@ export async function stepSegmentedArchiveRestore(db,sessionId,manifest,cid){
   check(checked,'complete step verification first');
   const size=v.turns.reduce((n,t)=>n+t.byte_length,0);
   check(size===checked.bytes&&size<=64*1024*1024,'isolated target exceeds 64 MiB capacity',413);
-  await db.prepare("CREATE TABLE IF NOT EXISTS coast_archive_segmented_targets(session_id TEXT NOT NULL,conversation_id TEXT NOT NULL,manifest_sha TEXT NOT NULL,root_hash TEXT NOT NULL,target_id TEXT NOT NULL UNIQUE,reserved_bytes INTEGER NOT NULL,verified_positions INTEGER NOT NULL DEFAULT 0,readback_position INTEGER NOT NULL DEFAULT 0,ledger_verified INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(session_id,conversation_id),FOREIGN KEY(session_id) REFERENCES coast_archive_sessions(id) ON DELETE CASCADE)").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS coast_archive_segmented_targets(session_id TEXT NOT NULL,conversation_id TEXT NOT NULL,manifest_sha TEXT NOT NULL,root_hash TEXT NOT NULL,target_id TEXT NOT NULL UNIQUE,reserved_bytes INTEGER NOT NULL,verified_positions INTEGER NOT NULL DEFAULT 0,readback_position INTEGER NOT NULL DEFAULT 0,ledger_verified INTEGER NOT NULL DEFAULT 0,verified_revision TEXT,unsupported_turns INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(session_id,conversation_id),FOREIGN KEY(session_id) REFERENCES coast_archive_sessions(id) ON DELETE CASCADE)").run();
   await ensureIncrementalSchema(db);
   const cleanup=['parts','ops','turns','message_ids','retired_turns','heads'].map(t=>"DELETE FROM coast_history_inc_"+t+" WHERE conversation_id IN (SELECT target_id FROM coast_archive_segmented_targets WHERE session_id=OLD.id);").join(' ');
   await db.prepare("CREATE TRIGGER IF NOT EXISTS coast_archive_segmented_target_cleanup BEFORE DELETE ON coast_archive_sessions BEGIN "+cleanup+" END").run();
@@ -199,7 +201,7 @@ export async function stepSegmentedArchiveRestore(db,sessionId,manifest,cid){
     for(let i=0;i<op.partHashes.length;i++)await stageIncrementalPart(db,row.target_id,operationId,i,bytes.subarray(i*262144,(i+1)*262144));
     const receipt=await publishIncrementalOperation(db,row.target_id,operationId,{
       admissionSql:"EXISTS(SELECT 1 FROM coast_archive_segmented_targets WHERE "+guard+")",admissionArgs:args,
-      effects:({gateSql,gateArgs})=>[{statement:db.prepare("UPDATE coast_archive_segmented_targets SET verified_positions=verified_positions+1 WHERE "+guard+" AND "+gateSql).bind(...args,...gateArgs),expectedChanges:1}]
+      effects:({gateSql,gateArgs})=>[{statement:db.prepare("UPDATE coast_archive_segmented_targets SET verified_positions=verified_positions+1,unsupported_turns=unsupported_turns+? WHERE "+guard+" AND "+gateSql).bind(Number(!!(verified.turn.turn_type||[...verified.turn.user.variants,...Object.values(verified.turn.assistant.variantsByUserVariant).flat()].some(v=>v.attachments?.length||v.voice_ids?.length||v.dogtalk_snapshot_id||['dream_tide','landing'].includes(v.generation_source)))),...args,...gateArgs),expectedChanges:1}]
     });
     const restored=await readIncrementalTurn(db,row.target_id,receipt.revision,t.turn_id);
     check(restored.position===position&&await digestBytes(enc.encode(JSON.stringify(restored.turn)))===t.sha256,'isolated target readback mismatch');
@@ -232,14 +234,14 @@ export async function stepSegmentedArchiveRestore(db,sessionId,manifest,cid){
       const inserted=await db.batch([
         db.prepare("INSERT OR IGNORE INTO coast_history_inc_message_ids(conversation_id,message_id,turn_id,role,parent_id) SELECT ?,json_extract(value,'$.message_id'),json_extract(value,'$.turn_id'),json_extract(value,'$.role'),json_extract(value,'$.parent_id') FROM json_each(?) WHERE "+guard).bind(row.target_id,encoded,...args),
         db.prepare("INSERT OR IGNORE INTO coast_history_inc_retired_turns(conversation_id,turn_id,original_position) SELECT ?,json_extract(value,'$.turn_id'),json_extract(value,'$.position') FROM json_each(?) WHERE "+guard).bind(row.target_id,retired,...args),
-        db.prepare("UPDATE coast_archive_segmented_targets SET ledger_verified=1 WHERE session_id=? AND conversation_id=? AND "+guard+" AND (SELECT COUNT(*) FROM coast_history_inc_message_ids WHERE conversation_id=?)=? AND (SELECT COUNT(*) FROM coast_history_inc_retired_turns WHERE conversation_id=?)=?").bind(sessionId,cid,...args,row.target_id,l.identities.length,row.target_id,l.retired_turns.length),
+        db.prepare("UPDATE coast_archive_segmented_targets SET ledger_verified=1,verified_revision=? WHERE session_id=? AND conversation_id=? AND "+guard+" AND (SELECT COUNT(*) FROM coast_history_inc_message_ids WHERE conversation_id=?)=? AND (SELECT COUNT(*) FROM coast_history_inc_retired_turns WHERE conversation_id=?)=?").bind(head.revision,sessionId,cid,...args,row.target_id,l.identities.length,row.target_id,l.retired_turns.length),
         db.prepare("UPDATE coast_archive_segmented_targets SET ledger_verified=NULL WHERE session_id=? AND conversation_id=? AND "+guard).bind(sessionId,cid,...args)
       ]);
       check(inserted[2]?.meta?.changes===1,'isolated identity ledger commit unconfirmed');
       row=await load();check(row?.ledger_verified===1,'isolated ledger session changed');
     }
     const finalCount=await db.prepare('SELECT COUNT(*) AS n FROM coast_history_inc_message_ids WHERE conversation_id=?').bind(row.target_id).first();
-    check(finalCount.n===l.identities.length,'isolated permanent identity count mismatch');
+    check(finalCount.n===l.identities.length&&row.verified_revision===head.revision,'isolated permanent identity count or head mismatch');
     const reserved=await ledgerRows(db,'coast_history_inc_retired_turns','turn_id,original_position AS position',row.target_id,'turn_id');
     check(JSON.stringify(reserved)===JSON.stringify([...l.retired_turns].sort((a,b)=>a.turn_id<b.turn_id?-1:a.turn_id>b.turn_id?1:0)),'isolated retired turn ledger mismatch');
   }
@@ -306,4 +308,51 @@ export async function verifySegmentedArchiveDependencies(db,sessionId,manifest,c
   }
   check([...refs.keys()].every(k=>foundAttachments.has(k))&&[...voiceRefs.keys()].every(k=>foundVoices.has(k))&&[...snapshotRefs.keys()].every(k=>foundSnapshots.has(k)),'referenced archived original or snapshot missing');
   return {conversation_id:cid,related_records:group.length,binary_bytes:binaryBytes,declared_dependencies_verified:true,referenced_originals_verified:true,can_commit:false,scope:'bounded_declared_dependency_preflight'};
+}
+
+// Actual publication into an owner-visible, immutable archive window. It is
+// intentionally not a writable migration and does not invent legacy bytes.
+export async function publishSegmentedArchiveWindow(db,sessionId,manifest,cid,confirm=false){
+  const {root,v}=await readRoot(db,sessionId,manifest,cid);
+  const fingerprint=await digestBytes(enc.encode(JSON.stringify(manifest)));
+  const c=v.conversation;
+  check(!v.dream_tide&&c.source==='coast'&&['main','radio'].includes(c.room_type)&&typeof c.title==='string'&&c.title.trim()&&c.title.length<=1000&&Number.isSafeInteger(c.created_at)&&c.created_at>=0&&c.deleted_at==null,'only plain chat archives can be published in this rehearsal');
+  check(!manifest.records.some(r=>r!==root&&r.dependencies.includes('chat/'+cid)),'linked archive records require full group restoration');
+  await ensureChatSchema(db);
+  await ensureIncrementalSchema(db);
+  await installHistoryFreezeRehearsal(db,{archiveOnly:true});
+  await db.prepare("CREATE TABLE IF NOT EXISTS coast_history_archive_publications(publication_id TEXT PRIMARY KEY,session_id TEXT NOT NULL,source_conversation_id TEXT NOT NULL,conversation_id TEXT NOT NULL UNIQUE,target_id TEXT NOT NULL UNIQUE,manifest_sha TEXT NOT NULL,root_hash TEXT NOT NULL,header_json TEXT NOT NULL,header_sha256 TEXT NOT NULL,root_json TEXT NOT NULL,UNIQUE(session_id,source_conversation_id))").run();
+  // Published target and authority cannot be changed by legacy, ordinary
+  // generation, migration rollback, or a stale reconstruction request.
+  for(const table of ['heads','ops','parts','turns','message_ids','retired_turns'].map(x=>'coast_history_inc_'+x)){
+    for(const event of ['INSERT','UPDATE','DELETE']){
+      const side=event==='INSERT'?'NEW':'OLD';
+      const guard="EXISTS(SELECT 1 FROM coast_history_archive_publications WHERE target_id="+side+".conversation_id)"+(event==='UPDATE'?" OR EXISTS(SELECT 1 FROM coast_history_archive_publications WHERE target_id=NEW.conversation_id)":"");
+      await db.prepare("CREATE TRIGGER IF NOT EXISTS coast_archive_immutable_"+table+"_"+event.toLowerCase()+" BEFORE "+event+" ON "+table+" WHEN "+guard+" BEGIN SELECT RAISE(ABORT,'archive_window_read_only'); END").run();
+    }
+  }
+  for(const table of ['chat_single_runs','chat_reply_runs','dream_tide_runs','dream_tide_arms']){
+    for(const event of ['INSERT','UPDATE'])await db.prepare("CREATE TRIGGER IF NOT EXISTS coast_archive_immutable_"+table+"_"+event.toLowerCase()+" BEFORE "+event+" ON "+table+" WHEN EXISTS(SELECT 1 FROM coast_history_archive_publications WHERE conversation_id=NEW.conversation_id) BEGIN SELECT RAISE(ABORT,'archive_window_read_only'); END").run();
+  }
+  const resultFor=r=>({conversation_id:r.conversation_id,source_conversation_id:cid,read_only:true,committed:true,scope:'plain_segmented_archive_window'});
+  const prior=await db.prepare('SELECT * FROM coast_history_archive_publications WHERE session_id=? AND source_conversation_id=?').bind(sessionId,cid).first();
+  if(prior){check(prior.manifest_sha===fingerprint&&prior.root_hash===root.record_object,'archive publication identity conflict');return resultFor(prior);}
+  const row=await db.prepare("SELECT t.*,h.revision,h.next_position FROM coast_archive_segmented_targets t JOIN coast_archive_sessions s ON s.id=t.session_id JOIN coast_history_inc_heads h ON h.conversation_id=t.target_id WHERE t.session_id=? AND t.conversation_id=? AND t.manifest_sha=? AND t.root_hash=? AND t.verified_positions=? AND t.readback_position=? AND t.ledger_verified=1 AND t.verified_revision=h.revision AND t.unsupported_turns=0 AND h.next_position=? AND s.expires_at>?").bind(sessionId,cid,fingerprint,root.record_object,v.total_turns,v.total_turns,v.total_turns,Date.now()).first();
+  check(row,'complete compatible isolated restoration first');
+  if(confirm!==true)return {source_conversation_id:cid,read_only:true,can_commit:true,committed:false,scope:'plain_segmented_archive_window'};
+  const publication='archive-publication-'+crypto.randomUUID(),newId='archive-window-'+crypto.randomUUID(),token=crypto.randomUUID(),epoch=crypto.randomUUID(),header=JSON.stringify(v.header),headerHash=await digestBytes(enc.encode(header)),rootJson=JSON.stringify(v);
+  const gate="EXISTS(SELECT 1 FROM coast_history_archive_publications WHERE publication_id=? AND conversation_id=? AND target_id=?)",ga=[publication,newId,row.target_id];
+  const requireChanges=()=>db.prepare("UPDATE coast_history_archive_publications SET target_id=NULL WHERE "+gate+" AND changes()<>1").bind(...ga);
+  const batch=await db.batch([
+    db.prepare("INSERT INTO coast_history_archive_publications(publication_id,session_id,source_conversation_id,conversation_id,target_id,manifest_sha,root_hash,header_json,header_sha256,root_json) SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM coast_archive_segmented_targets t JOIN coast_archive_sessions s ON s.id=t.session_id JOIN coast_history_inc_heads h ON h.conversation_id=t.target_id WHERE t.session_id=? AND t.conversation_id=? AND t.target_id=? AND t.manifest_sha=? AND t.root_hash=? AND t.verified_positions=? AND t.readback_position=? AND t.ledger_verified=1 AND t.verified_revision=h.revision AND h.revision=? AND h.next_position=? AND t.unsupported_turns=0 AND s.expires_at>?)").bind(publication,sessionId,cid,newId,row.target_id,fingerprint,root.record_object,header,headerHash,rootJson,sessionId,cid,row.target_id,fingerprint,root.record_object,v.total_turns,v.total_turns,row.revision,v.total_turns,Date.now()),
+    db.prepare("INSERT INTO conversations(id,user_id,title,created_at,updated_at,deleted_at,title_manual,conversation_kind,room_type,source,source_window_id) SELECT ?,'owner',?,?,?,NULL,1,'chat',?,'archive_segmented',? WHERE "+gate).bind(newId,c.title,c.created_at,v.history_updated_at,c.room_type,cid,...ga),
+    requireChanges(),
+    db.prepare("INSERT INTO coast_history_freeze_rehearsal(conversation_id,token,source_revision,migration_id,target_revision,shadow_id,target_id,read_side,selection_epoch,history_updated_at) SELECT ?,?,?,?,?,?,?,'incremental_write',?,? WHERE "+gate).bind(newId,token,root.record_object,publication,row.revision,publication,row.target_id,epoch,v.history_updated_at,...ga),
+    requireChanges(),
+    // Detach the published target from expiring-session cleanup atomically.
+    db.prepare("DELETE FROM coast_archive_segmented_targets WHERE session_id=? AND conversation_id=? AND target_id=? AND "+gate).bind(sessionId,cid,row.target_id,...ga),
+    requireChanges()
+  ]);
+  check(batch[0]?.meta?.changes===1,'archive publication admission changed');
+  return resultFor({conversation_id:newId});
 }

@@ -5,7 +5,7 @@ import {digestBytes} from './coast-archive-v2-chunks.js';
 import {HISTORY_SEGMENT_BYTES,planHistorySegments} from './chat-history-shadow.js';
 import {readIncrementalPage,readIncrementalOrdinalPage,readIncrementalManifest,readIncrementalPart} from './chat-history-incremental.js';
 import {readVerifiedHistoryMigrationRehearsal} from './chat-history-migration.js';
-import {getWritableHistoryRehearsal,selectedHistoryRevision,selectedHistoryUpdatedAt} from './chat-history-writable.js';
+import {getWritableHistoryRehearsal,selectedHistoryRevision,selectedHistoryUpdatedAt,readSelectedHistoryHeader,isPublishedArchiveSelection} from './chat-history-writable.js';
 import {json,securityHeaders} from './http.js';
 const enc=new TextEncoder();
 const fail=(type,message,status=400)=>{throw new ChatStoreError(type,message,status);};
@@ -35,8 +35,7 @@ async function readSelectedSegmentedTransport(db,query,id,view,revision,selected
     const writable=selected.read_side==='incremental_write';
     let verified,header;
     if(writable){
-      const row=await db.prepare("SELECT header_json,header_sha256 FROM coast_history_migration_runs WHERE migration_id=? AND target_id=? AND source_revision=? AND complete=1 AND cancelled=0").bind(selected.migration_id,selected.target_id,selected.source_revision).first();
-      if(!row||await digestBytes(enc.encode(row.header_json))!==row.header_sha256)throw Error('cutover_candidate_changed');
+      const row=await readSelectedHistoryHeader(db,selected);
       header={...JSON.parse(row.header_json),updated_at:selectedHistoryUpdatedAt(selected)};
     }else{
       verified=await readVerifiedHistoryMigrationRehearsal(db,selected.migration_id);
@@ -49,7 +48,7 @@ async function readSelectedSegmentedTransport(db,query,id,view,revision,selected
       const page=await (writable?readIncrementalOrdinalPage:readIncrementalPage)(db,selected.target_id,{revision:selected.target_revision,before,limit});
       const end=before??page.total_turns,start=Math.max(0,end-limit);
       if(!writable&&page.total_turns!==verified.total_turns||page.turns.length!==end-start||page.turns.some((t,i)=>t.position!==start+i)||page.next_before!==(start>0?start:null))throw Error('cutover_page_mismatch');
-      result=json({...shared,total_turns:page.total_turns,next_before:page.next_before,header,turns:page.turns,...(writable&&writeBodyLimit>0?{write_contract:{version:1,max_body_bytes:writeBodyLimit,...(generationEnabled?{generation:'single-text-v1'}:{})}}:{})});
+      result=json({...shared,total_turns:page.total_turns,next_before:page.next_before,header,turns:page.turns,...(writable&&!isPublishedArchiveSelection(selected)&&writeBodyLimit>0?{write_contract:{version:1,max_body_bytes:writeBodyLimit,...(generationEnabled?{generation:'single-text-v1'}:{})}}:{})});
     }else{
       const turnId=query.get('turn_id');
       if(!turnId||turnId.length>200)fail('invalid_history_view','轮次标识无效。');

@@ -1,6 +1,6 @@
 // Disposable rollback only. Never called by the normal HTTP router.
 import {normalizeState,ensureHistoryWriteLedgers} from './chat-store.js';
-import {getWritableHistoryRehearsal,selectedHistoryRevision,selectedHistoryUpdatedAt} from './chat-history-writable.js';
+import {getWritableHistoryRehearsal,selectedHistoryRevision,selectedHistoryUpdatedAt,isPublishedArchiveSelection} from './chat-history-writable.js';
 import {readIncrementalOrdinalPage,readIncrementalTurn,readPublishedIncrementalOperation} from './chat-history-incremental.js';
 import {digestBytes} from './coast-archive-v2-chunks.js';
 const enc=new TextEncoder(),hash=x=>digestBytes(enc.encode(x)),q=(db,s,...a)=>db.prepare(s).bind(...a);
@@ -13,6 +13,7 @@ async function selection(db,args){
 }
 export async function restoreLegacyHistoryRehearsal(db,args){
   const s=await selection(db,args),cid=s.conversation_id,target=s.target_id,rev=s.target_revision;
+  check(!isPublishedArchiveSelection(s),'archive_publication_has_no_legacy_rollback');
   const old=await q(db,'SELECT state_json FROM conversation_states WHERE conversation_id=?',cid).first();
   check(old&&await hash(old.state_json)===s.source_revision,'rollback_source_changed');
   const header=await q(db,'SELECT header_json,header_sha256 FROM coast_history_migration_runs WHERE migration_id=? AND target_id=? AND source_revision=? AND complete=1 AND cancelled=0',s.migration_id,target,s.source_revision).first();

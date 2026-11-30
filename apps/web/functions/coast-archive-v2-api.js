@@ -1,4 +1,4 @@
-import {readSegmentedArchiveHeader,verifySegmentedArchiveContent,stepSegmentedArchiveVerification,stepSegmentedArchiveRestore,verifySegmentedArchiveDependencies} from './coast-archive-v2-segmented.js';
+import {readSegmentedArchiveHeader,verifySegmentedArchiveContent,stepSegmentedArchiveVerification,stepSegmentedArchiveRestore,verifySegmentedArchiveDependencies,publishSegmentedArchiveWindow} from './coast-archive-v2-segmented.js';
 import { apiError, json, readJson, securityHeaders, safeLogError } from './http.js';
 import { listArchiveAttachments, readArchiveAttachment, listArchiveDogtalk } from './coast-archive-v2-media.js';
 import { STAGING_LIMITS, createArchiveSession, listArchiveSessions, cancelArchiveSession, registerArchiveObject, putArchiveChunk, archiveObjectStatus, preflightArchiveSession } from './coast-archive-v2-stage.js';
@@ -111,6 +111,12 @@ export async function routeArchiveV2(request,env,session){
         if(env.COAST_HISTORY_REHEARSAL_ARCHIVE!=='1')return apiError('archive_unavailable','分段归档演练未启用。',409);
         const input=await readJson(request,2*1024*1024);
         return json({ok:true,...await verifySegmentedArchiveDependencies(db,parts[1],input.manifest,parts[3])});
+      }
+      if(parts.length===4&&parts[2]==='segmented-publish'&&method==='POST'){
+        if(env.COAST_HISTORY_REHEARSAL_ARCHIVE!=='1'||env.COAST_HISTORY_REHEARSAL_READ!=='1'||env.COAST_HISTORY_REHEARSAL_PUBLISH!=='1')return apiError('archive_unavailable','分段归档发布演练未启用。',409);
+        if(request.headers.get('Origin')!==url.origin)return apiError('forbidden','归档发布需要同源请求。',403);
+        const input=await readJson(request,2*1024*1024);
+        return json({ok:true,...await publishSegmentedArchiveWindow(db,parts[1],input.manifest,parts[3],input.confirm===true)});
       }
       if(parts.length===4&&parts[2]==='segmented-rebuild'&&method==='POST'){
         if(env.COAST_HISTORY_REHEARSAL_ARCHIVE!=='1')return apiError('archive_unavailable','分段归档演练未启用。',409);

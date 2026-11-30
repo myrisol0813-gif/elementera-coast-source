@@ -11,7 +11,14 @@ export async function getWritableHistoryRehearsal(db,conversationId){
 }
 export const selectedHistoryRevision=(selection,revision=selection.target_revision)=>digestBytes(enc.encode(JSON.stringify([selection.conversation_id,selection.selection_epoch,revision])));
 const special=t=>t?.turn_type||Object.values(t?.assistant?.variantsByUserVariant||{}).flat().some(v=>v?.reply_sequence||v?.attachments?.length||v?.voice_ids?.length||['image_pending','image_tool_ready','image_saved','sticker_tool_ready','sticker_saved'].includes(v?.finish_reason)||['landing','dream_tide'].includes(v?.generation_source))||t?.user?.variants?.some(v=>v?.attachments?.length);
+export const isPublishedArchiveSelection=s=>typeof s?.migration_id==='string'&&s.migration_id.startsWith('archive-publication-');
+export async function readSelectedHistoryHeader(db,s){
+  const row=isPublishedArchiveSelection(s)?await db.prepare("SELECT header_json,header_sha256 FROM coast_history_archive_publications WHERE publication_id=? AND conversation_id=? AND target_id=? AND root_hash=?").bind(s.migration_id,s.conversation_id,s.target_id,s.source_revision).first():await db.prepare("SELECT header_json,header_sha256 FROM coast_history_migration_runs WHERE migration_id=? AND target_id=? AND source_revision=? AND complete=1 AND cancelled=0").bind(s.migration_id,s.target_id,s.source_revision).first();
+  if(!row||await digestBytes(enc.encode(row.header_json))!==row.header_sha256)fail('history_changed','分段头部未确认。');
+  return row;
+}
 export async function writeSelectedHistoryTurn(db,selected,input){
+  if(isPublishedArchiveSelection(selected))fail('history_authority_unavailable','归档恢复窗口目前仅供阅读。');
   if(!id(input?.operation_id)||!id(input.turn_id)||!['append','replace','delete'].includes(input.kind)||!/^[a-f0-9]{64}$/.test(input.base_revision||''))invalid();
   const turn=input.turn??null;
   if(input.kind==='delete'?turn!==null:turn?.id!==input.turn_id||!Array.isArray(turn?.user?.variants)||!turn?.assistant?.variantsByUserVariant||special(turn))invalid();
@@ -55,8 +62,7 @@ export function selectedHeadGate(s){
   return {sql:"EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal f JOIN coast_history_inc_heads h ON h.conversation_id=f.target_id AND h.revision=f.target_revision WHERE f.conversation_id=? AND f.token=? AND f.selection_epoch=? AND f.read_side='incremental_write' AND f.target_revision=?)",args:[s.conversation_id,s.token,s.selection_epoch,s.target_revision]};
 }
 export async function readSelectedProducerState(db,s,{maxBytes=Infinity,maxTurns=Infinity}={}){
-  const header=await db.prepare("SELECT header_json,header_sha256 FROM coast_history_migration_runs WHERE migration_id=? AND target_id=? AND source_revision=? AND complete=1 AND cancelled=0").bind(s.migration_id,s.target_id,s.source_revision).first();
-  if(!header||await digestBytes(enc.encode(header.header_json))!==header.header_sha256)fail('history_changed','分段头部未确认。');
+  const header=await readSelectedHistoryHeader(db,s);
   const turns=[];let before=null,total=null,bytes=enc.encode(header.header_json).length;
   if(bytes>maxBytes)fail('history_read_capacity','完整历史超过当前读取容量，未裁剪。',413);
   do{
@@ -77,6 +83,7 @@ export async function readSelectedProducerState(db,s,{maxBytes=Infinity,maxTurns
   return {...JSON.parse(header.header_json),updated_at:selectedHistoryUpdatedAt(s),turns};
 }
 export async function publishSelectedProducerTurn(db,s,{operationId,kind='replace',turn,admissionSql,admissionArgs,effects}){
+  if(isPublishedArchiveSelection(s))fail('history_authority_unavailable','归档恢复窗口目前仅供阅读。');
   const gate=selectedHeadGate(s);
   const manifest=await describeIncrementalOperation({operationId,baseRevision:s.target_revision,kind,turnId:turn.id,turn});
   await stageIncrementalManifest(db,s.target_id,manifest);

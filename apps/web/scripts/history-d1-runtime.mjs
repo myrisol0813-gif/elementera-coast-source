@@ -760,6 +760,43 @@ try{
     assert.ok(isolatedLarge.byte_length>1500000);
     assert.equal(isolatedLarge.sha256,await digestBytes(new TextEncoder().encode(JSON.stringify(largeArchiveTurn))));
     assert.equal((await readHeader(replyCv.id)).segmented.history_revision,header.history_revision);
+    // Mixed archive cannot be published as a partial plain window.
+    const publicationEnv={...archiveEnv,COAST_HISTORY_REHEARSAL_PUBLISH:'1'};
+    const publishPath=id=>'/api/archive/v2/sessions/'+id+'/segmented-publish/'+replyCv.id;
+    const publish=(sid,manifest,confirm=false)=>routeArchiveV2(new Request('https://coast.test'+publishPath(sid),{method:'POST',headers:{Origin:'https://coast.test','Content-Type':'application/json'},body:JSON.stringify({manifest,confirm})}),publicationEnv,{owner:true});
+    assert.equal((await publish(session.id,archived,true)).status,409);
+    // Separate, deliberately plain synthetic archive derived from the real
+    // long-turn object. No original window or user record is modified.
+    const rootRecord=archived.records.find(r=>r.module==='chat');
+    const rootDescriptor=archived.objects.find(o=>o.object_sha256===rootRecord.record_object);
+    const rootData=[];for await(const chunk of opened.objectChunks(rootDescriptor))rootData.push(chunk);
+    const rootValue=JSON.parse(await new Blob(rootData).text()).data;
+    const last=rootValue.turns.find(t=>t.turn_id===largeArchiveTurn.id);
+    const plain={...rootValue,total_turns:1,turns:[{...last,position:0}],ledger:{...rootValue.ledger,identities:rootValue.ledger.identities.filter(x=>x.turn_id===last.turn_id),retired_turns:[],legacy_receipts:[],published_operations:[],generation_attempts:[],generation_abandonments:[]}};
+    delete plain.dream_tide;
+    const plainRoot=await encodeRecordObject({kind:'chat_segmented_v1',data:plain}),plainManifest=structuredClone(archived);
+    plainManifest.records=[{...rootRecord,record_object:plainRoot.descriptor.object_sha256,media_objects:[last.object_sha256]}];
+    plainManifest.objects=[plainRoot.descriptor,archived.objects.find(o=>o.object_sha256===last.object_sha256)];
+    for(const module of plainManifest.modules)module.count=module.module==='chat'?1:0;
+    const plainSession=await createArchiveSession(db);
+    await registerArchiveObject(db,plainSession.id,plainRoot.descriptor);
+    for(const [i,chunk] of plainRoot.chunks.entries())await putArchiveChunk(db,plainSession.id,plainRoot.descriptor.object_sha256,i,chunk);
+    const lastObject=plainManifest.objects[1];await registerArchiveObject(db,plainSession.id,lastObject);
+    let partIndex=0;for await(const chunk of opened.objectChunks(lastObject))await putArchiveChunk(db,plainSession.id,lastObject.object_sha256,partIndex++,chunk);
+    const plainStep=action=>archiveFetch('/api/archive/v2/sessions/'+plainSession.id+'/'+action+'/'+replyCv.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({manifest:plainManifest,step:true})});
+    const plainCheck=await plainStep('segmented-verify');assert.equal(plainCheck.status,200,await plainCheck.clone().text());
+    const plainRebuild=await plainStep('segmented-rebuild');assert.equal(plainRebuild.status,200,await plainRebuild.clone().text());assert.equal((await plainRebuild.json()).isolated_restored,true);
+    const preview=await publish(plainSession.id,plainManifest);assert.equal(preview.status,200,await preview.clone().text());assert.equal((await preview.json()).committed,false);
+    const published=await publish(plainSession.id,plainManifest,true);assert.equal(published.status,200,await published.clone().text());
+    const publishedInfo=await published.json(),publishedId=publishedInfo.conversation_id;assert.notEqual(publishedId,replyCv.id);
+    assert.equal((await (await publish(plainSession.id,plainManifest,true)).json()).conversation_id,publishedId);
+    await cancelArchiveSession(db,plainSession.id);
+    assert.ok((await listConversations(db)).some(c=>c.id===publishedId));
+    const publishedReader=createSegmentedHistoryReader(publishedId,{fetcher:(path,opts)=>routeChatApi(new Request(new URL(path,'https://coast.test'),opts),archiveEnv)});
+    const publishedPage=await publishedReader.page();assert.equal(publishedPage.total_turns,1);assert.equal(publishedPage.write_contract,undefined);
+    assert.deepEqual(await publishedReader.turn(publishedPage.turns[0],publishedPage.history_revision),largeArchiveTurn);
+    await assert.rejects(()=>readConversationState(db,publishedId),e=>e.type==='history_authority_unavailable');
+    assert.equal((await readHeader(replyCv.id)).segmented.history_revision,header.history_revision);
     await cancelArchiveSession(db,session.id);
     for(const table of ['heads','ops','parts','turns','message_ids','retired_turns'])assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_inc_'+table+' WHERE conversation_id=?',rebuilt.target_id).first()).n,0);
     assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_archive_segmented_checks WHERE session_id=?',session.id).first()).n,0);

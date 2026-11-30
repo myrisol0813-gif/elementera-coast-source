@@ -72,7 +72,7 @@ export async function inspectHistoryCutoverCandidate(db,{conversationId,expected
 
 // Explicit disposable-database setup only. Never called by live schema initialization.
 // SQLite triggers cover direct SQL writers, not just callers of chat-store.js.
-export async function installHistoryFreezeRehearsal(db){
+export async function installHistoryFreezeRehearsal(db,{archiveOnly=false}={}){
   await ensureHistoryWriteLedgers(db);
   await db.prepare('CREATE TABLE IF NOT EXISTS coast_history_freeze_rehearsal (conversation_id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, source_revision TEXT NOT NULL, migration_id TEXT NOT NULL UNIQUE, target_revision TEXT NOT NULL, shadow_id TEXT NOT NULL UNIQUE, target_id TEXT NOT NULL UNIQUE, read_side TEXT NOT NULL, selection_epoch TEXT NOT NULL, history_updated_at INTEGER NOT NULL DEFAULT 0)').run();
   const frozen=(side,col)=>'EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal f WHERE f.conversation_id='+side+'.'+col+')';
@@ -98,6 +98,7 @@ export async function installHistoryFreezeRehearsal(db){
   }
   // A failed statement rolls back its containing D1 batch.
   for(const [table,event,guard] of specs){
+    if(archiveOnly&&!await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").bind(table).first())continue;
     await db.prepare("CREATE TRIGGER IF NOT EXISTS coast_freeze_"+table+"_"+event.toLowerCase()+" BEFORE "+event+" ON "+table+" WHEN "+guard+" BEGIN SELECT RAISE(ABORT,'history_frozen_rehearsal'); END").run();
   }
 }
