@@ -705,7 +705,25 @@ try{
     while(!stepReport.content_verified){const next=await step();assert.equal(next.status,200,await next.clone().text());const result=await next.json();assert.equal(result.checked_turns,stepReport.checked_turns+1);stepReport=result;}
     assert.equal(stepReport.bytes,report.bytes);assert.equal(stepReport.messages,report.messages);assert.equal(stepReport.can_commit,false);
     assert.equal((await (await step()).json()).checked_turns,header.total_turns);
+    const rebuild=()=>archiveFetch('/api/archive/v2/sessions/'+session.id+'/segmented-rebuild/'+replyCv.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({manifest:archived})});
+    let rebuilt=null;
+    for(let i=0;i<header.total_turns;i++){
+      const response=await rebuild();assert.equal(response.status,200,await response.clone().text());
+      const next=await response.json();assert.equal(next.checked_turns,i+1);assert.equal(next.can_commit,false);
+      if(rebuilt)assert.equal(next.target_id,rebuilt.target_id);
+      rebuilt=next;
+    }
+    assert.equal(rebuilt.isolated_restored,true);
+    assert.equal((await (await rebuild()).json()).target_id,rebuilt.target_id);
+    assert.equal(await sql('SELECT id FROM conversations WHERE id=?',rebuilt.target_id).first(),null);
+    const isolated=await sql('SELECT revision,next_position FROM coast_history_inc_heads WHERE conversation_id=?',rebuilt.target_id).first();
+    assert.equal(isolated.next_position,header.total_turns);
+    const isolatedLarge=await sql('SELECT o.byte_length,o.sha256 FROM coast_history_inc_turns t JOIN coast_history_inc_ops o ON o.conversation_id=t.conversation_id AND o.op_id=t.op_id WHERE t.conversation_id=? AND t.turn_id=?',rebuilt.target_id,largeArchiveTurn.id).first();
+    assert.ok(isolatedLarge.byte_length>1500000);
+    assert.equal(isolatedLarge.sha256,await digestBytes(new TextEncoder().encode(JSON.stringify(largeArchiveTurn))));
+    assert.equal((await readHeader(replyCv.id)).segmented.history_revision,header.history_revision);
     await cancelArchiveSession(db,session.id);
+    for(const table of ['heads','ops','parts','turns','message_ids'])assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_inc_'+table+' WHERE conversation_id=?',rebuilt.target_id).first()).n,0);
     assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_archive_segmented_checks WHERE session_id=?',session.id).first()).n,0);
     assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_archive_segmented_ids WHERE session_id=?',session.id).first()).n,0);
   }

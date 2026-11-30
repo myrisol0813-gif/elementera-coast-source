@@ -1,7 +1,7 @@
 // Native segmented archive rehearsal. Content verification only; no live
 // publication or claim of complete operational-ledger recovery.
 import {getWritableHistoryRehearsal,selectedHeadGate,selectedHistoryRevision,selectedHistoryUpdatedAt} from './chat-history-writable.js';
-import {readIncrementalOrdinalPage,describeIncrementalOperation} from './chat-history-incremental.js';
+import {readIncrementalOrdinalPage,describeIncrementalOperation,beginIncrementalRehearsal,stageIncrementalManifest,stageIncrementalPart,publishIncrementalOperation,readIncrementalTurn} from './chat-history-incremental.js';
 import {readDreamArchive} from './dream-tide-archive.js';
 import {digestBytes,stageVerifiedObject} from './coast-archive-v2-chunks.js';
 import {validateArchiveManifest} from './coast-archive-v2-manifest.js';
@@ -62,12 +62,12 @@ async function verifyTurn(db,sessionId,objects,t){
     check(turn.id===t.turn_id,'segmented turn identity mismatch');
     const validated=await describeIncrementalOperation({operationId:'archive-check',baseRevision:'archive-check',kind:'append',turnId:t.turn_id,turn});
     check(validated.sha256===t.sha256,'segmented turn representation mismatch');
-  return {ids:validated.messageIds.map(item=>item.id),bytes:data.length};
+  return {ids:validated.messageIds.map(item=>item.id),bytes:data.length,turn};
 }
 const report=(cid,turns,messages,bytes)=>({conversation_id:cid,turns,messages,bytes,content_verified:true,can_commit:false,scope:'segmented_content_only',reason:'live_restore_and_operational_ledgers_not_supported'});
 export async function verifySegmentedArchiveContent(db,sessionId,manifest,cid){
   const {root,v,objects}=await readRoot(db,sessionId,manifest,cid);
-  check(v.total_turns<=512&&root.media_objects.reduce((n,h)=>n+(objects.get(h)?.size??Infinity),0)<=64*1024*1024,'single content preflight exceeds 512 turns or 64 MiB; resumable verification not yet supported',413);
+  check(v.total_turns<=512&&root.media_objects.reduce((n,h)=>n+(objects.get(h)?.size??Infinity),0)<=64*1024*1024,'single content preflight exceeds 512 turns or 64 MiB; use step verification',413);
   const mids=new Set();let bytes=0;
   for(const t of v.turns){
     const result=await verifyTurn(db,sessionId,objects,t);
@@ -105,4 +105,55 @@ export async function stepSegmentedArchiveVerification(db,sessionId,manifest,cid
   }
   check(row.next_position<=v.total_turns,'invalid verification cursor');
   return {...(row.next_position===v.total_turns?report(cid,v.total_turns,row.messages,row.bytes):{conversation_id:cid,content_verified:false,can_commit:false,scope:'segmented_content_only'}),checked_turns:row.next_position,total_turns:v.total_turns};
+}
+
+// Isolated reconstruction uses the actual incremental storage engine.
+// A separate reservation caps duplicate storage across all archive sessions.
+export async function stepSegmentedArchiveRestore(db,sessionId,manifest,cid){
+  const {root,v,objects}=await readRoot(db,sessionId,manifest,cid);
+  const fingerprint=await digestBytes(enc.encode(JSON.stringify(manifest)));
+  check(await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='coast_archive_segmented_checks'").first(),'complete step verification first');
+  const checked=await db.prepare("SELECT p.* FROM coast_archive_segmented_checks p JOIN coast_archive_sessions s ON s.id=p.session_id WHERE p.session_id=? AND p.conversation_id=? AND p.manifest_sha=? AND p.root_hash=? AND p.next_position=? AND s.expires_at>?").bind(sessionId,cid,fingerprint,root.record_object,v.total_turns,Date.now()).first();
+  check(checked,'complete step verification first');
+  const size=v.turns.reduce((n,t)=>n+t.byte_length,0);
+  check(size===checked.bytes&&size<=64*1024*1024,'isolated target exceeds 64 MiB capacity',413);
+  await db.prepare("CREATE TABLE IF NOT EXISTS coast_archive_segmented_targets(session_id TEXT NOT NULL,conversation_id TEXT NOT NULL,manifest_sha TEXT NOT NULL,root_hash TEXT NOT NULL,target_id TEXT NOT NULL UNIQUE,reserved_bytes INTEGER NOT NULL,verified_positions INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(session_id,conversation_id),FOREIGN KEY(session_id) REFERENCES coast_archive_sessions(id) ON DELETE CASCADE)").run();
+  // Initialize the actual storage schema without allocating a head: the
+  // target ID is reserved and the normal initializer rejects this namespace.
+  // Install cleanup only after the tables exist (including on fresh imports).
+  // The initializer below creates tables even when its reservation is absent.
+  try{await beginIncrementalRehearsal(db,'archive-restore-schema-only',{archiveSessionId:sessionId});}catch(e){if(e.message!=='incremental_initialization_unconfirmed')throw e;}
+  const cleanup=['parts','ops','turns','message_ids','heads'].map(t=>"DELETE FROM coast_history_inc_"+t+" WHERE conversation_id IN (SELECT target_id FROM coast_archive_segmented_targets WHERE session_id=OLD.id);").join(' ');
+  await db.prepare("CREATE TRIGGER IF NOT EXISTS coast_archive_segmented_target_cleanup BEFORE DELETE ON coast_archive_sessions BEGIN "+cleanup+" END").run();
+  const live="EXISTS(SELECT 1 FROM coast_archive_sessions s WHERE s.id=? AND s.expires_at>?)";
+  await db.prepare("INSERT OR IGNORE INTO coast_archive_segmented_targets(session_id,conversation_id,manifest_sha,root_hash,target_id,reserved_bytes) SELECT ?,?,?,?,?,? WHERE "+live+" AND (SELECT COALESCE(SUM(reserved_bytes),0) FROM coast_archive_segmented_targets)+?<=?").bind(sessionId,cid,fingerprint,root.record_object,'archive-restore-'+crypto.randomUUID(),size,sessionId,Date.now(),size,128*1024*1024).run();
+  const load=()=>db.prepare("SELECT * FROM coast_archive_segmented_targets WHERE session_id=? AND conversation_id=? AND "+live).bind(sessionId,cid,sessionId,Date.now()).first();
+  let row=await load();
+  check(row&&row.manifest_sha===fingerprint&&row.root_hash===root.record_object&&row.reserved_bytes===size,'isolated target session changed or quota exceeded');
+  let head=await beginIncrementalRehearsal(db,row.target_id,{archiveSessionId:sessionId});
+  check(head.next_position===row.verified_positions&&head.next_position<=v.total_turns,'isolated target cursor changed');
+  if(head.next_position<v.total_turns){
+    const position=head.next_position,t=v.turns[position],verified=await verifyTurn(db,sessionId,objects,t);
+    const operationId='restore-'+position;
+    const op=await describeIncrementalOperation({operationId,baseRevision:head.revision,kind:'append',turnId:t.turn_id,turn:verified.turn});
+    const bytes=enc.encode(JSON.stringify(verified.turn));
+    const guard="session_id=? AND conversation_id=? AND manifest_sha=? AND root_hash=? AND target_id=? AND verified_positions=? AND "+live;
+    const args=[sessionId,cid,fingerprint,root.record_object,row.target_id,position,sessionId,Date.now()];
+    await stageIncrementalManifest(db,row.target_id,op);
+    for(let i=0;i<op.partHashes.length;i++)await stageIncrementalPart(db,row.target_id,operationId,i,bytes.subarray(i*262144,(i+1)*262144));
+    const receipt=await publishIncrementalOperation(db,row.target_id,operationId,{
+      admissionSql:"EXISTS(SELECT 1 FROM coast_archive_segmented_targets WHERE "+guard+")",admissionArgs:args,
+      effects:({gateSql,gateArgs})=>[{statement:db.prepare("UPDATE coast_archive_segmented_targets SET verified_positions=verified_positions+1 WHERE "+guard+" AND "+gateSql).bind(...args,...gateArgs),expectedChanges:1}]
+    });
+    const restored=await readIncrementalTurn(db,row.target_id,receipt.revision,t.turn_id);
+    check(restored.position===position&&await digestBytes(enc.encode(JSON.stringify(restored.turn)))===t.sha256,'isolated target readback mismatch');
+    row=await load();head=await beginIncrementalRehearsal(db,row.target_id,{archiveSessionId:sessionId});
+  }
+  check(row&&head.next_position===row.verified_positions&&head.next_position<=v.total_turns,'isolated target cursor changed');
+  const complete=head.next_position===v.total_turns;
+  if(complete){
+    const count=await db.prepare('SELECT COUNT(*) AS n FROM coast_history_inc_message_ids WHERE conversation_id=?').bind(row.target_id).first();
+    check(count.n===checked.messages,'isolated target message count mismatch');
+  }
+  return {conversation_id:cid,target_id:row.target_id,checked_turns:head.next_position,total_turns:v.total_turns,isolated_restored:complete,can_commit:false,scope:'segmented_content_only',reason:'live_restore_and_operational_ledgers_not_supported'};
 }
