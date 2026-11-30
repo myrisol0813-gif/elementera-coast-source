@@ -816,7 +816,7 @@ try{
     assert.deepEqual(republishedHeader.ledger,plain.ledger);
     assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_write_receipts WHERE conversation_id=?',publishedId).first()).n,0);
     const reexportParts=[],reexportSink={write:async b=>reexportParts.push(b.slice()),close:async()=>{},abort:async()=>{reexportParts.length=0;}};
-    const reexported=await collectArchiveV2({sink:reexportSink,applicationId:'com.elementeracoast.app',transport:{
+    const reexported=await collectArchiveV2({sink:reexportSink,applicationId:archived.application_id,transport:{
       capabilities:async()=>({manifest_modules:MODULES,record_modules:['chat'],detail_modules:{},segmented_archive_rehearsal:true}),
       recordPage:async()=>({items:[{id:publishedId}],next_cursor:null}),segmentedChat:readHeader,
       segmentedReader:cid=>createSegmentedHistoryReader(cid,{fetcher:(path,opts)=>routeChatApi(new Request(new URL(path,'https://coast.test'),opts),archiveEnv)}),
