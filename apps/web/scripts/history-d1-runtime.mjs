@@ -772,7 +772,7 @@ try{
     const rootData=[];for await(const chunk of opened.objectChunks(rootDescriptor))rootData.push(chunk);
     const rootValue=JSON.parse(await new Blob(rootData).text()).data;
     const last=rootValue.turns.find(t=>t.turn_id===largeArchiveTurn.id);
-    const plain={...rootValue,total_turns:1,turns:[{...last,position:0}],ledger:{...rootValue.ledger,identities:rootValue.ledger.identities.filter(x=>x.turn_id===last.turn_id),retired_turns:[],legacy_receipts:[],published_operations:[],generation_attempts:[],generation_abandonments:[]}};
+    const plain={...rootValue,total_turns:1,turns:[{...last,position:0}],ledger:{...rootValue.ledger,identities:rootValue.ledger.identities.filter(x=>x.turn_id===last.turn_id),retired_turns:[],legacy_receipts:[{operation_id:'archived-evidence-only',request_sha:header.history_revision,base_revision:header.history_revision,revision:header.history_revision}],published_operations:[],generation_attempts:[],generation_abandonments:[]}};
     delete plain.dream_tide;
     const plainRoot=await encodeRecordObject({kind:'chat_segmented_v1',data:plain}),plainManifest=structuredClone(archived);
     plainManifest.records=[{...rootRecord,record_object:plainRoot.descriptor.object_sha256,media_objects:[last.object_sha256]}];
@@ -808,6 +808,40 @@ try{
     await assert.rejects(()=>sql('DELETE FROM coast_history_archive_publications WHERE conversation_id=?',publishedId).run(),/archive_window_read_only/);
     await assert.rejects(()=>sql('UPDATE coast_history_inc_heads SET revision=? WHERE conversation_id=?','corrupt',publishedSelection.target_id).run(),/archive_window_read_only/);
     await assert.rejects(()=>readArchiveChat(db,publishedId),e=>e.type==='archive_history_unavailable');
+    // Re-export uses source evidence, not the reconstruction's synthetic ops.
+    const republishedHeader=(await readHeader(publishedId)).segmented;
+    assert.equal(republishedHeader.conversation.id,publishedId);
+    assert.equal(republishedHeader.conversation.source,'archive_segmented');
+    assert.equal(republishedHeader.conversation.source_window_id,replyCv.id);
+    assert.deepEqual(republishedHeader.ledger,plain.ledger);
+    assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_write_receipts WHERE conversation_id=?',publishedId).first()).n,0);
+    const reexportParts=[],reexportSink={write:async b=>reexportParts.push(b.slice()),close:async()=>{},abort:async()=>{reexportParts.length=0;}};
+    const reexported=await collectArchiveV2({sink:reexportSink,applicationId:'com.elementeracoast.app',transport:{
+      capabilities:async()=>({manifest_modules:MODULES,record_modules:['chat'],detail_modules:{},segmented_archive_rehearsal:true}),
+      recordPage:async()=>({items:[{id:publishedId}],next_cursor:null}),segmentedChat:readHeader,
+      segmentedReader:cid=>createSegmentedHistoryReader(cid,{fetcher:(path,opts)=>routeChatApi(new Request(new URL(path,'https://coast.test'),opts),archiveEnv)}),
+      chat:async()=>{throw Error('must not use legacy chat');},attachmentPage:empty,dogtalkPage:empty,validateManifest:validateArchiveManifest
+    }});
+    const reexportZip=await openArchiveV2(new Blob(reexportParts),validateArchiveManifest);
+    assert.deepEqual(reexportZip.manifest,reexported);
+    const reexportRecord=reexported.records.find(r=>r.module==='chat');
+    assert.equal(reexportRecord.id,publishedId);
+    assert.deepEqual(reexportRecord.media_objects,plainManifest.records[0].media_objects);
+    const reexportSession=await createArchiveSession(db);
+    for(const d of reexported.objects){await registerArchiveObject(db,reexportSession.id,d);let i=0;for await(const chunk of reexportZip.objectChunks(d))await putArchiveChunk(db,reexportSession.id,d.object_sha256,i++,chunk);}
+    const reexportStep=action=>routeArchiveV2(new Request('https://coast.test/api/archive/v2/sessions/'+reexportSession.id+'/'+action+'/'+publishedId,{method:'POST',headers:{Origin:'https://coast.test','Content-Type':'application/json'},body:JSON.stringify({manifest:reexported,step:true,confirm:true})}),publicationEnv,{owner:true});
+    const recheck=await reexportStep('segmented-verify');assert.equal(recheck.status,200,await recheck.clone().text());assert.equal((await recheck.json()).content_verified,true);
+    const rerebuild=await reexportStep('segmented-rebuild');assert.equal(rerebuild.status,200,await rerebuild.clone().text());assert.equal((await rerebuild.json()).isolated_restored,true);
+    const republish=await reexportStep('segmented-publish');assert.equal(republish.status,200,await republish.clone().text());
+    const republishedId=(await republish.json()).conversation_id;assert.notEqual(republishedId,publishedId);assert.notEqual(republishedId,replyCv.id);
+    await cancelArchiveSession(db,reexportSession.id);
+    const republishedAgain=(await readHeader(republishedId)).segmented;
+    assert.deepEqual(republishedAgain.ledger,plain.ledger);
+    assert.equal(republishedAgain.conversation.source_window_id,publishedId);
+    const rereader=createSegmentedHistoryReader(republishedId,{fetcher:(path,opts)=>routeChatApi(new Request(new URL(path,'https://coast.test'),opts),archiveEnv)});
+    const repage=await rereader.page();assert.equal(repage.write_contract,undefined);
+    assert.deepEqual(await rereader.turn(repage.turns[0],repage.history_revision),largeArchiveTurn);
+    assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_write_receipts WHERE conversation_id=?',republishedId).first()).n,0);
     await assert.rejects(()=>writeSelectedHistoryTurn(db,publishedSelection,{operation_id:'cannot-write'}),e=>e.type==='history_authority_unavailable');
     assert.equal((await readHeader(replyCv.id)).segmented.history_revision,header.history_revision);
     await cancelArchiveSession(db,session.id);
