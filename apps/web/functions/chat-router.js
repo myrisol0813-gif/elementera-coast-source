@@ -1,3 +1,4 @@
+import {getWritableHistoryRehearsal,writeSelectedHistoryTurn} from './chat-history-writable.js';
 import {readHistoryTransport} from './chat-history-transport.js';
 import { isChatProjectPath, routeChatProjects } from './chat-projects.js';
 import { isChatPartitionPath, routeChatPartitions } from './chat-partitions.js';
@@ -203,13 +204,20 @@ async function history(request, env) {
     requireSameOrigin(request);
     if(operationView!=='turn')throw new ChatStoreError('invalid_history_operation','未知历史操作。',400);
     const id=new URL(request.url).searchParams.get('conversation_id');
-    return json({ok:true,source:'d1-json-v4',...await writeHistoryTurnOperation(env.COAST_CHAT_DB,id,await body(request))});
+    const selected=await getWritableHistoryRehearsal(env.COAST_CHAT_DB,id);
+    const input=await body(request);
+    if(selected){
+      if(env.COAST_HISTORY_REHEARSAL_READ!=='1'||env.COAST_HISTORY_REHEARSAL_WRITE!=='1')throw new ChatStoreError('history_authority_unavailable','分段权威历史暂不可写，不写入旧副本。',409);
+      return json({ok:true,source:'d1-segmented-v1',...await writeSelectedHistoryTurn(env.COAST_CHAT_DB,selected,input)});
+    }
+    return json({ok:true,source:'d1-json-v4',...await writeHistoryTurnOperation(env.COAST_CHAT_DB,id,input)});
   }
   if(new URL(request.url).searchParams.has('view')){
     if(request.method!=='GET')return methodNotAllowed('GET');
     return readHistoryTransport(request,env.COAST_CHAT_DB,{rehearsalRead:env.COAST_HISTORY_REHEARSAL_READ==='1'});
   }
   const conversationId = sanitizeId(new URL(request.url).searchParams.get('conversation_id') || '', 'conversation');
+  if(await getWritableHistoryRehearsal(env.COAST_CHAT_DB,conversationId))throw new ChatStoreError('history_authority_unavailable','此窗口须使用分段历史接口；旧完整历史不可读写。',409);
   if (request.method === 'GET') {
     const {state,revision}=await readConversationState(env.COAST_CHAT_DB,conversationId,{withRevision:true});
     return json({ok:true,source:'d1-json-v4',history_revision:revision,history:{...state,conversation_id:conversationId,history_revision:revision}});

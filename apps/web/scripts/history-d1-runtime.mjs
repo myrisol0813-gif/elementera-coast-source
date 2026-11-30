@@ -6,7 +6,7 @@ import {resolve} from 'node:path';
 import {createConversation,readConversationState,writeConversationState,writeHistoryTurnOperation} from '../functions/chat-store.js';
 import {stageHistoryShadowPart,verifyHistoryShadow} from '../functions/chat-history-shadow.js';
 import {beginHistoryMigrationRehearsal,stepHistoryMigrationRehearsal,beginHistoryMigrationVerification,stepHistoryMigrationVerification} from '../functions/chat-history-migration.js';
-import {captureLegacyHistoryForRehearsal,beginBoundHistoryCutoverRehearsal,installHistoryFreezeRehearsal,acquireHistoryFreezeRehearsal,selectFrozenHistoryReadSide,readFrozenHistoryPage,readFrozenHistoryTurn,releaseHistoryFreezeRehearsal} from '../functions/chat-history-cutover.js';
+import {captureLegacyHistoryForRehearsal,beginBoundHistoryCutoverRehearsal,installHistoryFreezeRehearsal,acquireHistoryFreezeRehearsal,beginWritableHistoryRehearsal,selectFrozenHistoryReadSide,readFrozenHistoryPage,readFrozenHistoryTurn,releaseHistoryFreezeRehearsal} from '../functions/chat-history-cutover.js';
 import {beginIncrementalRehearsal,describeIncrementalOperation,stageIncrementalManifest,stageIncrementalPart,publishIncrementalOperation,readIncrementalPart} from '../functions/chat-history-incremental.js';
 import {digestBytes} from '../functions/coast-archive-v2-chunks.js';
 
@@ -79,6 +79,43 @@ try{
   await releaseHistoryFreezeRehearsal(db,cv.id,freeze.token);
   assert.equal((await sql('SELECT state_json FROM conversation_states WHERE conversation_id=?',cv.id).first()).state_json,source.raw);
   await assert.rejects(()=>readFrozenHistoryPage(db,{...old,selectionEpoch:finalBack.selection_epoch}),/cutover_selection_changed/);
+
+
+  // Reacquire the unchanged verified migration, then enter an explicitly
+  // writable disposable window. No old-source write or fallback is allowed.
+  const writeFreeze=await acquireHistoryFreezeRehearsal(db,args);
+  const writeOld={conversationId:cv.id,token:writeFreeze.token,selectionEpoch:writeFreeze.selection_epoch};
+  const writeRead=await selectFrozenHistoryReadSide(db,writeOld,'incremental');
+  const writable=await beginWritableHistoryRehearsal(db,{...writeOld,selectionEpoch:writeRead.selection_epoch});
+  const writeView=async(query={},method='GET',payload=null,enabled=true)=>routeChatApi(new Request('https://coast.test/api/chat/history?'+new URLSearchParams({conversation_id:cv.id,...query}),{method,headers:{Origin:'https://coast.test','Content-Type':'application/json'},...(payload?{body:JSON.stringify(payload)}:{})}),{COAST_CHAT_DB:db,COAST_HISTORY_REHEARSAL_READ:enabled?'1':'0',COAST_HISTORY_REHEARSAL_WRITE:enabled?'1':'0'});
+  const beforeWrite=await (await writeView({view:'page',limit:'2'})).json();
+  assert.equal(beforeWrite.source,'d1-segmented-v1');
+  const freshTurn={id:'new-t',user:{active:0,variants:[{id:'new-u',content:'new user'}]},assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:'new-a',content:'new reply'}]}}};
+  const appendInput={operation_id:'new-op',base_revision:beforeWrite.history_revision,kind:'append',turn_id:freshTurn.id,turn:freshTurn};
+  assert.equal((await writeView({operation:'turn'},'POST',appendInput,false)).status,409);
+  const appendedResponse=await writeView({operation:'turn'},'POST',appendInput);
+  assert.equal(appendedResponse.status,200);
+  const appended=await appendedResponse.json();
+  assert.equal(appended.replayed,false);
+  const duplicate=await (await writeView({operation:'turn'},'POST',appendInput)).json();
+  assert.equal(duplicate.replayed,true);assert.equal(duplicate.history_revision,appended.history_revision);
+  assert.equal((await writeView({operation:'turn'},'POST',{...appendInput,turn:{...freshTurn,user:{variants:[{id:'new-u',content:'different'}]}}})).status,409);
+  assert.equal((await writeView({view:'page',revision:beforeWrite.history_revision})).status,409);
+  const deleteResponse=await writeView({operation:'turn'},'POST',{operation_id:'delete-middle',base_revision:appended.history_revision,kind:'delete',turn_id:'t-1'});
+  assert.equal(deleteResponse.status,200);
+  const removedRevision=(await deleteResponse.json()).history_revision;
+  const p1=await (await writeView({view:'page',limit:'2'})).json();
+  assert.equal(p1.history_revision,removedRevision);assert.equal(p1.total_turns,3);
+  assert.deepEqual(p1.turns.map(t=>[t.turn_id,t.position]),[['t-2',1],['new-t',2]]);
+  const p2=await (await writeView({view:'page',limit:'2',before:String(p1.next_before),revision:p1.history_revision})).json();
+  assert.deepEqual(p2.turns.map(t=>[t.turn_id,t.position]),[['t-0',0]]);
+  assert.equal((await writeView({view:'page'},'GET',null,false)).status,409);
+  assert.equal((await writeView()).status,409);
+  assert.equal((await writeView({},'PUT',{turns:[]})).status,409);
+  await assert.rejects(()=>readConversationState(db,cv.id),e=>e.type==='history_authority_unavailable');
+  await assert.rejects(()=>selectFrozenHistoryReadSide(db,{...writeOld,selectionEpoch:writable.selection_epoch},'legacy'),/cutover_selection_changed/);
+  await assert.rejects(()=>releaseHistoryFreezeRehearsal(db,cv.id,writeFreeze.token),/cutover_freeze_not_owned/);
+  assert.equal((await sql('SELECT state_json FROM conversation_states WHERE conversation_id=?',cv.id).first()).state_json,source.raw);
 
   // Exercise the actual legacy-authority turn operation, not the isolated
   // incremental prototype. Two operations share a revision; only one may win.

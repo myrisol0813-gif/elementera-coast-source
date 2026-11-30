@@ -1,3 +1,4 @@
+import {getWritableHistoryRehearsal} from './chat-history-writable.js';
 import {prepareLegacyHistoryWrite} from './chat-history-write-boundary.js';
 import { recoverImageTasks, protectImageHistory } from './image-task-recovery.js';
 import { protectReplyGroupHistory, recoverStaleReplyRuns, isReplyRunActive } from './chat-reply-run.js';
@@ -555,6 +556,7 @@ export async function readConversationState(db, id, {withRevision=false}={}) {
   await ensureChatSchema(db);
   const conversationId = sanitizeId(id, 'conversation');
   const active=await requireActiveConversation(db, conversationId);
+  if(await getWritableHistoryRehearsal(db,conversationId))throw new ChatStoreError('history_authority_unavailable','此窗口的分段权威历史不能通过旧完整接口读取。',409);
   await recoverStaleReplyRuns(db,Date.now(),conversationId);
   if(active?.source==='rikkahub')await (await import('./rikkahub-import-store.js')).migrateLegacyRikkaAttachments(db,conversationId);
   const row = await first(db, 'SELECT state_json, updated_at FROM conversation_states WHERE conversation_id = ?', [conversationId]);

@@ -126,10 +126,10 @@ async function readOperationData(db,id,row){
 }
 const receipt=row=>({operation_id:row.op_id,revision:row.published_revision,base_revision:row.base_revision,rehearsal_only:true});
 // Internal trusted SQL composition only; no network input may supply SQL or effects.
-export async function publishIncrementalOperation(db,id,operationId,{admissionSql='',admissionArgs=[],effects=null}={}){
+export async function publishIncrementalOperation(db,id,operationId,{admissionSql='',admissionArgs=[],effects=null,includeCommitOutcome=false}={}){
   check(identity(id)&&identity(operationId),'invalid_incremental_operation');
   const row=await opRow(db,id,operationId);check(row,'incremental_operation_missing');
-  if(row.published_revision)return receipt(row);
+  if(row.published_revision)return includeCommitOutcome?{...receipt(row),replayed:true}:receipt(row);
   check(!row.prune_started,'incremental_operation_pruned');
   await readOperationData(db,id,row);
   const revision=crypto.randomUUID(),append=row.kind==='append';
@@ -160,8 +160,8 @@ export async function publishIncrementalOperation(db,id,operationId,{admissionSq
   }
   const result=await db.batch(stmts);
   const current=await opRow(db,id,operationId);
-  if(result[0]?.meta?.changes!==1){check(current?.published_revision,'incremental_publish_conflict');return receipt(current);}
-  check(current?.published_revision===revision,'incremental_publish_unconfirmed');return receipt(current);
+  if(result[0]?.meta?.changes!==1){check(current?.published_revision,'incremental_publish_conflict');return includeCommitOutcome?{...receipt(current),replayed:true}:receipt(current);}
+  check(current?.published_revision===revision,'incremental_publish_unconfirmed');return includeCommitOutcome?{...receipt(current),replayed:false}:receipt(current);
 }
 export async function readIncrementalTurn(db,id,revision,turnId){
   check(identity(id)&&identity(revision)&&identity(turnId),'invalid_incremental_read');
