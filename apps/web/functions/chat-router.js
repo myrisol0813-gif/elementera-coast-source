@@ -629,6 +629,7 @@ async function formalChat(request, env) {
   const sourceTurnId = value.source_turn_id
     ? sanitizeId(value.source_turn_id, 'turn')
     : null;
+  if(await getWritableHistoryRehearsal(env.COAST_CHAT_DB,conversationId))throw new ChatStoreError('history_authority_unavailable','普通生成尚未接入分段客户端，未发起模型请求。',409);
   const conversation = await getConversation(env.COAST_CHAT_DB, conversationId);
   if (conversation.room_type === 'lighthouse') {
     throw new ChatStoreError('lighthouse_generation_disabled', 'MCP 对话区只保存文字，不触发 API 模型伙伴回复。', 409);

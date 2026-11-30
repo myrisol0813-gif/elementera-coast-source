@@ -1,3 +1,4 @@
+import {selectedHeadGate} from './chat-history-writable.js';
 import {ensureChatSchema} from './chat-store.js';
 
 // Durable admission for a single server-side chat request. No provider calls
@@ -7,15 +8,19 @@ const changed=r=>r?.meta?.changes===1;
 const valid=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(v);
 const STALE_MS=30*60*1000;
 const liveWindow="SELECT 1 FROM conversations WHERE id=? AND user_id='owner' AND room_type IN ('main','radio') AND deleted_at IS NULL";
-export async function acquireSingleChatRun(db,cid,now=Date.now()){
+export async function acquireSingleChatRun(db,cid,now=Date.now(),{selected=null}={}){
   if(!valid(cid)||!Number.isSafeInteger(now))throw new TypeError('invalid chat claim');
   await ensureChatSchema(db);
+  const table=await stmt(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='coast_history_freeze_rehearsal'").first();
+  if(selected&&(!table||selected.conversation_id!==cid))return null;
+  const gate=selected?selectedHeadGate(selected):table?{sql:'NOT EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal WHERE conversation_id=?)',args:[cid]}:null;
+  const authority=gate?' AND '+gate.sql:'';
   const claimId=crypto.randomUUID();
   const r=await stmt(db,`INSERT OR IGNORE INTO chat_single_runs(conversation_id,claim_id,started_at,updated_at)
     SELECT ?,?,?,? WHERE EXISTS(${liveWindow})
     AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running')
-    AND NOT EXISTS(SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND status='running')`,
-    cid,claimId,now,now,cid,cid,cid).run();
+    AND NOT EXISTS(SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND status='running')${authority}`,
+    cid,claimId,now,now,cid,cid,cid,...(gate?.args||[])).run();
   return changed(r)?{conversationId:cid,claimId}:null;
 }
 export async function heartbeatSingleChatRun(db,claim,now=Date.now()){

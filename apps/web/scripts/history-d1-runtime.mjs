@@ -1,3 +1,5 @@
+import {executeSelectedSingleTextRehearsal} from '../functions/chat-history-single.js';
+import {acquireSingleChatRun} from '../functions/chat-single-run.js';
 import {executeDreamTide} from '../functions/dream-tide-executor.js';
 import {armDreamTide,claimDreamTide,settleDreamTide} from '../functions/dream-tide-ledger.js';
 import {reserveDreamStep,recordDreamStep,reserveDreamTool,recordDreamTool,readDreamHistory} from '../functions/dream-tide-records.js';
@@ -346,6 +348,29 @@ try{
   assert.equal(executorHistory.turns.at(-1).assistant.variantsByUserVariant['0'][0].content,'executor wake delivered');
   assert.equal((await sql('SELECT state_json FROM conversation_states WHERE conversation_id=?',replyCv.id).first()).state_json,replySource.raw);
 
+  // Actual single-run lease, isolated server-owned text publication.
+  const singleSelection=await getWritableHistoryRehearsal(db,replyCv.id);
+  const pendingTurn=normalizeState({turns:[{id:'single-turn',user:{variants:[{id:'single-user',content:'ordinary user'}]},assistant:{variantsByUserVariant:{0:[]}}}]}).turns[0];
+  await writeSelectedHistoryTurn(db,singleSelection,{operation_id:'single-user-write',base_revision:await selectedHistoryRevision(singleSelection),kind:'append',turn_id:pendingTurn.id,turn:pendingTurn});
+  assert.equal(await acquireSingleChatRun(db,replyCv.id),null);
+  const singleIdentity={conversationId:replyCv.id,turnId:pendingTurn.id,userVariantId:'single-user',messageId:'single-assistant'};
+  let singleCalls=0;
+  const singleResult=await executeSelectedSingleTextRehearsal(db,singleIdentity,{invoke:async({messages})=>{
+    singleCalls++;
+    assert.equal(messages.at(-1).content,'ordinary user');
+    const active=await getWritableHistoryRehearsal(db,replyCv.id);
+    assert.equal(await acquireSingleChatRun(db,replyCv.id,Date.now(),{selected:active}),null);
+    const activeRevision=await selectedHistoryRevision(active);
+    await assert.rejects(()=>writeSelectedHistoryTurn(db,active,{operation_id:'single-race',base_revision:activeRevision,kind:'delete',turn_id:pendingTurn.id}),e=>e.type==='history_changed');
+    return {content:'ordinary assistant',finish_reason:'stop',model_id:'test/text',usage:{prompt_tokens:20,completion_tokens:5,total_tokens:25}};
+  }});
+  assert.equal(singleResult.status,'completed');assert.equal(singleCalls,1);
+  const singleAfter=await getWritableHistoryRehearsal(db,replyCv.id);
+  assert.equal(await selectedHistoryRevision(singleAfter),singleResult.history_revision);
+  assert.equal((await readSelectedProducerState(db,singleAfter)).turns.at(-1).assistant.variantsByUserVariant['0'][0].content,'ordinary assistant');
+  assert.equal(await sql('SELECT claim_id FROM chat_single_runs WHERE conversation_id=?',replyCv.id).first(),null);
+  await assert.rejects(()=>executeSelectedSingleTextRehearsal(db,singleIdentity,{invoke:async()=>{throw Error('must not invoke');}}),e=>e.type==='single_reply_branch_changed');
+  assert.equal((await sql('SELECT state_json FROM conversation_states WHERE conversation_id=?',replyCv.id).first()).state_json,replySource.raw);
   // Exercise the actual legacy-authority turn operation, not the isolated
   // incremental prototype. Two operations share a revision; only one may win.
   const race=await createConversation(db,'Synthetic write race','main');

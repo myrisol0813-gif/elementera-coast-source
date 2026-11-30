@@ -39,7 +39,7 @@ export async function writeSelectedHistoryTurn(db,selected,input){
       for(let i=0;i<manifest.partHashes.length;i++)await stageIncrementalPart(db,selected.target_id,opId,i,raw.subarray(i*size,(i+1)*size));
     }
     const receipt=await publishIncrementalOperation(db,selected.target_id,opId,{
-      includeCommitOutcome:true,admissionSql:selectionGuard+" AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running') AND NOT EXISTS(SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND status='running')",admissionArgs:[selected.conversation_id,selected.token,selected.selection_epoch,base,selected.conversation_id,selected.conversation_id],
+      includeCommitOutcome:true,admissionSql:selectionGuard+" AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running') AND NOT EXISTS(SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND status='running') AND NOT EXISTS(SELECT 1 FROM chat_single_runs WHERE conversation_id=?)",admissionArgs:[selected.conversation_id,selected.token,selected.selection_epoch,base,selected.conversation_id,selected.conversation_id,selected.conversation_id],
       effects:ctx=>[selectedPublicationEffect(db,selectedForPublication,ctx)]
     });
     return {operation_id:input.operation_id,base_revision:input.base_revision,history_revision:await selectedHistoryRevision(selected,receipt.revision),replayed:receipt.replayed};
