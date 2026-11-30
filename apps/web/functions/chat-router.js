@@ -1,3 +1,4 @@
+import { isHistoryCapacityError, requireReplyHeadroom } from './chat-history-capacity.js';
 import { privateMediaResponse } from './private-media-response.js';
 import { isChatProjectPath, routeChatProjects } from './chat-projects.js';
 import { isChatPartitionPath, routeChatPartitions } from './chat-partitions.js';
@@ -195,13 +196,13 @@ async function attachments(request, env, pathname) {
 async function history(request, env) {
   const conversationId = sanitizeId(new URL(request.url).searchParams.get('conversation_id') || '', 'conversation');
   if (request.method === 'GET') {
-    const {state,revision}=await readConversationState(env.COAST_CHAT_DB,conversationId,{withRevision:true});
-    return json({ok:true,source:'d1-json-v4',history_revision:revision,history:{...state,conversation_id:conversationId,history_revision:revision}});
+    const {state,revision,capacity}=await readConversationState(env.COAST_CHAT_DB,conversationId,{withRevision:true});
+    return json({ok:true,source:'d1-json-v4',history_revision:revision,history_capacity:capacity,history:{...state,conversation_id:conversationId,history_revision:revision,history_capacity:capacity}});
   }
   if (request.method === 'PUT') {
     requireSameOrigin(request);
-    const {state,revision}=await writeConversationState(env.COAST_CHAT_DB,conversationId,await body(request),{deleteRevision:request.headers.get('X-Coast-Delete-Revision'),baseRevision:request.headers.get('X-Coast-Base-Revision'),withRevision:true});
-    return json({ok:true,source:'d1-json-v4',history_revision:revision,history:{...state,conversation_id:conversationId,history_revision:revision}});
+    const {state,revision,capacity}=await writeConversationState(env.COAST_CHAT_DB,conversationId,await body(request),{deleteRevision:request.headers.get('X-Coast-Delete-Revision'),baseRevision:request.headers.get('X-Coast-Base-Revision'),withRevision:true});
+    return json({ok:true,source:'d1-json-v4',history_revision:revision,history_capacity:capacity,history:{...state,conversation_id:conversationId,history_revision:revision,history_capacity:capacity}});
   }
   return methodNotAllowed('GET, PUT');
 }
@@ -809,6 +810,7 @@ async function landingLetter(request, env) {
 
   const requestSettings = landingRequestSettings(value.settings || {});
   const state = await readConversationState(env.COAST_CHAT_DB, targetConversationId);
+  await requireReplyHeadroom(env.COAST_CHAT_DB,targetConversationId);
   const messages = [...activeStateMessages(state), { role: 'user', content: letterText }];
   const lastUser = messages.at(-1);
   const assembled = await assembleCleanContext(env, {
@@ -931,6 +933,7 @@ export async function routeChatApi(request, env) {
     if (pathname === '/api/chat/title') return await title(request, env);
     return await conversations(request, env, pathname);
   } catch (error) {
+    if(isHistoryCapacityError(error))return apiError('history_capacity',error.type==='history_capacity'?error.message:'在线窗口容量已满；原记录未覆盖，请换新窗口。',413);
     if (error instanceof ModelRequestError) return modelErrorResponse(error);
     if (error instanceof ChatAttachmentError) return apiError(error.type, error.message, error.status, error.details);
     if (error instanceof DogtalkStoreError) return apiError(error.type, error.message, error.status);

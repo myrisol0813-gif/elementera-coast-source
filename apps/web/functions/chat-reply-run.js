@@ -1,3 +1,4 @@
+import { assertHistoryCapacity, HISTORY_REPLY_HEADROOM_BYTES } from './chat-history-capacity.js';
 import {ensureChatSchema,normalizeState,readConversationState,readVersionedHistory,ChatStoreError} from './chat-store.js';
 
 // Internal durable ledger. No public route or provider call in this module.
@@ -43,6 +44,7 @@ export async function acquireReplyRun(db,identity,budget,{nativePlanModel=null}=
   await ensureChatSchema(db);
   ids(identity.conversationId,identity.turnId,identity.userVariantId,identity.sequenceId);
   const {raw,state}=await source(db,identity.conversationId);
+  assertHistoryCapacity(raw,HISTORY_REPLY_HEADROOM_BYTES);
   if(!state.context_settings.reply_sequence_enabled)return false;
   const {list}=branch(state,identity.turnId,identity.userVariantId);
   const int=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
@@ -69,6 +71,7 @@ export async function reserveReplyStep(db,identity,messageId,index){
   if(index>0&&prior.at(-1)?.continue_requested!==true)return false;
   const budget=remaining(row);if(!budget||budget.tokens<=0)return false;
   const {raw,state}=await source(db,identity.conversationId);
+  assertHistoryCapacity(raw,HISTORY_REPLY_HEADROOM_BYTES);
   if(!state.context_settings.reply_sequence_enabled)return false;
   const {list}=branch(state,identity.turnId,identity.userVariantId);
   if(list.length>=20||prior.some(r=>r.message_id===messageId)||state.turns.some(t=>Object.values(t.assistant.variantsByUserVariant).flat().some(v=>v.id===messageId)))return false;
@@ -152,7 +155,7 @@ export async function commitReplyStep(db,identity,messageId,variant,receipt){
   turn.assistant.activeByUserVariant[key]=slot?slotIndex:list.length;
   const stamp=Date.now();
   state.updated_at=new Date(stamp).toISOString();
-  const newRaw=JSON.stringify(normalizeState(state)),newReceipts=JSON.stringify([...prior,record]);
+  const newRaw=assertHistoryCapacity(JSON.stringify(normalizeState(state))),newReceipts=JSON.stringify([...prior,record]);
   // Both writes run in one D1 transaction. The ledger advance requires the
   // exact new canonical history, while the history requires the claimed step.
   const result=await db.batch([

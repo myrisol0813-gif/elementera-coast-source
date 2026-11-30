@@ -1,3 +1,4 @@
+import { requireReplyHeadroom } from './chat-history-capacity.js';
 import {ensureChatSchema} from './chat-store.js';
 
 // Durable admission for a single server-side chat request. No provider calls
@@ -10,6 +11,7 @@ const liveWindow="SELECT 1 FROM conversations WHERE id=? AND user_id='owner' AND
 export async function acquireSingleChatRun(db,cid,now=Date.now()){
   if(!valid(cid)||!Number.isSafeInteger(now))throw new TypeError('invalid chat claim');
   await ensureChatSchema(db);
+  await requireReplyHeadroom(db,cid);
   const claimId=crypto.randomUUID();
   const r=await stmt(db,`INSERT OR IGNORE INTO chat_single_runs(conversation_id,claim_id,started_at,updated_at)
     SELECT ?,?,?,? WHERE EXISTS(${liveWindow})
