@@ -1,3 +1,5 @@
+import {inspectLegacyHearts} from '../functions/coast-vault-legacy.js';
+import {prepareArchiveVault} from '../functions/coast-archive-v2-restore-vault.js';
 import {readCrossWindow,listCrossWindowSources,searchCrossWindowMessages} from '../functions/cross-window-service.js';
 import {readSnapshotConversation} from '../functions/snapshot-api.js';
 import {readSoil,writeSoil} from '../functions/memory-store/memory-soil-store.js';
@@ -543,6 +545,27 @@ try{
   assert.equal(soilWritten.source_assistant_id,'single-assistant');
   assert.ok((await listSoilSnapshots(db,replyCv.id)).snapshots.some(x=>x.assistant_message_id==='single-assistant'&&x.current_text==='selected history soil'));
   await assert.rejects(()=>writeSoil(db,replyCv.id,{current_text:'stale soil'},{...soilOptions,historySelection:currentSelected}),e=>e.type==='reply_sequence_soil_stale');
+
+  // Selected legacy hearts are discovered even when frozen bytes did not
+  // contain the favorite. Re-running migration never overwrites the record.
+  const heartTurn=normalizeState({turns:[{id:'heart-turn',user:{variants:[{id:'heart-user',content:'heart user'}]},assistant:{variantsByUserVariant:{0:[{id:'heart-assistant',content:'heart original',favorite:true,finish_reason:'stop'}]}}}]}).turns[0];
+  const heartBase=await getWritableHistoryRehearsal(db,replyCv.id);
+  await writeSelectedHistoryTurn(db,heartBase,{operation_id:'heart-append',base_revision:await selectedHistoryRevision(heartBase),kind:'append',turn_id:heartTurn.id,turn:heartTurn});
+  const hearts=await inspectLegacyHearts(db,{apply:true});
+  assert.ok(hearts.inserted>=1);
+  const heartRow=await sql('SELECT * FROM coast_vault_treasures WHERE conversation_id=? AND message_id=?',replyCv.id,'heart-assistant').first();
+  assert.equal(heartRow.excerpt,'heart original');
+  assert.equal((await inspectLegacyHearts(db,{apply:true})).inserted,0);
+  // A restore plan prepared at one head cannot insert after the source changes.
+  await sql('DELETE FROM coast_vault_treasures WHERE id=?',heartRow.id).run();
+  const restoreId='vault_treasures:'+await digestBytes(new TextEncoder().encode(JSON.stringify([heartRow.id])));
+  const vaultPlan=await prepareArchiveVault(db,{id:restoreId,dependencies:['chat/'+replyCv.id]},{kind:'vault_treasures',data:heartRow},{application_id:'com.elementeracoast.app'});
+  assert.equal(vaultPlan.historyFenced,true);
+  const heartHead=await getWritableHistoryRehearsal(db,replyCv.id);
+  await writeSelectedHistoryTurn(db,heartHead,{operation_id:'heart-delete',base_revision:await selectedHistoryRevision(heartHead),kind:'delete',turn_id:heartTurn.id});
+  assert.equal((await db.batch(vaultPlan.statements))[0].meta.changes,0);
+  assert.equal((await inspectLegacyHearts(db,{apply:true})).inserted,0);
+  assert.equal(await sql('SELECT id FROM coast_vault_treasures WHERE id=?',heartRow.id).first(),null);
 
   // Exercise the actual legacy-authority turn operation, not the isolated
   // incremental prototype. Two operations share a revision; only one may win.

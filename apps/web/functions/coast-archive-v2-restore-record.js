@@ -1,3 +1,5 @@
+import {getWritableHistoryRehearsal,selectedHeadGate} from './chat-history-writable.js';
+import {readIncrementalTurn} from './chat-history-incremental.js';
 import {restoreChatLayout} from './coast-archive-v2-layout.js';
 import { prepareArchiveDogtalk } from './coast-archive-v2-media.js';
 import { restoreSafeTool } from './coast-archive-v2-tool-audit.js';
@@ -54,7 +56,7 @@ export async function restoreArchiveRecord(db,sessionId,manifest,module,recordId
  }
  if(module==='vault'){
    const plan=await prepareArchiveVault(db,r,raw,manifest);
-   if(confirm===true&&plan.statements.length)await db.batch(plan.statements);
+   if(confirm===true&&plan.statements.length){const results=await db.batch(plan.statements);if(plan.historyFenced)check(results[0]?.meta?.changes===1,'history source changed; restore not committed');}
    return {scope:'record_only',module,record_id:r.id,ready:plan.existing?0:1,existing:plan.existing?1:0,can_commit:true,committed:confirm===true};
  }
  if(MEMORY_RESTORE_MODULES.includes(module)){
@@ -63,6 +65,7 @@ export async function restoreArchiveRecord(db,sessionId,manifest,module,recordId
    if(confirm===true&&plan.statements.length)await db.batch(plan.statements);
    return {scope:'record_only',module,record_id:r.id,ready:plan.existing?0:1,existing:plan.existing?1:0,can_commit:true,committed:confirm===true};
  }
+ let historyFence=null;
  const [table,names,ensure]=specs[module],fields=names.split(','),v=raw?.data;
  check(exact(raw,['kind','data'])&&raw.kind===module&&exact(v,fields)&&id(v.id),'invalid record fields');
  const expected=['worldbook','custom_instructions'].includes(module)?module+':'+await digestBytes(new TextEncoder().encode(JSON.stringify([v.id]))):v.id;
@@ -78,8 +81,19 @@ export async function restoreArchiveRecord(db,sessionId,manifest,module,recordId
    if(v.conversation_id){
      check(id(v.conversation_id)&&r.dependencies.length===1&&r.dependencies[0]==='chat/'+v.conversation_id,'calendar dependency missing');
      await ensureChatSchema(db);
-     const c=await db.prepare("SELECT s.state_json FROM conversations c JOIN conversation_states s ON s.conversation_id=c.id WHERE c.id=? AND c.user_id='owner' AND c.deleted_at IS NULL AND c.conversation_kind='chat'").bind(v.conversation_id).first();
-     check(c&&(!v.source_turn_id||JSON.parse(c.state_json).turns.some(t=>t.id===v.source_turn_id)),'restore related chat first');
+     const selection=await getWritableHistoryRehearsal(db,v.conversation_id);
+     if(selection){
+       if(v.source_turn_id){
+         let origin=null;try{origin=await readIncrementalTurn(db,selection.target_id,selection.target_revision,v.source_turn_id);}catch{}
+         check(origin?.turn?.id===v.source_turn_id,'restore related chat first');
+       }
+       historyFence=selectedHeadGate(selection);
+       check(await db.prepare('SELECT 1 WHERE '+historyFence.sql).bind(...historyFence.args).first(),'history source changed');
+     }else{
+       const c=await db.prepare("SELECT s.state_json FROM conversations c JOIN conversation_states s ON s.conversation_id=c.id WHERE c.id=? AND c.user_id='owner' AND c.deleted_at IS NULL AND c.conversation_kind='chat'").bind(v.conversation_id).first();
+       check(c&&(!v.source_turn_id||JSON.parse(c.state_json).turns.some(t=>t.id===v.source_turn_id)),'restore related chat first');
+       if(await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='coast_history_freeze_rehearsal'").first())historyFence={sql:"EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?) AND NOT EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal WHERE conversation_id=? AND read_side='incremental_write')",args:[v.conversation_id,c.state_json,v.conversation_id]};
+     }
    }else check(r.dependencies.length===0&&!v.source_turn_id,'calendar dependency missing');
    v.author=roles[v.author];
  }else if(module==='custom_instructions'){
@@ -103,6 +117,10 @@ export async function restoreArchiveRecord(db,sessionId,manifest,module,recordId
  const same=prior&&keys.every((k,i)=>prior[k]===v[fields[i]]);
  check(!prior||same,'target record exists with different content; never overwrite');
  if(module==='worldbook'&&!prior&&v.enabled&&v.constant_active)check((await db.prepare('SELECT COUNT(*) AS n FROM coast_worldbook_entries WHERE enabled=1 AND constant_active=1').first()).n<3,'constant worldbook capacity reached');
- if(confirm===true&&!prior)await db.batch([db.prepare('INSERT INTO '+table+' ('+keys.join(',')+') VALUES ('+keys.map(()=>'?').join(',')+')').bind(...fields.map(k=>v[k]))]);
+ if(confirm===true&&!prior){
+   const values=fields.map(k=>v[k]),slots=keys.map(()=>'?').join(',');
+   const results=await db.batch([db.prepare('INSERT INTO '+table+' ('+keys.join(',')+') '+(historyFence?'SELECT '+slots+' WHERE '+historyFence.sql:'VALUES ('+slots+')')).bind(...values,...(historyFence?.args||[]))]);
+   if(historyFence)check(results[0]?.meta?.changes===1,'history source changed; restore not committed');
+ }
  return {scope:'record_only',module,record_id:r.id,ready:prior?0:1,existing:prior?1:0,can_commit:true,committed:confirm===true};
 }

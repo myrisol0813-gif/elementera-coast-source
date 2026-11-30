@@ -1,3 +1,4 @@
+import {getWritableHistoryRehearsal,selectedHeadGate} from './chat-history-writable.js';
 import { ensureTreasureSchema,resolveTreasureSource,TREASURE_LIMITS } from './coast-vault-treasures.js';
 import { ensureMediaLabelSchema,MEDIA_LABEL_LIMIT } from './coast-vault-media-labels.js';
 import { ensureStickerLibrarySchema,verifyStickerArchiveOriginal } from './sticker-library.js';
@@ -15,6 +16,7 @@ export async function prepareArchiveVault(db,r,raw,manifest){
  const v=raw?.data,kind=raw?.kind;
  check(exact(raw,['kind','data']),'invalid vault envelope');
  let fields,table,key;
+ let historyFence=null;
  if(kind==='vault_treasures'){
    fields='id,source_key,kind,conversation_id,turn_id,message_id,source_id,role,excerpt,selections_json,notes,created_at,updated_at'.split(',');
    table='coast_vault_treasures';key='id';
@@ -25,7 +27,10 @@ export async function prepareArchiveVault(db,r,raw,manifest){
    check(r.dependencies.includes('chat/'+v.conversation_id),'missing treasure window dependency');
    await ensureChatSchema(db);
    check(await db.prepare("SELECT id FROM conversations WHERE id=? AND user_id='owner' AND deleted_at IS NULL AND conversation_kind='chat'").bind(v.conversation_id).first(),'restore owner chat first');
-   const source=await resolveTreasureSource(db,{kind:v.kind,conversation_id:v.conversation_id,source_id:v.source_id,paragraph_indices:indices.length?indices:null});
+   const selection=await getWritableHistoryRehearsal(db,v.conversation_id);
+   const source=await resolveTreasureSource(db,{kind:v.kind,conversation_id:v.conversation_id,source_id:v.source_id,paragraph_indices:indices.length?indices:null},selection);
+   if(selection)historyFence=selectedHeadGate(selection);
+   else if(await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='coast_history_freeze_rehearsal'").first())historyFence={sql:"NOT EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal WHERE conversation_id=? AND read_side='incremental_write')",args:[v.conversation_id]};
    // Historical saved excerpts can differ from the current source after edits.
    // Preserve their original bytes, but never attach them to the wrong origin.
    check(source.turnId===v.turn_id&&source.messageId===v.message_id&&source.role===v.role&&source.sourceKey===v.source_key,'treasure source metadata differs');
@@ -51,5 +56,6 @@ export async function prepareArchiveVault(db,r,raw,manifest){
  }else check(false,'unsupported vault record');
  const existing=await db.prepare('SELECT '+fields.join(',')+' FROM '+table+' WHERE '+key+'=?').bind(v[key]).first();
  check(!existing||fields.every(k=>existing[k]===v[k]),'target vault record differs; never overwrite');
- return {existing:!!existing,statements:existing?[]:[db.prepare('INSERT INTO '+table+' ('+fields.join(',')+') VALUES ('+fields.map(()=>'?').join(',')+')').bind(...fields.map(k=>v[k]))]};
+ const slots=fields.map(()=>'?').join(',');
+ return {existing:!!existing,historyFenced:!!historyFence,statements:existing?[]:[db.prepare('INSERT INTO '+table+' ('+fields.join(',')+') '+(historyFence?'SELECT '+slots+' WHERE '+historyFence.sql:'VALUES ('+slots+')')).bind(...fields.map(k=>v[k]),...(historyFence?.args||[]))]};
 }
