@@ -81,7 +81,7 @@ export async function installHistoryFreezeRehearsal(db){
     specs.push([table,'INSERT',frozen('NEW',col)],[table,'UPDATE',frozen('OLD',col)+' OR '+frozen('NEW',col)],[table,'DELETE',frozen('OLD',col)]);
   }
   for(const table of ['chat_single_runs','chat_reply_runs','dream_tide_runs']){
-    const guard=frozen('NEW','conversation_id')+(table==='chat_single_runs'?'':" AND NEW.status='running'");
+    const guard=frozen('NEW','conversation_id')+(table==='chat_single_runs'?'':" AND NEW.status='running'")+(table==='chat_reply_runs'?" AND NOT EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal WHERE conversation_id=NEW.conversation_id AND read_side='incremental_write')":"");
     specs.push([table,'INSERT',guard],[table,'UPDATE',guard]);
   }
   // Freeze the verified shadow, target, verification receipt and source binding

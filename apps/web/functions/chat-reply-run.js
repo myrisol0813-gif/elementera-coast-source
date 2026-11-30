@@ -1,3 +1,5 @@
+import {getWritableHistoryRehearsal,selectedHeadGate,readSelectedProducerState,publishSelectedProducerTurn,selectedHistoryRevision} from './chat-history-writable.js';
+import {digestBytes} from './coast-archive-v2-chunks.js';
 import {prepareLegacyHistoryWrite} from './chat-history-write-boundary.js';
 import {ensureChatSchema,normalizeState,readConversationState,readVersionedHistory,ChatStoreError} from './chat-store.js';
 
@@ -23,7 +25,9 @@ async function source(db,cid){
     WHERE c.id=? AND c.user_id='owner' AND c.deleted_at IS NULL`,cid).first();
   if(!row||!['main','radio'].includes(row.room_type)||row.source!=='coast'||row.conversation_kind!=='chat')
     fail('reply_run_window_unavailable','此窗口不支持连续回复。');
-  return {raw:row.state_json,state:normalizeState(JSON.parse(row.state_json))};
+  const selected=await getWritableHistoryRehearsal(db,cid);
+  if(selected)return {selected,state:await readSelectedProducerState(db,selected),gate:selectedHeadGate(selected)};
+  return {raw:row.state_json,state:normalizeState(JSON.parse(row.state_json)),gate:{sql:'EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)',args:[cid,row.state_json]}};
 }
 async function rowFor(db,identity){
   ids(identity.conversationId,identity.turnId,identity.userVariantId,identity.sequenceId);
@@ -43,7 +47,8 @@ function remaining(row){
 export async function acquireReplyRun(db,identity,budget,{nativePlanModel=null}={}){
   await ensureChatSchema(db);
   ids(identity.conversationId,identity.turnId,identity.userVariantId,identity.sequenceId);
-  const {raw,state}=await source(db,identity.conversationId);
+  const {raw,state,selected,gate}=await source(db,identity.conversationId);
+  if(selected&&(nativePlanModel!==null||budget.toolBudget!==0))return false;
   if(!state.context_settings.reply_sequence_enabled)return false;
   const {list}=branch(state,identity.turnId,identity.userVariantId);
   const int=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
@@ -57,10 +62,10 @@ export async function acquireReplyRun(db,identity,budget,{nativePlanModel=null}=
   const tokens=Math.min(budget.tokenBudget,cfg.reply_sequence_token_budget??budget.tokenBudget);
   if(max<1||list.some(v=>v.reply_sequence?.id===identity.sequenceId||['image_pending','image_tool_ready','sticker_tool_ready','image_saved','sticker_saved'].includes(v.finish_reason)))return false;
   return changes(await stmt(db,`INSERT OR IGNORE INTO chat_reply_runs(sequence_id,conversation_id,turn_id,user_variant_id,status,max_messages,tool_budget,token_budget,updated_at,native_plan_model)
-    SELECT ?,?,?,?,'running',?,?,?,?,? WHERE EXISTS(SELECT 1 FROM conversation_states s JOIN conversations c ON c.id=s.conversation_id WHERE s.conversation_id=? AND s.state_json=? AND c.deleted_at IS NULL)
+    SELECT ?,?,?,?,'running',?,?,?,?,? WHERE ${gate.sql} AND EXISTS(SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL)
     AND NOT EXISTS(SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND status='running')
     AND NOT EXISTS(SELECT 1 FROM chat_single_runs WHERE conversation_id=?)`,
-    identity.sequenceId,identity.conversationId,identity.turnId,identity.userVariantId,max,tools,tokens,Date.now(),nativePlanModel,identity.conversationId,raw,identity.conversationId,identity.conversationId).run());
+    identity.sequenceId,identity.conversationId,identity.turnId,identity.userVariantId,max,tools,tokens,Date.now(),nativePlanModel,...gate.args,identity.conversationId,identity.conversationId,identity.conversationId).run());
 }
 export async function reserveReplyStep(db,identity,messageId,index){
   ids(messageId);
@@ -69,27 +74,27 @@ export async function reserveReplyStep(db,identity,messageId,index){
   const prior=receipts(row);
   if(index>0&&prior.at(-1)?.continue_requested!==true)return false;
   const budget=remaining(row);if(!budget||budget.tokens<=0)return false;
-  const {raw,state}=await source(db,identity.conversationId);
+  const {state,gate}=await source(db,identity.conversationId);
   if(!state.context_settings.reply_sequence_enabled)return false;
   const {list}=branch(state,identity.turnId,identity.userVariantId);
   if(list.length>=20||prior.some(r=>r.message_id===messageId)||state.turns.some(t=>Object.values(t.assistant.variantsByUserVariant).flat().some(v=>v.id===messageId)))return false;
   const group=list.filter(v=>v.reply_sequence?.id===identity.sequenceId);
   if(group.length!==index||group.some((v,i)=>v.id!==prior[i]?.message_id||v.reply_sequence.index!==i))return false;
-  return changes(await stmt(db,`UPDATE chat_reply_runs SET pending_id=?,pending_state='reserved',native_plan_calls_json='[]',updated_at=? WHERE sequence_id=? AND status='running' AND pending_id IS NULL AND receipts_json=? AND EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)`,
-    messageId,Date.now(),identity.sequenceId,row.receipts_json,identity.conversationId,raw).run());
+  return changes(await stmt(db,`UPDATE chat_reply_runs SET pending_id=?,pending_state='reserved',native_plan_calls_json='[]',updated_at=? WHERE sequence_id=? AND status='running' AND pending_id IS NULL AND receipts_json=? AND ${gate.sql}`,
+    messageId,Date.now(),identity.sequenceId,row.receipts_json,...gate.args).run());
 }
 export async function claimReplyStep(db,identity,messageId){
   ids(messageId);
   const row=await rowFor(db,identity);
   if(!row||row.status!=='running'||row.pending_id!==messageId||row.pending_state!=='reserved')return null;
   const budget=remaining(row);if(!budget||budget.tokens<=0)return null;
-  const {raw,state}=await source(db,identity.conversationId);
+  const {state,gate}=await source(db,identity.conversationId);
   if(!state.context_settings.reply_sequence_enabled)return null;
   const {list}=branch(state,identity.turnId,identity.userVariantId);
   const index=receipts(row).length;
   if(list.length>=20)return null;
-  const changed=await stmt(db,`UPDATE chat_reply_runs SET pending_state='claimed',updated_at=? WHERE sequence_id=? AND status='running' AND pending_id=? AND pending_state='reserved' AND EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)`,
-    Date.now(),identity.sequenceId,messageId,identity.conversationId,raw).run();
+  const changed=await stmt(db,`UPDATE chat_reply_runs SET pending_state='claimed',updated_at=? WHERE sequence_id=? AND status='running' AND pending_id=? AND pending_state='reserved' AND ${gate.sql}`,
+    Date.now(),identity.sequenceId,messageId,...gate.args).run();
   if(!changes(changed))return null;
   return {index,mayContinue:index+1<row.max_messages&&list.length+1<20,toolBudget:budget.tools,tokenBudget:budget.tokens,
     previous:list.filter(v=>v.reply_sequence?.id===identity.sequenceId).map(v=>({id:v.id,content:v.content,...(v.attachments?.length?{attachments:v.attachments}: {})}))};
@@ -120,7 +125,8 @@ export async function reserveReplyMedia(db,identity,messageId,modelId,{image=fal
   if(!image&&!sticker)return false;
   const row=await rowFor(db,identity);
   if(!row||row.status!=='running'||row.pending_id!==messageId||row.pending_state!=='claimed')return false;
-  const {raw,state}=await source(db,identity.conversationId);
+  const {raw,state,selected}=await source(db,identity.conversationId);
+  if(selected)return false;
   const {turn,key,list}=branch(state,identity.turnId,identity.userVariantId);
   if(!state.context_settings.reply_sequence_enabled||list.length>=20||state.turns.some(t=>[...t.user.variants,...Object.values(t.assistant.variantsByUserVariant).flat()].some(v=>v.id===messageId)))return false;
   if(sticker&&!image&&!state.context_settings.sticker_send_enabled&&!state.context_settings.sticker_add_enabled)return false;
@@ -134,7 +140,7 @@ export async function commitReplyStep(db,identity,messageId,variant,receipt){
   ids(messageId);
   const row=await rowFor(db,identity);
   if(!row||row.status!=='running'||row.pending_id!==messageId||row.pending_state!=='claimed')return null;
-  const {raw,state}=await source(db,identity.conversationId);
+  const {raw,state,selected}=await source(db,identity.conversationId);
   const {turn,key,list}=branch(state,identity.turnId,identity.userVariantId);
   const prior=receipts(row),index=prior.length,budget=remaining(row);
   const slotIndex=list.findIndex(v=>v.id===messageId);
@@ -152,7 +158,20 @@ export async function commitReplyStep(db,identity,messageId,variant,receipt){
   turn.assistant.activeByUserVariant[key]=slot?slotIndex:list.length;
   const stamp=Date.now();
   state.updated_at=new Date(stamp).toISOString();
-  const newRaw=JSON.stringify(normalizeState(state)),newReceipts=JSON.stringify([...prior,record]);
+  const normalized=normalizeState(state),newRaw=JSON.stringify(normalized),newReceipts=JSON.stringify([...prior,record]);
+  if(selected){
+    // This first producer path is text-only, no native plan or media effects.
+    if(slot||row.native_plan_model||calls!==0||variant.attachments?.length||variant.voice_ids?.length||variant.desk_slip)return null;
+    const normalizedTurn=normalized.turns.find(t=>t.id===identity.turnId);
+    // Never silently drop metadata on other turns in a single-turn commit.
+    if(state.turns.some(t=>t.id!==identity.turnId&&JSON.stringify(t)!==JSON.stringify(normalized.turns.find(n=>n.id===t.id))))return null;
+    const admission="EXISTS(SELECT 1 FROM chat_reply_runs WHERE sequence_id=? AND conversation_id=? AND status='running' AND pending_id=? AND pending_state='claimed' AND receipts_json=? AND native_plan_calls_json=?)";
+    const args=[identity.sequenceId,identity.conversationId,messageId,row.receipts_json,row.native_plan_calls_json];
+    const operationId='reply-'+await digestBytes(new TextEncoder().encode(JSON.stringify([identity.sequenceId,messageId])));
+    await publishSelectedProducerTurn(db,selected,{operationId,turn:normalizedTurn,admissionSql:admission,admissionArgs:args,
+      effects:({gateSql,gateArgs})=>[{statement:stmt(db,"UPDATE chat_reply_runs SET pending_id=NULL,pending_state=NULL,receipts_json=?,updated_at=? WHERE sequence_id=? AND conversation_id=? AND status='running' AND pending_id=? AND pending_state='claimed' AND receipts_json=? AND native_plan_calls_json=? AND "+gateSql,newReceipts,stamp,...args,...gateArgs),expectedChanges:1}]});
+    return {id:messageId,content:variant.content,receipt:record};
+  }
   // Both writes run in one D1 transaction. The ledger advance requires the
   // exact new canonical history, while the history requires the claimed step.
   const result=await db.batch([
@@ -173,10 +192,11 @@ export async function settleReplyRun(db,identity,status,{expectedUpdatedAt=null}
   // callable after settlement. Preserve an interrupted picture on its own
   // exact message ID; no continuation or organizer receipt is fabricated.
   if(row.pending_id){
-    const {raw,state}=await source(db,identity.conversationId);
+    const {raw,state,selected}=await source(db,identity.conversationId);
     const {turn,key,list}=branch(state,identity.turnId,identity.userVariantId);
     const i=list.findIndex(v=>v.id===row.pending_id);
     const slot=list[i];
+    if(selected&&slot&&!slot.reply_sequence)fail('history_authority_unavailable','分段媒体收尾尚未接入。');
     if(slot&&!slot.reply_sequence&&['image_tool_ready','sticker_tool_ready','image_pending','image_saved','sticker_saved','image_failed'].includes(slot.finish_reason)){
       const originals=(slot.attachments||[]).filter(a=>a.image_generation?.message_id===slot.id||a.sticker_delivery?.message_id===slot.id);
       if(originals.length||['image_pending','image_failed'].includes(slot.finish_reason)){
@@ -296,12 +316,14 @@ export async function executeDurableReplyRun(db,identity,budget,{invoke,emit=()=
       if(!claim){status='reservation_lost';break;}
       if(signal?.aborted){status='cancelled';break;}
       emit('reply_begin',{message_id:messageId,index});
-      const state=await readConversationState(db,identity.conversationId);
+      const selection=await getWritableHistoryRehearsal(db,identity.conversationId);
+      const state=selection?await readSelectedProducerState(db,selection):await readConversationState(db,identity.conversationId);
       const result=await withClaimHeartbeat(db,identity,messageId,()=>invoke({identity,messageId,...claim,state,signal},chunk=>emit('reply_delta',{message_id:messageId,content:chunk})));
       const committed=await commitReplyStep(db,identity,messageId,result.variant,result.receipt);
       if(!committed)fail('reply_commit_unconfirmed','回复未确认写入；不会重放。');
       saved++;
-      emit('reply_committed',{message_id:messageId,index,history:await readVersionedHistory(db,identity.conversationId)});
+      const committedSelection=await getWritableHistoryRehearsal(db,identity.conversationId);
+      emit('reply_committed',{message_id:messageId,index,history:committedSelection?{read_only:true,complete:false,history_revision:await selectedHistoryRevision(committedSelection)}:await readVersionedHistory(db,identity.conversationId)});
       if(signal?.aborted){status='cancelled';break;}
       if(!committed.receipt.continue_requested)break;
       if(!claim.mayContinue){status='limit_reached';break;}
@@ -318,7 +340,8 @@ export async function claimReplyRunSoil(db,conversationId,sequenceId,tailId,{nat
   await ensureChatSchema(db);ids(conversationId,sequenceId,tailId);
   const row=await stmt(db,'SELECT * FROM chat_reply_runs WHERE conversation_id=? AND sequence_id=?',conversationId,sequenceId).first();
   if(!row||row.status==='running'||row.soil_state||receipts(row).at(-1)?.message_id!==tailId||(row.native_plan_model||null)!==nativePlanModel)return false;
-  const {raw,state}=await source(db,conversationId);
+  const {raw,state,selected}=await source(db,conversationId);
+  if(selected)return false;
   const {turn,key,list}=branch(state,row.turn_id,row.user_variant_id);
   const group=list.filter(v=>v.reply_sequence?.id===sequenceId);
   const records=receipts(row);

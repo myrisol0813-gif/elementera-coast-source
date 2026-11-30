@@ -1,7 +1,7 @@
 // Explicit disposable writable cutover. Never initialized by normal routes.
 import {digestBytes} from './coast-archive-v2-chunks.js';
 import {ChatStoreError,readTurnWriteReceipt} from './chat-store.js';
-import {describeIncrementalOperation,stageIncrementalManifest,stageIncrementalPart,publishIncrementalOperation,readIncrementalTurn} from './chat-history-incremental.js';
+import {describeIncrementalOperation,stageIncrementalManifest,stageIncrementalPart,publishIncrementalOperation,readIncrementalTurn,readIncrementalOrdinalPage} from './chat-history-incremental.js';
 const enc=new TextEncoder(),id=x=>typeof x==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(x);
 const fail=(type,message,status=409)=>{throw new ChatStoreError(type,message,status);};
 const invalid=()=>fail('invalid_history_operation','轮次操作参数无效。',400);
@@ -38,7 +38,7 @@ export async function writeSelectedHistoryTurn(db,selected,input){
       for(let i=0;i<manifest.partHashes.length;i++)await stageIncrementalPart(db,selected.target_id,opId,i,raw.subarray(i*size,(i+1)*size));
     }
     const receipt=await publishIncrementalOperation(db,selected.target_id,opId,{
-      includeCommitOutcome:true,admissionSql:selectionGuard,admissionArgs:[selected.conversation_id,selected.token,selected.selection_epoch,base],
+      includeCommitOutcome:true,admissionSql:selectionGuard+" AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running')",admissionArgs:[selected.conversation_id,selected.token,selected.selection_epoch,base,selected.conversation_id],
       effects:({revision,gateSql,gateArgs})=>[{statement:db.prepare("UPDATE coast_history_freeze_rehearsal SET target_revision=? WHERE conversation_id=? AND token=? AND selection_epoch=? AND read_side='incremental_write' AND target_revision=? AND "+gateSql).bind(revision,selected.conversation_id,selected.token,selected.selection_epoch,base,...gateArgs),expectedChanges:1}]
     });
     return {operation_id:input.operation_id,base_revision:input.base_revision,history_revision:await selectedHistoryRevision(selected,receipt.revision),replayed:receipt.replayed};
@@ -46,4 +46,37 @@ export async function writeSelectedHistoryTurn(db,selected,input){
     if(error?.message==='incremental_operation_id_reused')fail('history_operation_reused','操作标识已用于不同内容。');
     fail('history_changed','分段历史写入未确认，请重新读取。');
   }
+}
+
+ // Trusted internal producers share the same selected-head publication gate.
+ // SQL predicates/effects must originate from a server-side business module.
+export function selectedHeadGate(s){
+  return {sql:"EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal f JOIN coast_history_inc_heads h ON h.conversation_id=f.target_id AND h.revision=f.target_revision WHERE f.conversation_id=? AND f.token=? AND f.selection_epoch=? AND f.read_side='incremental_write' AND f.target_revision=?)",args:[s.conversation_id,s.token,s.selection_epoch,s.target_revision]};
+}
+export async function readSelectedProducerState(db,s){
+  const header=await db.prepare("SELECT header_json,header_sha256 FROM coast_history_migration_runs WHERE migration_id=? AND target_id=? AND source_revision=? AND complete=1 AND cancelled=0").bind(s.migration_id,s.target_id,s.source_revision).first();
+  if(!header||await digestBytes(enc.encode(header.header_json))!==header.header_sha256)fail('history_changed','分段头部未确认。');
+  const turns=[];let before=null,total=null;
+  do{
+    const page=await readIncrementalOrdinalPage(db,s.target_id,{revision:s.target_revision,before,limit:100});
+    total??=page.total_turns;
+    if(total!==page.total_turns)fail('history_changed','分段目录已变化。');
+    const part=[];
+    for(const m of page.turns)part.push((await readIncrementalTurn(db,s.target_id,s.target_revision,m.turn_id)).turn);
+    turns.unshift(...part);before=page.next_before;
+  }while(before!==null);
+  const gate=selectedHeadGate(s);
+  if(turns.length!==total||!await db.prepare('SELECT 1 WHERE '+gate.sql).bind(...gate.args).first())fail('history_changed','分段版本已变化。');
+  return {...JSON.parse(header.header_json),turns};
+}
+export async function publishSelectedProducerTurn(db,s,{operationId,turn,admissionSql,admissionArgs,effects}){
+  const gate=selectedHeadGate(s);
+  const manifest=await describeIncrementalOperation({operationId,baseRevision:s.target_revision,kind:'replace',turnId:turn.id,turn});
+  await stageIncrementalManifest(db,s.target_id,manifest);
+  const raw=enc.encode(JSON.stringify(turn)),size=256*1024;
+  for(let i=0;i<manifest.partHashes.length;i++)await stageIncrementalPart(db,s.target_id,operationId,i,raw.subarray(i*size,(i+1)*size));
+  return publishIncrementalOperation(db,s.target_id,operationId,{
+    includeCommitOutcome:true,admissionSql:gate.sql+' AND ('+admissionSql+')',admissionArgs:[...gate.args,...admissionArgs],
+    effects:ctx=>[...effects(ctx),{statement:db.prepare("UPDATE coast_history_freeze_rehearsal SET target_revision=? WHERE conversation_id=? AND token=? AND selection_epoch=? AND read_side='incremental_write' AND target_revision=? AND "+ctx.gateSql).bind(ctx.revision,s.conversation_id,s.token,s.selection_epoch,s.target_revision,...ctx.gateArgs),expectedChanges:1}]
+  });
 }

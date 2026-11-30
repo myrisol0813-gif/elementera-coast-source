@@ -1,3 +1,5 @@
+import {executeDurableReplyRun} from '../functions/chat-reply-run.js';
+import {getWritableHistoryRehearsal,readSelectedProducerState} from '../functions/chat-history-writable.js';
 import {restoreLegacyHistoryRehearsal} from '../functions/chat-history-rollback.js';
 import {routeChatApi} from '../functions/chat-router.js';
 // Independent workerd/Miniflare D1 integration. No production credentials.
@@ -171,6 +173,40 @@ try{
     await assert.rejects(()=>writeConversationState(db,cv.id,{...afterDelete.state,turns:[...afterDelete.state.turns,failTurn]},{baseRevision:afterDelete.revision}),/runtime_full_rollback/);
     assert.deepEqual(await sql('SELECT state_json,updated_at FROM conversation_states WHERE conversation_id=?',cv.id).first(),fullRaw);
   }finally{await db.prepare('DROP TRIGGER coast_runtime_full_fail').run();}
+
+
+  // Actual continuous-reply runner on the selected authority (text only).
+  const replyCv=await createConversation(db,'Segmented text reply','main');
+  const replyBase=await readConversationState(db,replyCv.id,{withRevision:true});
+  const replyTurn=normalizeState({turns:[{id:'seg-reply-turn',user:{variants:[{id:'seg-reply-user',content:'hello'}]},assistant:{variantsByUserVariant:{0:[]}}}]}).turns[0];
+  await writeConversationState(db,replyCv.id,{...replyBase.state,context_settings:{...replyBase.state.context_settings,reply_sequence_enabled:true,reply_sequence_max_messages:2},turns:[replyTurn]},{baseRevision:replyBase.revision});
+  const replySaved=await readConversationState(db,replyCv.id,{withRevision:true});
+  const replyArgs={conversationId:replyCv.id,expectedRevision:replySaved.revision,migrationId:'runtime-copy-reply'};
+  const replySource=await captureLegacyHistoryForRehearsal(db,replyArgs),replyBound=await beginBoundHistoryCutoverRehearsal(db,replyArgs);
+  for(const t of replyBound.plan.turns)for(let k=0;k<t.parts;k++)await stageHistoryShadowPart(db,replyBound.shadow_id,replySource.raw,t.position,k);
+  await verifyHistoryShadow(db,replyBound.shadow_id,replySource.raw);
+  await beginHistoryMigrationRehearsal(db,{migrationId:replyArgs.migrationId,sourceId:replyBound.shadow_id,sourceRevision:replySource.revision});
+  for(let k=0;k<=1;k++)await stepHistoryMigrationRehearsal(db,replyArgs.migrationId);
+  await beginHistoryMigrationVerification(db,replyArgs.migrationId);
+  for(let k=0;k<=1;k++)await stepHistoryMigrationVerification(db,replyArgs.migrationId);
+  const rf=await acquireHistoryFreezeRehearsal(db,replyArgs);
+  const rr=await selectFrozenHistoryReadSide(db,{conversationId:replyCv.id,token:rf.token,selectionEpoch:rf.selection_epoch},'incremental');
+  await beginWritableHistoryRehearsal(db,{conversationId:replyCv.id,token:rf.token,selectionEpoch:rr.selection_epoch});
+  const ri={conversationId:replyCv.id,turnId:replyTurn.id,userVariantId:'seg-reply-user',sequenceId:'seg-reply-seq'};
+  let count=0;
+  const run=await executeDurableReplyRun(db,ri,{maxMessages:2,toolBudget:0,tokenBudget:200},{
+    newMessageId:()=> 'seg-reply-'+(++count),
+    invoke:async({messageId,index,previous})=>{
+      assert.equal(previous.length,index);
+      return {variant:{id:messageId,content:'reply '+index,created_at:new Date().toISOString(),finish_reason:'stop'},receipt:{tool_calls:0,total_tokens:10,continue_requested:index===0}};
+    }
+  });
+  assert.equal(run.saved,2);
+  const rs=await getWritableHistoryRehearsal(db,replyCv.id);
+  const latest=await readSelectedProducerState(db,rs);
+  assert.deepEqual(latest.turns[0].assistant.variantsByUserVariant['0'].map(v=>v.id),['seg-reply-1','seg-reply-2']);
+  assert.equal(JSON.parse((await sql('SELECT receipts_json FROM chat_reply_runs WHERE sequence_id=?',ri.sequenceId).first()).receipts_json).length,2);
+  assert.equal((await sql('SELECT state_json FROM conversation_states WHERE conversation_id=?',replyCv.id).first()).state_json,replySource.raw);
 
   // Exercise the actual legacy-authority turn operation, not the isolated
   // incremental prototype. Two operations share a revision; only one may win.

@@ -56,9 +56,9 @@ export async function restoreLegacyHistoryRehearsal(db,args){
     q(db,`INSERT INTO coast_history_rollback_receipts(token,conversation_id,target_revision,legacy_revision)
       SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal f JOIN coast_history_inc_heads h ON h.conversation_id=f.target_id AND h.revision=f.target_revision
       WHERE f.token=? AND f.conversation_id=? AND f.selection_epoch=? AND f.target_id=? AND f.target_revision=? AND f.read_side='incremental_write')
-      AND EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)
+      AND EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?) AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running')
       AND NOT EXISTS(SELECT 1 FROM coast_history_write_receipts r JOIN json_each(?) j ON r.operation_id=json_extract(j.value,'$.id') WHERE r.conversation_id=?)
-      AND NOT EXISTS(SELECT 1 FROM coast_history_write_identities a JOIN coast_history_inc_message_ids b ON a.message_id=b.message_id WHERE a.conversation_id=? AND b.conversation_id=? AND (a.turn_id<>b.turn_id OR a.role<>b.role OR a.parent_id<>b.parent_id))`,...ga,token,cid,s.selection_epoch,target,rev,cid,old.state_json,encoded,cid,cid,target),
+      AND NOT EXISTS(SELECT 1 FROM coast_history_write_identities a JOIN coast_history_inc_message_ids b ON a.message_id=b.message_id WHERE a.conversation_id=? AND b.conversation_id=? AND (a.turn_id<>b.turn_id OR a.role<>b.role OR a.parent_id<>b.parent_id))`,...ga,token,cid,s.selection_epoch,target,rev,cid,old.state_json,cid,encoded,cid,cid,target),
     q(db,"DELETE FROM coast_history_freeze_rehearsal WHERE token=? AND conversation_id=? AND selection_epoch=? AND target_revision=? AND read_side='incremental_write' AND "+gate,token,cid,s.selection_epoch,rev,...ga),
     requireChanges(1),
     q(db,'UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=? AND '+gate,raw,stamp,cid,old.state_json,...ga),
