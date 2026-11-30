@@ -1,4 +1,5 @@
-import { readConversationState, sanitizeId } from './chat-store.js';
+import { readConversationState, sanitizeId,getConversation } from './chat-store.js';
+import {isArchivedWindow,listArchivedVoiceMetadata,readArchivedVoice} from './chat-history-archive-attachments.js';
 import { prepareAutonomousRecord } from './dream-tide-write-fence.js';
 
 export const VOICE_LIMITS = Object.freeze({ text_chars: 2400, clips_per_message: 12, paragraphs_per_clip: 40, audio_bytes: 4 * 1024 * 1024 });
@@ -71,21 +72,27 @@ function meta(row) {
     message_id: row.message_id, source: row.source, model_label: row.model_label,
     voice_id: row.voice_id, text: row.text, audio_bytes: row.audio_bytes,
     created_at: row.created_at,
+    ...(row.original_id?{original_id:row.original_id,archive_read_only:true}:{}),
     audio_url: `/api/voice/clips/${encodeURIComponent(row.id)}/audio`,
   };
 }
 export async function listVoiceClips(db, conversationId) {
   await ensureVoiceSchema(db);
-  await readConversationState(db, conversationId);
+  await getConversation(db, conversationId);
+  if(await isArchivedWindow(db,conversationId))return (await listArchivedVoiceMetadata(db,conversationId)).map(meta);
   const result = await db.prepare('SELECT * FROM coast_voice_clips WHERE conversation_id = ? ORDER BY created_at ASC')
     .bind(conversationId).all();
   return (result.results || []).map(meta);
 }
 export async function voiceClipAudio(db, id) {
   await ensureVoiceSchema(db);
+  let archived;
+  try{archived=await readArchivedVoice(db,id);}catch{throw new VoiceClipError('clip_corrupt','归档语音原件校验失败。',409);}
+  if(archived){const bytes=new Uint8Array(archived.descriptor.size);let at=0;for(const chunk of archived.chunks){bytes.set(chunk,at);at+=chunk.length;}return bytes;}
   const row = await db.prepare('SELECT * FROM coast_voice_clips WHERE id = ?').bind(id).first();
   if (!row) throw new VoiceClipError('clip_not_found', '这段语音不存在。', 404);
-  await readConversationState(db, row.conversation_id);
+  await getConversation(db,row.conversation_id);
+  if(await isArchivedWindow(db,row.conversation_id))throw new VoiceClipError('clip_not_found','这段语音不存在。',404);
   const chunks = (await db.prepare('SELECT body_b64 FROM coast_voice_chunks WHERE clip_id = ? ORDER BY chunk_index ASC').bind(id).all()).results || [];
   const bytes = new Uint8Array(row.audio_bytes);
   let at = 0;
@@ -106,6 +113,7 @@ export async function generateVoiceClip(db, env, input, context = {}, fetchVoice
   await ensureVoiceSchema(db);
   const conversationId = sanitizeId(input.conversation_id || context.conversation_id || '', 'conversation');
   if (!input.conversation_id && !context.conversation_id) throw new VoiceClipError('conversation_required', '必须提供对应的海岸聊天窗口。');
+  if(await isArchivedWindow(db,conversationId))throw new VoiceClipError('archive_window_read_only','归档恢复窗口仅供阅读。',409);
   const messageId = String(input.message_id || '').trim();
   const source = messageId
     ? await sourceText(db, conversationId, messageId, input.paragraph_indices)
