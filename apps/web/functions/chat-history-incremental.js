@@ -9,7 +9,7 @@ const asBytes=x=>x instanceof ArrayBuffer?new Uint8Array(x):ArrayBuffer.isView(x
 const MAX_TURN_BYTES=16*1024*1024, MAX_IDS_BYTES=128*1024;
 export const INCREMENTAL_REHEARSAL_LIMITS={turn_bytes:MAX_TURN_BYTES,message_ids_bytes:MAX_IDS_BYTES,part_bytes:HISTORY_SEGMENT_BYTES};
 const q=(db,sql,...args)=>db.prepare(sql).bind(...args);
-async function schema(db){
+export async function ensureIncrementalSchema(db){
   for(const sql of [
     'CREATE TABLE IF NOT EXISTS coast_history_inc_heads (conversation_id TEXT PRIMARY KEY, revision TEXT NOT NULL, next_position INTEGER NOT NULL)',
     'CREATE TABLE IF NOT EXISTS coast_history_inc_ops (conversation_id TEXT NOT NULL, op_id TEXT NOT NULL, base_revision TEXT NOT NULL, kind TEXT NOT NULL, turn_id TEXT NOT NULL, byte_length INTEGER NOT NULL, sha256 TEXT NOT NULL, part_count INTEGER NOT NULL, message_ids TEXT NOT NULL, part_hashes TEXT NOT NULL, published_revision TEXT, prune_started INTEGER NOT NULL DEFAULT 0, pruned INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(conversation_id,op_id))',
@@ -19,7 +19,7 @@ async function schema(db){
   ])await db.prepare(sql).run();
 }
 export async function beginIncrementalRehearsal(db,id,{migrationId=null,archiveSessionId=null}={}){
-  check(identity(id),'invalid_incremental_id');await schema(db);
+  check(identity(id),'invalid_incremental_id');await ensureIncrementalSchema(db);
   if(migrationId!==null){
     check(identity(migrationId),'invalid_migration_identity');
     await q(db,'INSERT OR IGNORE INTO coast_history_inc_heads(conversation_id,revision,next_position) SELECT ?,?,0 WHERE EXISTS(SELECT 1 FROM coast_history_migration_runs WHERE migration_id=? AND target_id=? AND cancelled=0)',id,crypto.randomUUID(),migrationId,id).run();

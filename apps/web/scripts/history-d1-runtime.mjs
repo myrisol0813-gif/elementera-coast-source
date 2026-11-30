@@ -713,7 +713,15 @@ try{
       if(rebuilt)assert.equal(next.target_id,rebuilt.target_id);
       rebuilt=next;
     }
+    assert.equal(rebuilt.verified_turns,1);
+    while(!rebuilt.isolated_restored){
+      const response=await rebuild();assert.equal(response.status,200,await response.clone().text());
+      const next=await response.json();assert.equal(next.target_id,rebuilt.target_id);
+      assert.equal(next.checked_turns,header.total_turns);assert.equal(next.verified_turns,rebuilt.verified_turns+1);
+      rebuilt=next;
+    }
     assert.equal(rebuilt.isolated_restored,true);
+    assert.equal(rebuilt.verified_turns,header.total_turns);
     assert.equal((await (await rebuild()).json()).target_id,rebuilt.target_id);
     assert.equal(await sql('SELECT id FROM conversations WHERE id=?',rebuilt.target_id).first(),null);
     const isolated=await sql('SELECT revision,next_position FROM coast_history_inc_heads WHERE conversation_id=?',rebuilt.target_id).first();

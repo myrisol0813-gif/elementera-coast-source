@@ -1,7 +1,7 @@
 // Native segmented archive rehearsal. Content verification only; no live
 // publication or claim of complete operational-ledger recovery.
 import {getWritableHistoryRehearsal,selectedHeadGate,selectedHistoryRevision,selectedHistoryUpdatedAt} from './chat-history-writable.js';
-import {readIncrementalOrdinalPage,describeIncrementalOperation,beginIncrementalRehearsal,stageIncrementalManifest,stageIncrementalPart,publishIncrementalOperation,readIncrementalTurn} from './chat-history-incremental.js';
+import {readIncrementalOrdinalPage,describeIncrementalOperation,beginIncrementalRehearsal,ensureIncrementalSchema,stageIncrementalManifest,stageIncrementalPart,publishIncrementalOperation,readIncrementalTurn} from './chat-history-incremental.js';
 import {readDreamArchive} from './dream-tide-archive.js';
 import {digestBytes,stageVerifiedObject} from './coast-archive-v2-chunks.js';
 import {validateArchiveManifest} from './coast-archive-v2-manifest.js';
@@ -117,12 +117,8 @@ export async function stepSegmentedArchiveRestore(db,sessionId,manifest,cid){
   check(checked,'complete step verification first');
   const size=v.turns.reduce((n,t)=>n+t.byte_length,0);
   check(size===checked.bytes&&size<=64*1024*1024,'isolated target exceeds 64 MiB capacity',413);
-  await db.prepare("CREATE TABLE IF NOT EXISTS coast_archive_segmented_targets(session_id TEXT NOT NULL,conversation_id TEXT NOT NULL,manifest_sha TEXT NOT NULL,root_hash TEXT NOT NULL,target_id TEXT NOT NULL UNIQUE,reserved_bytes INTEGER NOT NULL,verified_positions INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(session_id,conversation_id),FOREIGN KEY(session_id) REFERENCES coast_archive_sessions(id) ON DELETE CASCADE)").run();
-  // Initialize the actual storage schema without allocating a head: the
-  // target ID is reserved and the normal initializer rejects this namespace.
-  // Install cleanup only after the tables exist (including on fresh imports).
-  // The initializer below creates tables even when its reservation is absent.
-  try{await beginIncrementalRehearsal(db,'archive-restore-schema-only',{archiveSessionId:sessionId});}catch(e){if(e.message!=='incremental_initialization_unconfirmed')throw e;}
+  await db.prepare("CREATE TABLE IF NOT EXISTS coast_archive_segmented_targets(session_id TEXT NOT NULL,conversation_id TEXT NOT NULL,manifest_sha TEXT NOT NULL,root_hash TEXT NOT NULL,target_id TEXT NOT NULL UNIQUE,reserved_bytes INTEGER NOT NULL,verified_positions INTEGER NOT NULL DEFAULT 0,readback_position INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(session_id,conversation_id),FOREIGN KEY(session_id) REFERENCES coast_archive_sessions(id) ON DELETE CASCADE)").run();
+  await ensureIncrementalSchema(db);
   const cleanup=['parts','ops','turns','message_ids','heads'].map(t=>"DELETE FROM coast_history_inc_"+t+" WHERE conversation_id IN (SELECT target_id FROM coast_archive_segmented_targets WHERE session_id=OLD.id);").join(' ');
   await db.prepare("CREATE TRIGGER IF NOT EXISTS coast_archive_segmented_target_cleanup BEFORE DELETE ON coast_archive_sessions BEGIN "+cleanup+" END").run();
   const live="EXISTS(SELECT 1 FROM coast_archive_sessions s WHERE s.id=? AND s.expires_at>?)";
@@ -150,10 +146,20 @@ export async function stepSegmentedArchiveRestore(db,sessionId,manifest,cid){
     row=await load();head=await beginIncrementalRehearsal(db,row.target_id,{archiveSessionId:sessionId});
   }
   check(row&&head.next_position===row.verified_positions&&head.next_position<=v.total_turns,'isolated target cursor changed');
-  const complete=head.next_position===v.total_turns;
+  // Reconstruction and independent final readback have separate cursors.
+  // A lost response after append must not bypass the final verification.
+  if(head.next_position===v.total_turns&&row.readback_position<v.total_turns){
+    const position=row.readback_position,t=v.turns[position];
+    const restored=await readIncrementalTurn(db,row.target_id,head.revision,t.turn_id);
+    check(restored.position===position&&await digestBytes(enc.encode(JSON.stringify(restored.turn)))===t.sha256,'isolated target independent readback mismatch');
+    const result=await db.prepare("UPDATE coast_archive_segmented_targets SET readback_position=readback_position+1 WHERE session_id=? AND conversation_id=? AND target_id=? AND manifest_sha=? AND root_hash=? AND readback_position=? AND verified_positions=? AND "+live+" AND EXISTS(SELECT 1 FROM coast_history_inc_heads WHERE conversation_id=? AND revision=? AND next_position=?)").bind(sessionId,cid,row.target_id,fingerprint,root.record_object,position,v.total_turns,sessionId,Date.now(),row.target_id,head.revision,v.total_turns).run();
+    check(result.meta?.changes===1,'isolated target readback cursor changed');
+    row=await load();check(row,'isolated target session expired');
+  }
+  const complete=head.next_position===v.total_turns&&row.readback_position===v.total_turns;
   if(complete){
     const count=await db.prepare('SELECT COUNT(*) AS n FROM coast_history_inc_message_ids WHERE conversation_id=?').bind(row.target_id).first();
     check(count.n===checked.messages,'isolated target message count mismatch');
   }
-  return {conversation_id:cid,target_id:row.target_id,checked_turns:head.next_position,total_turns:v.total_turns,isolated_restored:complete,can_commit:false,scope:'segmented_content_only',reason:'live_restore_and_operational_ledgers_not_supported'};
+  return {conversation_id:cid,target_id:row.target_id,checked_turns:head.next_position,verified_turns:row.readback_position,total_turns:v.total_turns,isolated_restored:complete,can_commit:false,scope:'segmented_content_only',reason:'live_restore_and_operational_ledgers_not_supported'};
 }
