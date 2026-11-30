@@ -91,7 +91,7 @@ export async function installHistoryFreezeRehearsal(db){
     ...['roots','turns','parts','verified'].map(t=>['coast_history_shadow_'+t,'conversation_id','shadow_id']),
     ...['heads','ops','parts','turns','message_ids'].map(t=>['coast_history_inc_'+t,'conversation_id','target_id'])
   ]){
-    const blocked=side=>'EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal f WHERE f.'+field+'='+side+'.'+col+')';
+    const blocked=side=>'EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal f WHERE f.'+field+'='+side+'.'+col+(field==='target_id'?" AND f.read_side<>'incremental_write'":'')+')';
     specs.push([table,'INSERT',blocked('NEW')],[table,'UPDATE',blocked('OLD')+' OR '+blocked('NEW')],[table,'DELETE',blocked('OLD')]);
   }
   // A failed statement rolls back its containing D1 batch.
@@ -184,4 +184,17 @@ export async function readFrozenHistoryTurn(db,args,turnId){
   }
   await selectedFreeze(db,args);
   return {selection_epoch:row.selection_epoch,read_side:row.read_side,position:result.position,turn:result.turn,rehearsal_only:true,read_only:true};
+}
+
+ // Explicit disposable rehearsal transition. The old source stays frozen;
+ // a changed target cannot be selected back to legacy by the read-only API.
+export async function beginWritableHistoryRehearsal(db,args){
+  const row=await selectedFreeze(db,args);
+  check(row.read_side==='incremental','cutover_selection_changed');
+  const verified=await inspectHistoryCutoverCandidate(db,{conversationId:row.conversation_id,expectedRevision:row.source_revision,migrationId:row.migration_id});
+  check(verified.target_id===row.target_id&&verified.target_revision===row.target_revision,'cutover_candidate_changed');
+  const epoch=crypto.randomUUID();
+  const result=await db.prepare("UPDATE coast_history_freeze_rehearsal SET read_side='incremental_write',selection_epoch=? WHERE conversation_id=? AND token=? AND selection_epoch=? AND read_side='incremental' AND target_revision=?").bind(epoch,row.conversation_id,row.token,row.selection_epoch,row.target_revision).run();
+  check(result.meta?.changes===1,'cutover_selection_changed');
+  return {conversation_id:row.conversation_id,selection_epoch:epoch,rehearsal_only:true,read_side:'incremental_write'};
 }

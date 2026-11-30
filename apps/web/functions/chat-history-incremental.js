@@ -140,7 +140,7 @@ export async function publishIncrementalOperation(db,id,operationId,{admissionSq
   const target=append?'NOT EXISTS(SELECT 1 FROM coast_history_inc_turns WHERE conversation_id=? AND turn_id=?)':'EXISTS(SELECT 1 FROM coast_history_inc_turns WHERE conversation_id=? AND turn_id=? AND deleted=0)';
   const gate='EXISTS(SELECT 1 FROM coast_history_inc_heads WHERE conversation_id=? AND revision=?)';
   const stmts=[
-    q(db,'UPDATE coast_history_inc_heads SET revision=?,next_position=next_position+? WHERE conversation_id=? AND revision=? AND '+target+' AND EXISTS(SELECT 1 FROM coast_history_inc_ops WHERE conversation_id=? AND op_id=? AND published_revision IS NULL AND prune_started=0) AND NOT EXISTS(SELECT 1 FROM json_each(?) j JOIN coast_history_inc_message_ids m ON m.conversation_id=? AND m.message_id=json_extract(j.value,\'$.id\') WHERE m.turn_id<>? OR m.role<>json_extract(j.value,\'$.role\') OR m.parent_id<>json_extract(j.value,\'$.parent_id\'))'+admission,revision,append?1:0,id,row.base_revision,id,row.turn_id,id,operationId,row.message_ids,id,row.turn_id,...admissionArgs)
+    q(db,'UPDATE coast_history_inc_heads SET revision=?,next_position=next_position+? WHERE conversation_id=? AND revision=? AND '+target+' AND EXISTS(SELECT 1 FROM coast_history_inc_ops WHERE conversation_id=? AND op_id=? AND published_revision IS NULL AND prune_started=0) AND NOT EXISTS(SELECT 1 FROM json_each(?) j JOIN coast_history_inc_message_ids m ON m.conversation_id=? AND m.message_id=json_extract(j.value,\'$.id\') WHERE m.turn_id<>? OR m.role<>json_extract(j.value,\'$.role\') OR m.parent_id<>json_extract(j.value,\'$.parent_id\') OR NOT EXISTS(SELECT 1 FROM coast_history_inc_turns t JOIN coast_history_inc_ops p ON p.conversation_id=t.conversation_id AND p.op_id=t.op_id JOIN json_each(p.message_ids) old ON json_extract(old.value,\'$.id\')=m.message_id WHERE t.conversation_id=m.conversation_id AND t.turn_id=m.turn_id AND t.deleted=0))'+admission,revision,append?1:0,id,row.base_revision,id,row.turn_id,id,operationId,row.message_ids,id,row.turn_id,...admissionArgs)
   ];
   if(append)stmts.push(q(db,'INSERT INTO coast_history_inc_turns(conversation_id,turn_id,position,op_id,deleted) SELECT ?,?,next_position-1,?,0 FROM coast_history_inc_heads WHERE conversation_id=? AND revision=?',id,row.turn_id,operationId,id,revision));
   else stmts.push(q(db,'UPDATE coast_history_inc_turns SET op_id=?,deleted=? WHERE conversation_id=? AND turn_id=? AND '+gate,operationId,row.kind==='delete'?1:0,id,row.turn_id,id,revision));
@@ -244,4 +244,20 @@ export async function pruneIncrementalOperation(db,id,revision,operationId,{limi
   }
   await ensureRevision(db,id,revision);
   return {operation_id:operationId,removed:removed.meta?.changes??0,remaining_parts:remaining.n,cleanup_pending:remaining.n!==0,rehearsal_only:true};
+}
+
+ // A logical ordinal page for the existing client contract. Physical positions
+ // remain stable and can contain tombstones; only the transport ordinal is dense.
+export async function readIncrementalOrdinalPage(db,id,{revision,before=null,limit=50}={}){
+  check(identity(id)&&identity(revision),'invalid_incremental_read');
+  check(Number.isSafeInteger(limit)&&limit>=1&&limit<=100,'invalid_incremental_page_limit');
+  await ensureRevision(db,id,revision);
+  const total=await q(db,'SELECT COUNT(*) AS n FROM coast_history_inc_turns WHERE conversation_id=? AND deleted=0',id).first();
+  const end=before??total.n;
+  check(Number.isSafeInteger(end)&&end>=0&&end<=total.n,'invalid_incremental_cursor');
+  const start=Math.max(0,end-limit);
+  const rows=(await q(db,'SELECT t.turn_id,t.position,o.byte_length,o.sha256,o.part_count,o.published_revision FROM coast_history_inc_turns t LEFT JOIN coast_history_inc_ops o ON o.conversation_id=t.conversation_id AND o.op_id=t.op_id WHERE t.conversation_id=? AND t.deleted=0 ORDER BY t.position DESC LIMIT ? OFFSET ?',id,end-start,total.n-end).all()).results||[];
+  check(rows.length===end-start&&rows.every(r=>r.published_revision&&identity(r.turn_id)&&Number.isSafeInteger(r.position)&&Number.isSafeInteger(r.byte_length)&&r.byte_length>0&&r.byte_length<=MAX_TURN_BYTES&&r.part_count===Math.ceil(r.byte_length/HISTORY_SEGMENT_BYTES)&&hex.test(r.sha256)),'invalid_incremental_page_metadata');
+  await ensureRevision(db,id,revision);
+  return {revision,total_turns:total.n,next_before:start>0?start:null,turns:rows.reverse().map(({published_revision,position,...r},i)=>({...r,position:start+i})),metadata_only:true};
 }
