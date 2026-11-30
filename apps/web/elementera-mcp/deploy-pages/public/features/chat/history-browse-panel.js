@@ -52,7 +52,26 @@ export function createHistoryBrowsePanel({readerFactory=null,clientFactory=creat
       finally{if(alive()){busy=false;await load(null);}}
     });
     compose.append(el('h4','分段纯文字聊天 · 演练'),el('p','先保存文字，再明确生成回复。暂不支持流式、附件、工具和套餐模型。'),modelLabel,draft,saveText,generateText,composeStatus);
-    actions.append(older,restart,exit);dialog.append(heading,note,status,recovery,rows,actions,detail,compose);
+    const voiceBox=el('section',undefined,'history-browse-detail');voiceBox.hidden=true;
+    const voiceStatus=el('p');voiceStatus.setAttribute('role','status');
+    const voiceRows=el('div',undefined,'rikka-preview-rows');voiceBox.append(el('h4','窗口语音原件'),voiceStatus,voiceRows);
+    const voices=button('查看语音',async()=>{
+      if(!alive()||voices.disabled)return;voices.disabled=true;voiceBox.hidden=false;voiceStatus.textContent='正在读取语音目录…';voiceRows.replaceChildren();
+      try{
+        const response=await fetch(API.voiceClips+'?'+new URLSearchParams({conversation_id:conversationId}),{credentials:'same-origin',cache:'no-store',signal});
+        const payload=await response.json();if(!response.ok||!payload.ok||!Array.isArray(payload.clips))throw Error('语音目录读取失败');
+        if(!alive())return;
+        for(const item of payload.clips){
+          if(item.conversation_id!==conversationId||typeof item.id!=='string'||!/^[-\\w]+$/.test(item.id))throw Error('语音归属校验失败');
+          const article=el('article',undefined,'rikka-preview-row'),body=el('div');
+          body.append(el('p',item.text||'语音原件'),el('small',item.message_id?'来源消息：'+item.message_id:'独立语音'));
+          const link=el('a','播放原件');link.href=API.voiceClips+'/'+encodeURIComponent(item.id)+'/audio';link.target='_blank';link.rel='noopener noreferrer';body.append(link);article.append(body);voiceRows.append(article);
+        }
+        voiceStatus.textContent=payload.clips.length?'已保存 '+payload.clips.length+' 段语音。':'本窗口暂无语音。';
+      }catch(e){if(alive()){voiceRows.replaceChildren();voiceStatus.textContent=e?.message||'语音读取失败';}}
+      finally{if(alive())voices.disabled=false;}
+    });
+    actions.append(older,restart,voices,exit);dialog.append(heading,note,status,recovery,rows,actions,detail,voiceBox,compose);
     function pendingUser(){
       const t=latestTurn,k=String(t?.user?.active??0),u=t?.user?.variants?.[Number(k)],list=t?.assistant?.variantsByUserVariant?.[k];
       return t&&!t.turn_type&&u&&!u.hidden&&typeof u.content==='string'&&u.content.trim()&&!u.attachments?.length&&Array.isArray(list)&&list.length===0?u:null;
