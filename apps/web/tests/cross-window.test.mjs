@@ -316,7 +316,9 @@ assert.equal(/\.cross-window-sources\s*\{[^}]*overflow-y:\s*auto/s.test(crossCss
 const streamFlow = fs.readFileSync(new URL('../elementera-mcp/deploy-pages/public/features/chat/chat-stream-flow.js', import.meta.url), 'utf8');
 assert.match(streamFlow, /empty_model_reply/);
 const generationSource = fs.readFileSync(new URL('../elementera-mcp/deploy-pages/public/features/chat/chat-generation.js', import.meta.url), 'utf8');
-assert.match(generationSource, /这轮跨窗口读取内容太长/);
+const failureSource=fs.readFileSync(new URL('../elementera-mcp/deploy-pages/public/features/chat/chat-cross-window-failure.js',import.meta.url),'utf8');
+assert.match(generationSource,/visibleCrossWindowFailure/);
+assert.match(failureSource,/这轮跨窗口读取内容太长/);
 assert.match(generationSource, /failedDeskSlip \? \{ desk_slip: failedDeskSlip \} : \{\}/);
 assert.match(generationSource, /partialContent \|\| \(cancelled \? '已停止生成。' : visibleFailure \|\| '消息生成失败，请稍后重试。'\)/, 'a first-byte provider failure must become visible text instead of an empty assistant message');
 

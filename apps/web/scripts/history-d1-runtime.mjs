@@ -1,3 +1,8 @@
+import {readCrossWindow,listCrossWindowSources,searchCrossWindowMessages} from '../functions/cross-window-service.js';
+import {readSnapshotConversation} from '../functions/snapshot-api.js';
+import {readSoil,writeSoil} from '../functions/memory-store/memory-soil-store.js';
+import {listSoilSnapshots} from '../functions/memory-store/memory-soil-history.js';
+import {getConversation,listConversations} from '../functions/chat-store.js';
 import {saveTreasure,resolveTreasureSource} from '../functions/coast-vault-treasures.js';
 import {readArchiveChat} from '../functions/coast-archive-v2-records.js';
 import {listMediaLibrary} from '../functions/coast-vault-media.js';
@@ -512,6 +517,32 @@ try{
   await assert.rejects(()=>resolveTreasureSource(db,{kind:'text',conversation_id:replyCv.id,source_id:'client-u'}),e=>e.type==='source_not_found');
   await assert.rejects(()=>saveTreasure(db,{kind:'file',conversation_id:replyCv.id,source_id:'runtime-media-deleted'}),e=>e.type==='source_not_found');
   await assert.rejects(()=>readSelectedProducerState(db,archiveSelection,{maxTurns:0}),e=>e.type==='history_read_capacity');
+
+  // Actual cross-window context, snapshot and metadata consumers.
+  const currentSelected=await getWritableHistoryRehearsal(db,replyCv.id);
+  const latestMeta=await getConversation(db,replyCv.id);
+  assert.equal(Date.parse(latestMeta.updated_at),currentSelected.history_updated_at);
+  assert.equal(Date.parse((await listConversations(db)).find(c=>c.id===replyCv.id).updated_at),currentSelected.history_updated_at);
+  assert.deepEqual(await readSnapshotConversation(db,replyCv.id),await readSelectedProducerState(db,currentSelected));
+  const crossRead=await readCrossWindow(db,{mode:'manual',current_conversation_id:cv.id,messages:[{conversation_id:replyCv.id,message_id:'single-assistant'}]});
+  assert.equal(crossRead.total_loaded_messages,1);
+  assert.equal(crossRead.items[0].messages[0].content,'ordinary assistant');
+  const crossWake=await searchCrossWindowMessages(db,{query:'executor wake delivered',currentConversationId:cv.id});
+  assert.ok(crossWake.hits.some(x=>x.conversation_id===replyCv.id&&x.role==='assistant'));
+  const crossSources=await listCrossWindowSources(db,{currentConversationId:cv.id});
+  assert.ok(crossSources.sources.find(x=>x.conversation_id===replyCv.id).readable);
+  const crossDeleted=await readCrossWindow(db,{mode:'manual',current_conversation_id:cv.id,messages:[{conversation_id:replyCv.id,message_id:'client-u'}]});
+  assert.equal(crossDeleted.total_loaded_messages,0);
+  // Automatic soil publication and its immutable snapshot share the
+  // selected history guard. No external provider call is made.
+  const soilBefore=await readSoil(db,replyCv.id);
+  const soilOptions={automatic:true,expectedRevision:soilBefore.revision,expectedHistoryUpdatedAt:currentSelected.history_updated_at,snapshotBranch:{turn_id:'single-turn',assistant:{id:'single-assistant',model_id:'test/text'}}};
+  await assert.rejects(()=>writeSoil(db,replyCv.id,{current_text:'not authorized'},soilOptions),e=>e.type==='history_authority_unavailable');
+  const soilWritten=await writeSoil(db,replyCv.id,{current_text:'selected history soil',organized_through_turn_id:'single-turn'},{...soilOptions,historySelection:currentSelected});
+  assert.equal(soilWritten.current_text,'selected history soil');
+  assert.equal(soilWritten.source_assistant_id,'single-assistant');
+  assert.ok((await listSoilSnapshots(db,replyCv.id)).snapshots.some(x=>x.assistant_message_id==='single-assistant'&&x.current_text==='selected history soil'));
+  await assert.rejects(()=>writeSoil(db,replyCv.id,{current_text:'stale soil'},{...soilOptions,historySelection:currentSelected}),e=>e.type==='reply_sequence_soil_stale');
 
   // Exercise the actual legacy-authority turn operation, not the isolated
   // incremental prototype. Two operations share a revision; only one may win.

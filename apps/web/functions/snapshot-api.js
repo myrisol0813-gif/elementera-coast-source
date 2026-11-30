@@ -1,3 +1,5 @@
+import {getWritableHistoryRehearsal} from './chat-history-writable.js';
+import {readArchiveChat} from './coast-archive-v2-records.js';
 import { listConversations, readConversationState, readProfile } from './chat-store.js';
 import { getChatAttachmentRecord } from './chat-attachments.js';
 import { getMysticDogtalk } from './dogtalk-store.js';
@@ -178,6 +180,13 @@ export async function exportCoastVault(db) {
   };
 }
 
+// V1 export is still a complete legacy envelope, not a paged archive.
+export async function readSnapshotConversation(db,id){
+  if(await getWritableHistoryRehearsal(db,id))return JSON.parse((await readArchiveChat(db,id)).history_json);
+  const state=await readConversationState(db,id);
+  if(await getWritableHistoryRehearsal(db,id))throw Object.assign(Error('历史权威已变化，请重新导出。'),{type:'history_changed',status:409});
+  return state;
+}
 async function buildSnapshot(env) {
   const db = env.COAST_CHAT_DB;
   const conversations = await listConversations(db);
@@ -192,7 +201,7 @@ async function buildSnapshot(env) {
 
   for (const conversation of conversations) {
     const [state, soil, soilHistory, pocketItems, dog] = await Promise.all([
-      readConversationState(db, conversation.id),
+      readSnapshotConversation(db, conversation.id),
       readSoil(db, conversation.id),
       allSoilSnapshots(db, conversation.id),
       pocketsForConversation(db, conversation.id),

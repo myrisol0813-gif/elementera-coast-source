@@ -1,3 +1,4 @@
+import {getWritableHistoryRehearsal,readSelectedProducerState} from './chat-history-writable.js';
 import {
   listConversations,
   readConversationState,
@@ -41,17 +42,17 @@ function activeTurns(state) {
     const users = turn?.user?.variants || [];
     const userIndex = Math.min(Math.max(0, Number(turn?.user?.active) || 0), Math.max(0, users.length - 1));
     const user = activeVariant(users, userIndex);
-    if (!user) continue;
+    if (!user && turn.turn_type!=='dream_tide') continue;
     const assistants = turn?.assistant?.variantsByUserVariant?.[String(userIndex)] || [];
     const assistant = activeVariant(assistants, turn?.assistant?.activeByUserVariant?.[String(userIndex)]);
-    const messages = [{
+    const messages = user?[{
       role: 'user',
       message_id: user.id || `${turn.id || 'turn'}:user`,
       content: user.content,
       created_at: user.created_at || null,
       ...(user.model_id ? { model_id: String(user.model_id).slice(0, 180) } : {}),
       ...(user.display_author ? { display_author: String(user.display_author).slice(0, 180) } : {}),
-    }];
+    }]:[];
     const group=assistant?.reply_sequence?assistants.filter(v=>v.reply_sequence?.id===assistant.reply_sequence.id).sort((a,b)=>a.reply_sequence.index-b.reply_sequence.index):assistant?[assistant]:[];
     if(group.some((v,i)=>v.reply_sequence&&v.reply_sequence.index!==i))throw crossWindowRequestError('reply_group_history_changed','连续回复组不完整。',409);
     for(const assistant of group.filter(v=>!v.hidden&&typeof v.content==='string'&&v.content.trim())) messages.push({
@@ -62,7 +63,7 @@ function activeTurns(state) {
       ...(assistant.model_id ? { model_id: String(assistant.model_id).slice(0, 180) } : {}),
       ...(assistant.display_author ? { display_author: String(assistant.display_author).slice(0, 180) } : {}),
     });
-    out.push({ turn_id: turn.id || null, messages });
+    if(messages.length)out.push({ turn_id: turn.id || null, messages });
   }
   return out;
 }
@@ -110,11 +111,22 @@ async function eligibleConversations(db) {
   return conversations.filter((conversation) => conversation.source!=='sticker_library'&&!archived.has(conversation.id));
 }
 
-async function sourceRecord(db, conversation, currentConversationId = '') {
+// Bound aggregate selected-history reads in each request; never report a
+// truncated selected source as an empty window.
+const selectedReadBudget=()=>({remaining:32*1024*1024});
+async function sourceRecord(db, conversation, currentConversationId = '',budget=selectedReadBudget()) {
   let turns = [];
   try {
-    turns = activeTurns(await readConversationState(db, conversation.id));
-  } catch {
+    const selection=await getWritableHistoryRehearsal(db,conversation.id);
+    if(selection){
+      const state=await readSelectedProducerState(db,selection,{maxBytes:budget.remaining,maxTurns:CROSS_WINDOW_LIMITS.technical_max_turns_per_source});
+      budget.remaining-=new TextEncoder().encode(JSON.stringify(state)).length;
+      if(budget.remaining<0)throw crossWindowRequestError('cross_window_history_capacity','分段历史读取超过单次32 MiB保护容量，未裁剪。',413);
+      turns=activeTurns(state);
+    }else turns=activeTurns(await readConversationState(db, conversation.id));
+  } catch(error) {
+    if(await getWritableHistoryRehearsal(db,conversation.id)||['history_authority_unavailable','history_read_capacity','cross_window_history_capacity'].includes(error?.type))
+      throw crossWindowRequestError(error?.type==='history_read_capacity'?'cross_window_history_capacity':error?.type||'history_changed',error?.type==='history_read_capacity'?'分段历史读取超过单次32 MiB或9999轮保护容量，未裁剪。':error?.message||'历史读取未确认。',error?.status||409);
     turns = [];
   }
   const current = conversation.id === currentConversationId;
@@ -161,9 +173,9 @@ export function normalizeCrossWindowRequest(value = {}) {
 
 export async function listCrossWindowSources(db, { currentConversationId = '' } = {}) {
   const current = currentConversationId ? sanitizeId(currentConversationId, 'conversation') : '';
-  const conversations = await eligibleConversations(db);
+  const conversations = await eligibleConversations(db),budget=selectedReadBudget();
   const records = [];
-  for (const conversation of conversations) records.push(await sourceRecord(db, conversation, current));
+  for (const conversation of conversations) records.push(await sourceRecord(db, conversation, current,budget));
   return {
     description: CROSS_WINDOW_DESCRIPTION,
     limits: crossWindowLimits(),
@@ -196,7 +208,7 @@ export async function readCrossWindow(db, value = {}) {
   const currentConversationId = value?.current_conversation_id
     ? sanitizeId(value.current_conversation_id, 'conversation')
     : '';
-  const available = await eligibleConversations(db);
+  const available = await eligibleConversations(db),budget=selectedReadBudget();
   if (request.messages.length) {
     const byId = new Map(available.map((conversation) => [conversation.id, conversation]));
     const grouped = new Map();
@@ -207,7 +219,7 @@ export async function readCrossWindow(db, value = {}) {
     }
     const items = [];
     for (const [conversationId, ids] of grouped) {
-      const record = await sourceRecord(db, byId.get(conversationId), currentConversationId);
+      const record = await sourceRecord(db, byId.get(conversationId), currentConversationId,budget);
       if (!record.readable) continue;
       const chosen = [];
       const turnIds = new Set();
@@ -261,7 +273,7 @@ export async function readCrossWindow(db, value = {}) {
 
   const items = [];
   for (const selection of selections) {
-    const record = await sourceRecord(db, selection.conversation, currentConversationId);
+    const record = await sourceRecord(db, selection.conversation, currentConversationId,budget);
     if (!record.readable) continue;
     const chosen = record._turns.slice(-selection.requested_turns);
     const messages = chosen.flatMap((turn) => turn.messages.map((message) => ({ ...message })));
@@ -443,10 +455,10 @@ function previewText(value, max = 180) {
 
 export async function listCrossWindowMessageIndex(db, { currentConversationId = '' } = {}) {
   const current = currentConversationId ? sanitizeId(currentConversationId, 'conversation') : '';
-  const conversations = await eligibleConversations(db);
+  const conversations = await eligibleConversations(db),budget=selectedReadBudget();
   const sources = [];
   for (const conversation of conversations) {
-    const record = await sourceRecord(db, conversation, current);
+    const record = await sourceRecord(db, conversation, current,budget);
     const { _turns, ...publicRecord } = record;
     sources.push({
       ...publicRecord,
@@ -492,10 +504,10 @@ export async function searchCrossWindowMessages(db, {
   if (!needle) return { query: '', hits: [] };
   const terms = [...new Set(needle.split(/[\s,，。！？!?、:：;；()（）「」“”]+/u).map((item) => item.trim()).filter(Boolean))].slice(0, 12);
   const current = currentConversationId ? sanitizeId(currentConversationId, 'conversation') : '';
-  const conversations = await eligibleConversations(db);
+  const conversations = await eligibleConversations(db),budget=selectedReadBudget();
   const hits = [];
   for (const conversation of conversations) {
-    const record = await sourceRecord(db, conversation, current);
+    const record = await sourceRecord(db, conversation, current,budget);
     if (!record.readable) continue;
     for (let turnIndex = 0; turnIndex < record._turns.length; turnIndex += 1) {
       const turn = record._turns[turnIndex];

@@ -1,3 +1,5 @@
+import {getWritableHistoryRehearsal,selectedHeadGate} from '../chat-history-writable.js';
+import {readIncrementalTurn} from '../chat-history-incremental.js';
 import { getConversation, sanitizeId } from '../chat-store.js';
 import { apiModelPartnerIdentity, validateCoastIdentity, ownerIdentity } from '../coast-identity.js';
 import { MemoryStoreError, bool, clip, first, iso, parseJson, run } from './memory-db.js';
@@ -56,10 +58,23 @@ export async function readSoil(db, id) {
   return soilFromRow(await first(db, 'SELECT * FROM conversation_soils WHERE conversation_id = ?', [conversationId]));
 }
 
-export async function writeSoil(db, id, value = {}, { automatic = false, provenance = {}, snapshotBranch = null, expectedRevision = null, expectedHistoryUpdatedAt = null } = {}) {
+export async function writeSoil(db, id, value = {}, { automatic = false, provenance = {}, snapshotBranch = null, expectedRevision = null, expectedHistoryUpdatedAt = null, historySelection = null } = {}) {
   await ensureMemorySchema(db);
   const conversationId = sanitizeId(id, 'conversation');
   const current = await readSoil(db, conversationId);
+  const selected=await getWritableHistoryRehearsal(db,conversationId);
+  let historyGate=null;
+  if(automatic&&selected){
+    if(!historySelection||historySelection.conversation_id!==conversationId||historySelection.token!==selected.token||historySelection.selection_epoch!==selected.selection_epoch||historySelection.target_revision!==selected.target_revision||expectedRevision===null||expectedHistoryUpdatedAt!==selected.history_updated_at||!snapshotBranch?.turn_id||!snapshotBranch?.assistant?.id)
+      throw new MemoryStoreError('history_authority_unavailable','分段历史的自动整理尚未获得当前权威版本。',409);
+    let turn;
+    try{turn=(await readIncrementalTurn(db,selected.target_id,selected.target_revision,snapshotBranch.turn_id)).turn;}catch{throw new MemoryStoreError('reply_sequence_soil_stale','原回复已变化，未覆盖原数据。',409);}
+    if(!Object.values(turn.assistant?.variantsByUserVariant||{}).flat().some(v=>v.id===snapshotBranch.assistant.id&&!v.hidden&&v.finish_reason==='stop'))throw new MemoryStoreError('reply_sequence_soil_stale','原回复已变化，未覆盖原数据。',409);
+    historyGate=selectedHeadGate(selected);
+  }else if(automatic){
+    if(historySelection)throw new MemoryStoreError('reply_sequence_soil_stale','历史权威已变化，未覆盖原数据。',409);
+    if(await first(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='coast_history_freeze_rehearsal'"))historyGate={sql:"NOT EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal WHERE conversation_id=? AND read_side='incremental_write')",args:[conversationId]};
+  }
   if(expectedRevision!==null&&current.revision!==expectedRevision)
     throw new MemoryStoreError('reply_sequence_soil_stale','整理期间纸条已变化，未覆盖原数据。',409);
   if (automatic && (current.manual_locked || !current.auto_refresh_enabled)) {
@@ -95,7 +110,7 @@ export async function writeSoil(db, id, value = {}, { automatic = false, provena
     revision = revision + 1, updated_at = ?
     WHERE conversation_id = ?
     AND (? IS NULL OR revision = ?)
-    AND (? IS NULL OR EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND updated_at=?))`;
+    AND (? IS NULL OR EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND updated_at=?))${historyGate?' AND '+historyGate.sql:''}`;
   const updateValues = [
     next.current_text,
     JSON.stringify(next.afterthoughts),
@@ -119,7 +134,8 @@ export async function writeSoil(db, id, value = {}, { automatic = false, provena
     timestamp,
     conversationId,
     expectedRevision,expectedRevision,
-    expectedHistoryUpdatedAt,conversationId,expectedHistoryUpdatedAt,
+    selected&&automatic?null:expectedHistoryUpdatedAt,conversationId,selected&&automatic?null:expectedHistoryUpdatedAt,
+    ...(historyGate?.args||[]),
   ];
   const snapshot = snapshotBranch ? soilSnapshotStatement(db, conversationId, snapshotBranch, {
     current_text: next.current_text,
@@ -127,15 +143,15 @@ export async function writeSoil(db, id, value = {}, { automatic = false, provena
     revision: current.revision + 1,
     model_label: identity.model_label || '',
     display_author: identity.display_author || '',
-  }, expectedRevision!==null?{updatedAt:timestamp,revision:current.revision+1}:null) : null;
+  }, expectedRevision!==null||historyGate?{updatedAt:timestamp,revision:current.revision+1}:null) : null;
   if (snapshot) {
     // D1 batch commits both writes, or neither.
     const results=await db.batch([db.prepare(updateSql).bind(...updateValues), snapshot]);
-    if(expectedRevision!==null&&results[0]?.meta?.changes!==1)
+    if((expectedRevision!==null||historyGate)&&results[0]?.meta?.changes!==1)
       throw new MemoryStoreError('reply_sequence_soil_stale','整理期间纸条或聊天记录已变化，未覆盖原数据。',409);
   } else {
     const result=await run(db, updateSql, updateValues);
-    if(expectedRevision!==null&&result?.meta?.changes!==1)
+    if((expectedRevision!==null||historyGate)&&result?.meta?.changes!==1)
       throw new MemoryStoreError('reply_sequence_soil_stale','整理期间纸条或聊天记录已变化，未覆盖原数据。',409);
   }
   return readSoil(db, conversationId);

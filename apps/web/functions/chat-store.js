@@ -431,15 +431,20 @@ async function requireActiveConversation(db, conversationId) {
 
 export async function getConversation(db, id) {
   await ensureChatSchema(db);
-  return conversationFromRow(await requireActiveConversation(db, sanitizeId(id, 'conversation')));
+  const row=await requireActiveConversation(db,sanitizeId(id,'conversation'));
+  const selected=await getWritableHistoryRehearsal(db,row.id);
+  return conversationFromRow(selected?{...row,updated_at:selected.history_updated_at}:row);
 }
 
 export async function listConversations(db) {
   await ensureChatSchema(db);
-  const rows = await all(db, `SELECT id, title, room_type, created_at, updated_at, deleted_at, title_manual, title_generated_at, title_model_id, source, source_window_id
+  const selectedTable=await first(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='coast_history_freeze_rehearsal'");
+  const rows=selectedTable?await all(db,`SELECT c.id,c.title,c.room_type,c.created_at,COALESCE(f.history_updated_at,c.updated_at) AS updated_at,c.deleted_at,c.title_manual,c.title_generated_at,c.title_model_id,c.source,c.source_window_id
+    FROM conversations c LEFT JOIN coast_history_freeze_rehearsal f ON f.conversation_id=c.id AND f.read_side='incremental_write'
+    WHERE c.user_id=? AND c.deleted_at IS NULL AND c.conversation_kind='chat' ORDER BY updated_at DESC,c.created_at DESC,c.id DESC`,[USER_ID]):await all(db,`SELECT id, title, room_type, created_at, updated_at, deleted_at, title_manual, title_generated_at, title_model_id, source, source_window_id
     FROM conversations
     WHERE user_id = ? AND deleted_at IS NULL AND conversation_kind = 'chat'
-    ORDER BY updated_at DESC, created_at DESC`, [USER_ID]);
+    ORDER BY updated_at DESC, created_at DESC`,[USER_ID]);
   return rows.map(conversationFromRow);
 }
 
@@ -472,9 +477,12 @@ export async function createConversation(db, title = '新聊天', roomType = 'ma
 export async function latestConversationByType(db, roomType) {
   await ensureChatSchema(db);
   const type = normalizeRoomType(roomType);
-  const row = await first(db, `SELECT id, title, room_type, created_at, updated_at, deleted_at, title_manual, title_generated_at, title_model_id, source, source_window_id
+  const selectedTable=await first(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='coast_history_freeze_rehearsal'");
+  const row=selectedTable?await first(db,`SELECT c.id,c.title,c.room_type,c.created_at,COALESCE(f.history_updated_at,c.updated_at) AS updated_at,c.deleted_at,c.title_manual,c.title_generated_at,c.title_model_id,c.source,c.source_window_id
+    FROM conversations c LEFT JOIN coast_history_freeze_rehearsal f ON f.conversation_id=c.id AND f.read_side='incremental_write'
+    WHERE c.user_id=? AND c.deleted_at IS NULL AND c.conversation_kind='chat' AND c.room_type=? ORDER BY updated_at DESC,c.created_at DESC,c.id DESC LIMIT 1`,[USER_ID,type]):await first(db,`SELECT id, title, room_type, created_at, updated_at, deleted_at, title_manual, title_generated_at, title_model_id, source, source_window_id
     FROM conversations WHERE user_id = ? AND deleted_at IS NULL AND conversation_kind = 'chat' AND room_type = ?
-    ORDER BY updated_at DESC, created_at DESC LIMIT 1`, [USER_ID, type]);
+    ORDER BY updated_at DESC, created_at DESC LIMIT 1`,[USER_ID,type]);
   return conversationFromRow(row);
 }
 
