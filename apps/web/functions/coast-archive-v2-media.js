@@ -1,3 +1,4 @@
+import {ensureLegacyArchiveSchema,legacyArchiveMetadata,readLegacyArchiveOriginal} from './coast-archive-v2-legacy-media.js';
 import { ensureChatAttachmentSchema, getChatAttachmentRecord, MAX_ATTACHMENT_BYTES, attachmentIntegrityInsert } from './chat-attachments.js';
 import {readDreamArchive,validateDreamMediaOrigin} from './dream-tide-archive.js';
 import { getConversation } from './chat-store.js';
@@ -13,13 +14,41 @@ function page(rows,limit){const items=rows.slice(0,limit);return {items,next_cur
 
 // Inventory uses persisted originals, not the currently selected message branch.
 export async function listArchiveAttachments(db,{cursor='',limit=50}={}){
-  pageArgs(cursor,limit);await ensureChatAttachmentSchema(db);
-  const {results=[]}=await db.prepare("SELECT a.id,a.conversation_id,a.turn_id,a.kind,a.name,a.mime,a.size,a.created_at,a.updated_at FROM chat_attachments a JOIN conversations c ON c.id=a.conversation_id WHERE c.user_id='owner' AND c.deleted_at IS NULL AND c.conversation_kind='chat' AND (a.turn_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM chat_attachment_integrity i WHERE i.attachment_id=a.id AND i.state<>'ready')) AND a.id>? ORDER BY a.id LIMIT ?").bind(cursor,limit+1).all();
-  return page(results,limit);
+  pageArgs(cursor,limit);await ensureLegacyArchiveSchema(db);
+  const {results=[]}=await db.prepare(`SELECT * FROM (
+    SELECT a.id,a.conversation_id,a.turn_id,a.kind,a.name,a.mime,a.size,a.created_at,a.updated_at,0 AS legacy,
+      EXISTS(SELECT 1 FROM rikkahub_import_attachments r WHERE r.id=a.id) AS collision
+    FROM chat_attachments a JOIN conversations c ON c.id=a.conversation_id
+    WHERE c.user_id='owner' AND c.deleted_at IS NULL AND c.conversation_kind='chat' AND (a.turn_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM chat_attachment_integrity i WHERE i.attachment_id=a.id AND i.state<>'ready'))
+    UNION ALL
+    SELECT a.id,a.conversation_id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,1,
+      EXISTS(SELECT 1 FROM chat_attachments x WHERE x.id=a.id)
+    FROM rikkahub_import_attachments a JOIN conversations c ON c.id=a.conversation_id
+    WHERE c.user_id='owner' AND c.deleted_at IS NULL AND c.conversation_kind='chat' AND c.source='rikkahub'
+  ) WHERE id>? ORDER BY id LIMIT ?`).bind(cursor,limit+1).all();
+  // At most one legacy lookup per page; retain the existing cursor contract.
+  const firstLegacy=results.findIndex(a=>a.legacy);
+  const count=firstLegacy<0?limit:Math.min(limit,firstLegacy+1);
+  const {items,next_cursor}=page(results,count);
+  const output=[];
+  for(const {legacy,collision,...item} of items){
+    if(collision)throw Object.assign(Error('旧附件 ID 冲突，未生成备份。'),{type:'archive_legacy_attachment_invalid',status:409});
+    if(legacy){const {sha256,...meta}=await legacyArchiveMetadata(db,item.conversation_id,item.id);output.push(meta);}
+    else output.push(item);
+  }
+  return {items:output,next_cursor};
 }
 export async function readArchiveAttachment(db,conversationId,id){
   check(validId(conversationId)&&validId(id),'invalid attachment identity');
   await getConversation(db,conversationId);
+  await ensureLegacyArchiveSchema(db);
+  const legacy=await db.prepare("SELECT a.id FROM rikkahub_import_attachments a JOIN conversations c ON c.id=a.conversation_id WHERE a.id=? AND a.conversation_id=? AND c.source='rikkahub' AND c.user_id='owner' AND c.deleted_at IS NULL AND c.conversation_kind='chat'").bind(id,conversationId).first();
+  if(legacy){
+    const {metadata,bytes}=await readLegacyArchiveOriginal(db,conversationId,id);
+    const chunks=[];for(let i=0;i<bytes.length;i+=ARCHIVE_CHUNK_BYTES)chunks.push(bytes.subarray(i,i+ARCHIVE_CHUNK_BYTES));
+    const descriptor=await describeObject(bytes.length,await Promise.all(chunks.map(digestBytes)),{maxBytes:MAX_ATTACHMENT_BYTES});
+    return {metadata,descriptor,chunks};
+  }
   const record=await getChatAttachmentRecord(db,conversationId,id);
   if(id.startsWith('att_dream_'))validateDreamMediaOrigin(await readDreamArchive(db,conversationId),record,'image');
   const bytes=toBytes(record.data);
