@@ -13,6 +13,7 @@ export const archiveV2Transport=Object.freeze({
   chat:id=>requestJson(base+'/records/chat/'+segment(id)),
   segmentedChat:id=>requestJson(base+'/records/chat/'+segment(id)+'/segmented'),
   segmentedReader:id=>createSegmentedHistoryReader(id),
+  segmentedRelated:(id,module,rid)=>requestJson(base+'/records/chat/'+segment(id)+'/related/'+segment(module)+'/'+segment(rid)),
   verifySegmentedDependencies:(session,manifest,id)=>requestJson(sessions+'/'+segment(session)+'/segmented-dependencies/'+segment(id),{method:'POST',body:JSON.stringify({manifest})}),
   publishSegmentedChat:(session,manifest,id,confirm=false)=>requestJson(sessions+'/'+segment(session)+'/segmented-publish/'+segment(id),{method:'POST',body:JSON.stringify({manifest,confirm})}),
   rebuildSegmentedChat:(session,manifest,id)=>requestJson(sessions+'/'+segment(session)+'/segmented-rebuild/'+segment(id),{method:'POST',body:JSON.stringify({manifest})}),
