@@ -694,7 +694,7 @@ try{
     const report=await verify.json();assert.equal(report.content_verified,true);assert.equal(report.can_commit,false);assert.equal(report.turns,header.total_turns);assert.ok(report.bytes>1500000);
     const dependencyRequest=manifest=>archiveFetch('/api/archive/v2/sessions/'+session.id+'/segmented-dependencies/'+replyCv.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({manifest})});
     const media=await encodeRecordObject({fixture:'detached file original'});
-    const related=await encodeRecordObject({kind:'attachment',data:{id:'archive-dependency-file',conversation_id:replyCv.id,turn_id:null,kind:'file',name:'original.txt',mime:'text/plain',size:media.descriptor.size}});
+    const related=await encodeRecordObject({kind:'attachment',data:{id:'archive-dependency-file',conversation_id:replyCv.id,turn_id:null,kind:'file',name:'original.txt',mime:'text/plain',size:media.descriptor.size,created_at:1,updated_at:1}});
     const withRelated=structuredClone(archived);
     withRelated.objects.push(media.descriptor,related.descriptor);
     withRelated.records.push({module:'attachments',id:'archive-dependency-file',record_object:related.descriptor.object_sha256,media_objects:[media.descriptor.object_sha256],dependencies:['chat/'+replyCv.id]});
@@ -706,6 +706,35 @@ try{
     const dep=await dependencyRequest(withRelated);
     assert.equal(dep.status,200,await dep.clone().text());
     const depReport=await dep.json();assert.equal(depReport.related_records,1);assert.equal(depReport.binary_bytes,media.descriptor.size);assert.equal(depReport.can_commit,false);
+    // A genuine message-linked original must be present and belong to the
+    // declared turn. Build its own byte-verified segmented root, not just a
+    // detached file entry with a plausible conversation ID.
+    const baseRoot=archived.records.find(r=>r.module==='chat');
+    const rootBytes=[];for await(const b of opened.objectChunks(archived.objects.find(o=>o.object_sha256===baseRoot.record_object)))rootBytes.push(b);
+    const baseValue=JSON.parse(await new Blob(rootBytes).text()).data;
+    const linkedTurn=structuredClone(largeArchiveTurn);
+    linkedTurn.user.variants[0].attachments=[{id:'archive-dependency-file',type:'file',name:'original.txt',mime:'text/plain',size:media.descriptor.size,storage_key:'chat-attachment:archive-dependency-file',created_at:new Date(1).toISOString()}];
+    const linkedObject=await encodeRecordObject(linkedTurn);
+    const linkedRootValue={...baseValue,total_turns:1,turns:[{position:0,turn_id:linkedTurn.id,byte_length:linkedObject.descriptor.size,sha256:await digestBytes(new TextEncoder().encode(JSON.stringify(linkedTurn))),object_sha256:linkedObject.descriptor.object_sha256}],ledger:{...baseValue.ledger,identities:baseValue.ledger.identities.filter(x=>x.turn_id===linkedTurn.id),retired_turns:[],legacy_receipts:[],published_operations:[],generation_attempts:[],generation_abandonments:[]}};
+    delete linkedRootValue.dream_tide;
+    const linkedRoot=await encodeRecordObject({kind:'chat_segmented_v1',data:linkedRootValue});
+    const linkedMeta={id:'archive-dependency-file',conversation_id:replyCv.id,turn_id:linkedTurn.id,kind:'file',name:'original.txt',mime:'text/plain',size:media.descriptor.size,created_at:1,updated_at:1};
+    const linkedRecord=await encodeRecordObject({kind:'attachment',data:linkedMeta});
+    for(const o of [linkedObject,linkedRoot,linkedRecord])await upload(o);
+    const linkedManifest=structuredClone(archived);
+    linkedManifest.records=[{...baseRoot,record_object:linkedRoot.descriptor.object_sha256,media_objects:[linkedObject.descriptor.object_sha256]},{module:'attachments',id:linkedMeta.id,record_object:linkedRecord.descriptor.object_sha256,media_objects:[media.descriptor.object_sha256],dependencies:['chat/'+replyCv.id]}];
+    linkedManifest.objects=[linkedRoot.descriptor,linkedObject.descriptor,linkedRecord.descriptor,media.descriptor];
+    for(const module of linkedManifest.modules)module.count=['chat','attachments'].includes(module.module)?1:0;
+    const linkedResult=await dependencyRequest(linkedManifest);assert.equal(linkedResult.status,200,await linkedResult.clone().text());assert.equal((await linkedResult.json()).referenced_originals_verified,true);
+    const missingLinked=structuredClone(linkedManifest);missingLinked.records.pop();missingLinked.objects=missingLinked.objects.slice(0,2);missingLinked.modules.find(m=>m.module==='attachments').count=0;
+    assert.notEqual((await dependencyRequest(missingLinked)).status,200);
+    for(const bad of [{...linkedMeta,name:'different.txt'},{...linkedMeta,conversation_id:'wrong-conversation'},{...linkedMeta,turn_id:'wrong-turn'},{...linkedMeta,created_at:-1}]){
+      const wrong=await encodeRecordObject({kind:'attachment',data:bad});await upload(wrong);
+      const manifest=structuredClone(linkedManifest);manifest.records[1].record_object=wrong.descriptor.object_sha256;manifest.objects[2]=wrong.descriptor;
+      assert.notEqual((await dependencyRequest(manifest)).status,200);
+    }
+    const unlinked=structuredClone(linkedManifest);unlinked.records[1].dependencies=[];
+    assert.notEqual((await dependencyRequest(unlinked)).status,200);
     const changed=structuredClone(archived);
     changed.records.find(r=>r.module==='chat').media_objects.reverse();
     assert.equal((await verifyRequest(changed)).status,409);
