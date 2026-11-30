@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
-import {createConversation,readConversationState,writeConversationState} from '../functions/chat-store.js';
+import {createConversation,readConversationState,writeConversationState,writeHistoryTurnOperation} from '../functions/chat-store.js';
 import {stageHistoryShadowPart,verifyHistoryShadow} from '../functions/chat-history-shadow.js';
 import {beginHistoryMigrationRehearsal,stepHistoryMigrationRehearsal,beginHistoryMigrationVerification,stepHistoryMigrationVerification} from '../functions/chat-history-migration.js';
 import {captureLegacyHistoryForRehearsal,beginBoundHistoryCutoverRehearsal,installHistoryFreezeRehearsal,acquireHistoryFreezeRehearsal,selectFrozenHistoryReadSide,readFrozenHistoryPage,readFrozenHistoryTurn,releaseHistoryFreezeRehearsal} from '../functions/chat-history-cutover.js';
@@ -50,6 +50,44 @@ try{
   await releaseHistoryFreezeRehearsal(db,cv.id,freeze.token);
   assert.equal((await sql('SELECT state_json FROM conversation_states WHERE conversation_id=?',cv.id).first()).state_json,source.raw);
   await assert.rejects(()=>readFrozenHistoryPage(db,{...old,selectionEpoch:back.selection_epoch}),/cutover_selection_changed/);
+
+  // Exercise the actual legacy-authority turn operation, not the isolated
+  // incremental prototype. Two operations share a revision; only one may win.
+  const race=await createConversation(db,'Synthetic write race','main');
+  const opTurn=id=>({id,user:{active:0,variants:[{id:id+'-u',content:'synthetic '+id}]},assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:id+'-a',content:'reply',finish_reason:'stop'}]}}});
+  const operation=(id,revision)=>({operation_id:id+'-op',base_revision:revision,kind:'append',turn_id:id,turn:opTurn(id)});
+  const start=(await readConversationState(db,race.id,{withRevision:true})).revision;
+  const candidates=['runtime-race-a','runtime-race-b'].map(id=>operation(id,start));
+  const results=await Promise.allSettled(candidates.map(op=>writeHistoryTurnOperation(db,race.id,op)));
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+  const loser=results.find(r=>r.status==='rejected');assert.equal(loser.reason.type,'history_changed');
+  const winnerIndex=results.findIndex(r=>r.status==='fulfilled'),winner=results[winnerIndex].value;
+  const raceSaved=await readConversationState(db,race.id,{withRevision:true});
+  assert.equal(raceSaved.revision,winner.history_revision);
+  assert.deepEqual(raceSaved.state.turns.map(t=>t.id),[candidates[winnerIndex].turn_id]);
+  assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_write_receipts WHERE conversation_id=?',race.id).first()).n,1);
+  const same=operation('runtime-same',raceSaved.revision);
+  const duplicates=await Promise.all([writeHistoryTurnOperation(db,race.id,same),writeHistoryTurnOperation(db,race.id,same)]);
+  assert.equal(duplicates[0].history_revision,duplicates[1].history_revision);
+  assert.equal(duplicates.filter(x=>!x.replayed).length,1);
+  const beforeFailure=await sql('SELECT state_json,updated_at FROM conversation_states WHERE conversation_id=?',race.id).first();
+  const beforeWindow=await sql('SELECT updated_at FROM conversations WHERE id=?',race.id).first();
+  const failure=operation('runtime-fail',duplicates[0].history_revision);
+  // Force failure in the last statement, after both receipt and state writes.
+  await db.prepare("CREATE TRIGGER coast_runtime_fail_turn BEFORE UPDATE ON conversations WHEN EXISTS(SELECT 1 FROM coast_history_write_receipts WHERE conversation_id=NEW.id AND operation_id='runtime-fail-op') BEGIN SELECT RAISE(ABORT,'runtime_turn_rollback'); END").run();
+  try{
+    await assert.rejects(()=>writeHistoryTurnOperation(db,race.id,failure),/runtime_turn_rollback/);
+    assert.deepEqual(await sql('SELECT state_json,updated_at FROM conversation_states WHERE conversation_id=?',race.id).first(),beforeFailure);
+    assert.deepEqual(await sql('SELECT updated_at FROM conversations WHERE id=?',race.id).first(),beforeWindow);
+    assert.equal(await sql('SELECT operation_id FROM coast_history_write_receipts WHERE conversation_id=? AND operation_id=?',race.id,failure.operation_id).first(),null);
+  }finally{await db.prepare('DROP TRIGGER coast_runtime_fail_turn').run();}
+  const retried=await writeHistoryTurnOperation(db,race.id,failure);
+  assert.equal(retried.replayed,false);
+  const finalState=await readConversationState(db,race.id,{withRevision:true});
+  assert.equal(finalState.revision,retried.history_revision);
+  assert.deepEqual(finalState.state.turns.map(t=>t.id),[candidates[winnerIndex].turn_id,'runtime-same','runtime-fail']);
+  assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_write_receipts WHERE conversation_id=?',race.id).first()).n,3);
+
   // Large UTF-8 turn through actual D1 bound BLOBs, not the old single JSON row.
   const id='runtime-large',head=await beginIncrementalRehearsal(db,id);
   const turn={id:'large',user:{variants:[{id:'large-u',content:'潮🌊'.repeat(330000)}]},assistant:{variantsByUserVariant:{0:[{id:'large-a',content:'reply'}]}}};
@@ -67,5 +105,5 @@ try{
     rebuilt.set(part.data,i*partBytes);
   }
   assert.equal(await digestBytes(rebuilt),await digestBytes(raw));
-  console.log('D1 runtime history rehearsal passed: migration, freeze, batch rollback, read selection, large BLOB transport');
+  console.log('D1 runtime history rehearsal passed: migration, freeze, batch rollback, read selection, concurrent turn writes, receipt rollback, large BLOB transport');
 }finally{await mf.dispose();}

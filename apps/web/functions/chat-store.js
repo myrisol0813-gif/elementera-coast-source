@@ -817,7 +817,11 @@ export async function writeHistoryTurnOperation(db,id,input){
   const operation={id:operation_id,sha:await historyRevision(JSON.stringify({kind,turn_id,base_revision,turn}))};
   const replay=await readTurnWriteReceipt(db,id,operation);if(replay)return replay;
   const previous=await first(db,'SELECT state_json FROM conversation_states WHERE conversation_id=?',[id]);
-  if(!previous?.state_json||await historyRevision(previous.state_json)!==base_revision)throw new ChatStoreError('history_changed','历史已变化，请重新读取。',409);
+  if(!previous?.state_json||await historyRevision(previous.state_json)!==base_revision){
+    // An identical concurrent request may have committed after the first receipt lookup.
+    const committed=await readTurnWriteReceipt(db,id,operation);if(committed)return committed;
+    throw new ChatStoreError('history_changed','历史已变化，请重新读取。',409);
+  }
   const state=normalizeState(JSON.parse(previous.state_json)),index=state.turns.findIndex(t=>t.id===turn_id);
   if((kind==='append')!==(index===-1)||state.turns.filter(t=>t.id===turn_id).length>1)throw new ChatStoreError('history_turn_conflict','轮次不存在或已存在。',409);
   const special=t=>t?.turn_type||Object.values(t?.assistant?.variantsByUserVariant||{}).flat().some(v=>v.reply_sequence||['image_pending','image_tool_ready','image_saved','sticker_tool_ready','sticker_saved'].includes(v.finish_reason)||['landing','dream_tide'].includes(v.generation_source));
