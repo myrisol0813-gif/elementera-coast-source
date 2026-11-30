@@ -88,6 +88,7 @@ export function createChatAttachments({ runtime, ui, toast, composerState }) {
     if (!ui.attachmentMenu || !ui.attachmentButton) return;
     const open = runtime.attachmentMenuOpen && !runtime.generation && runtime.composerReady;
     ui.attachmentMenu.hidden = !open;
+    if(open&&!ui.attachmentMenu.querySelector('[data-attachment-limits]')){const note=document.createElement('small');note.dataset.attachmentLimits='';note.textContent='每个文件 ≤8 MiB，每轮 ≤12 个；每次在线上传请求 ≤10 MiB。';ui.attachmentMenu.append(note);}
     ui.attachmentButton.setAttribute('aria-expanded', open ? 'true' : 'false');
   }
 
@@ -126,6 +127,7 @@ export function createChatAttachments({ runtime, ui, toast, composerState }) {
     try {
       for (const file of files.slice(0, remaining)) {
         try {
+          if(file.size>8*1024*1024)throw new Error('单个附件最多 8 MiB，原文件未上传。');
           const attachment = await uploadAttachment(runtime.currentId, file);
           runtime.pendingAttachments.push(attachment);
           renderPending();

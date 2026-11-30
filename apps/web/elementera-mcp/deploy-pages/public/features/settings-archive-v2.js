@@ -56,6 +56,7 @@ export function createV2Transfer({router,toast,chat,storage}){
         m.modules.map(v=>line(labels[v.module]||v.module,v.count+' 项 · '+(v.coverage==='unavailable'?'未采集':'已列入清单'))).join('');
       html+=choices.map(r=>'<button class="feature-row" type="button" data-action="settings:transfer-v2-select" data-id="'+escapeHtml(r.key)+'" aria-pressed="'+(selected===r.key)+'" '+(busy||preview||result||r.blocked?'disabled':'')+'><span><strong>'+escapeHtml(r.title)+'</strong><small>'+escapeHtml(r.blocked|| (r.kind==='chat'?'聊天窗口':r.kind==='book'?'书房':labels[r.kind]))+'</small></span></button>').join('');
       const deviceChoice=choices.find(r=>r.key===selected)?.deviceBasic;
+      html+=line('云端恢复限制','单条记录 1,800,000 字节；每聊天组最多 80 项、16 MiB。超限请保留原包，不截断恢复。');
       html+=line('断点续接','刷新后重新选择同一份归档及资料，可以续接尚未过期的云端暂存。暂存有效期24小时，仍须重新预览和确认。');
       html+=line('恢复范围',deviceChoice?'只替换当前浏览器的基本设置，不上传云端；不会修改外观、账户或模型密钥。':'仅上传所选项目及其归档依赖；确认后才写入所选资料。');
       if(!choices.length)html+=line('目标暂不支持','请保留原始归档。');
@@ -95,7 +96,7 @@ export function createV2Transfer({router,toast,chat,storage}){
             if(data.manifest.workspace==='backend'&&!(r.module==='chat'&&data.manifest.application_id===APP)&&!(r.module==='library'&&r.id.startsWith('library_books:'))&&!['calendar','worldbook','model_profile'].includes(r.module)&&!(data.manifest.application_id===APP&&['memory_entries','memory_pockets','user_portrait','self_portrait','daily','vault','custom_instructions','tools','dogtalk_records'].includes(r.module)))continue;
             const d=objects.get(r.record_object);
             if(!d||d.size>1800000){
-              options.push({key:'blocked:'+r.module+':'+r.id,kind:r.module,id:r.id,title:(labels[r.module]||r.module)+' · '+r.id,blocked:'记录超过当前云端恢复容量，保留原归档'});
+              options.push({key:'blocked:'+r.module+':'+r.id,kind:r.module,id:r.id,title:(labels[r.module]||r.module)+' · '+r.id,blocked:d?`记录 ${d.size} 字节，超过云端恢复上限 1,800,000 字节；保留原归档`:'缺少原始记录，请保留原归档'});
               continue;
             }
             const raw=new Uint8Array(d.size);let at=0;

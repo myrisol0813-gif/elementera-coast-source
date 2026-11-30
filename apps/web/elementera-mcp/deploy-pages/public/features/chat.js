@@ -134,10 +134,14 @@ export function createChat({ storage, toast, dogtalk, router }) {
   function setStatus(message = '', kind = 'error') {
     if (!ui.status) return;
     const conflict=runtime.historyConflicts.get(runtime.currentId);
+    const capacity=runtime.histories.get(runtime.currentId)?.history_capacity;
+    const warning=capacity?.warning?`在线窗口已使用 ${capacity.used_bytes.toLocaleString()} / ${capacity.limit_bytes.toLocaleString()} 字节，剩余 ${capacity.remaining_bytes.toLocaleString()} 字节，请准备新窗口；可利用剩余容量告别。`:'';
+    message=message||warning;
     ui.status.textContent=conflict?(conflict.durable?'刚才的聊天可能没有保存成功。我们已在这台设备上暂存一份记录，请先下载，再重新打开已保存的聊天。':'刚才的聊天可能没有保存成功，暂存记录也未能确认。请先下载当前记录，不要关闭或刷新页面。'):message;
     ui.status.dataset.kind=conflict?'error':kind;
     ui.status.hidden=!message&&!conflict;
     if(conflict){
+      if(conflict.capacityMessage)ui.status.append(' '+conflict.capacityMessage);
       for(const [action,label] of [['recovery-export','下载聊天备份'],['recovery-resume','返回已保存的聊天']]){
         const button=document.createElement('button');
         button.type='button';button.dataset.action='chat:'+action;button.textContent=label;
