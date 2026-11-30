@@ -1,4 +1,4 @@
-import {ensureChatAttachmentSchema,MAX_ATTACHMENT_BYTES} from './chat-attachments.js';
+import {ensureChatAttachmentSchema,MAX_ATTACHMENT_BYTES,attachmentIntegrityInsert} from './chat-attachments.js';
 import {hasImportTombstone} from './coast-archive-v2-layout.js';
 import {
   ChatStoreError,
@@ -240,6 +240,7 @@ export async function importRikkaHubConversation(db, value = {}) {
   for(const {id,turn,kind,a,stamp} of originalsToWrite){
     writes.push(stmt('INSERT INTO chat_attachments (id,conversation_id,turn_id,kind,name,mime,size,data,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)',id,cid,turn,kind,a.name,a.mime,a.bytes.length,new Uint8Array(),stamp,stamp));
     for(let offset=0,index=0;offset<a.bytes.length;offset+=1048576,index++)writes.push(stmt('INSERT INTO chat_attachment_chunks (attachment_id,chunk_index,data) VALUES (?,?,?)',id,index,a.bytes.slice(offset,offset+1048576)));
+    writes.push(await attachmentIntegrityInsert(db,id,a.bytes));
   }
   if(writes.length>100||[...referenced].reduce((n,[id,refs])=>n+available.get(id).data.length*refs.length,0)>14*1024*1024)fail('rikkahub_import_limit','整窗附件写入超过安全批次上限，未导入。',413);
   try{await db.batch(writes);}catch(error){const raced=await importedConversation(db,sourceWindowId);if(raced)return {status:'skipped',reason:raced.deleted_at?'source_deleted':'source_exists',source_window_id:sourceWindowId,message_count:0,attachment_count:0};throw error;}
@@ -306,6 +307,7 @@ export async function migrateLegacyRikkaAttachments(db,cid){
   for(const {a,t,bytes,kind} of prepared){
     writes.push(stmt('INSERT INTO chat_attachments (id,conversation_id,turn_id,kind,name,mime,size,data,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE '+guard,a.id,cid,t.id,kind,a.filename,a.mime_type,bytes.length,new Uint8Array(),a.created_at,a.created_at,cid,encoded));
     for(let offset=0,index=0;offset<bytes.length;offset+=1048576,index++)writes.push(stmt('INSERT INTO chat_attachment_chunks (attachment_id,chunk_index,data) SELECT ?,?,? WHERE '+guard,a.id,index,bytes.slice(offset,offset+1048576),cid,encoded));
+    writes.push(await attachmentIntegrityInsert(db,a.id,bytes,{guard,args:[cid,encoded]}));
     writes.push(stmt('DELETE FROM rikkahub_import_attachment_chunks WHERE attachment_id=? AND '+guard,a.id,cid,encoded),stmt('DELETE FROM rikkahub_import_attachments WHERE id=? AND '+guard,a.id,cid,encoded));
   }
   if(writes.length>100||prepared.reduce((n,x)=>n+x.bytes.length,0)>14*1024*1024)fail('旧附件转换超过单窗安全批次，原件未更改。',413);

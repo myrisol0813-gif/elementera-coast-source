@@ -556,6 +556,26 @@ assert.match(VISITOR_MODEL_PARTNER_PROMPT_V1, /neutral pending note for later re
 assert.match(VISITOR_MODEL_PARTNER_PROMPT_V1, /Do not expose private owner data/);
 assert.equal(VISITOR_MODEL_PARTNER_PROMPT_V1.includes('主聊天、独立房间、共通聊天室'), false, '后端门锁不重复成为模型说明书');
 
+// More than the historic 500-row cap, including equal timestamps.
+{
+  const stamp='2090-01-01T00:00:00.000Z';
+  const insert=db.database.prepare("INSERT INTO mailbox_messages(id,visitor_id,role,content,created_at,updated_at,status,reply_batch_id,is_visible_to_owner,safety_flag) VALUES(?,?,'visitor',?,?,?,'replied',NULL,0,NULL)");
+  for(let i=0;i<530;i++)insert.run('mailbox-message-page-'+String(i).padStart(4,'0'),alice.id,'fixture '+i,stamp,stamp);
+  const read=async(cursor,token=aliceToken)=>routeMailboxApi(requestWithToken('/api/mailbox/messages?limit=100'+(cursor?'&before='+encodeURIComponent(cursor):''),token),env);
+  let cursor=null,seen=new Set(),pages=0;
+  do{
+    const result=await read(cursor);assert.equal(result.status,200);
+    const data=await result.json();
+    if(!pages)assert.equal(data.messages.at(-1).id,'mailbox-message-page-0529');
+    for(const message of data.messages){assert.equal(message.visitor_id,alice.id);assert.ok(!seen.has(message.id));seen.add(message.id);}
+    cursor=data.next_cursor;pages++;assert.ok(pages<20);
+  }while(cursor);
+  assert.ok(seen.size>=530);assert.ok(seen.has('mailbox-message-page-0000'));assert.ok(pages>=6);
+  assert.equal((await read('invalid')).status,400);
+  const other=await (await read(JSON.stringify([stamp,'mailbox-message-page-0529']),bobToken)).json();
+  assert.ok(other.messages.every(m=>m.visitor_id===bob.id));
+}
+
 const deleteBobResponse = await routeMailboxApi(requestWithToken(
   '/api/mailbox/account',
   bobToken,

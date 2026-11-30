@@ -1,3 +1,4 @@
+import { privateMediaResponse } from './private-media-response.js';
 import {
   apiError,
   json,
@@ -31,16 +32,7 @@ async function body(request) {
 }
 
 function attachmentResponse(value) {
-  return new Response(value.bytes, {
-    headers: {
-      'Content-Type': value.mime_type || 'application/octet-stream',
-      'Content-Length': String(value.byte_length || value.bytes.byteLength || 0),
-      'Content-Security-Policy': "default-src 'none'; sandbox",
-      'Content-Disposition': `${['image/png','image/jpeg','image/webp','image/gif'].includes(value.mime_type) ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(value.filename || 'attachment')}`,
-      'Cache-Control': 'private, max-age=3600',
-      'X-Content-Type-Options': 'nosniff',
-    },
-  });
+  return privateMediaResponse(value.bytes,{mime:value.mime_type,name:value.filename});
 }
 
 export function isRikkaHubApiPath(pathname) {
