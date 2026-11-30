@@ -245,3 +245,65 @@ export async function stepSegmentedArchiveRestore(db,sessionId,manifest,cid){
   }
   return {conversation_id:cid,target_id:row.target_id,checked_turns:head.next_position,verified_turns:row.readback_position,total_turns:v.total_turns,isolated_restored:complete&&row.ledger_verified===1,identity_ledger_verified:row.ledger_verified===1,can_commit:false,scope:'segmented_content_and_identity',reason:'live_restore_and_operational_ledgers_not_supported'};
 }
+
+// Bounded dependency preflight for an archived chat. This validates staged
+// bytes and source references, not target insertion or full archive coverage.
+export async function verifySegmentedArchiveDependencies(db,sessionId,manifest,cid){
+  const {root,v,objects}=await readRoot(db,sessionId,manifest,cid);
+  const modules=new Set(['attachments','voice','dogtalk_records','dogtalk_snapshots','thinking_soil','thinking_soil_history']);
+  const group=manifest.records.filter(r=>modules.has(r.module)&&r.dependencies.includes('chat/'+cid));
+  const keys=new Set(['chat/'+cid,...group.map(r=>r.module+'/'+r.id)]);
+  check(group.length<=80&&group.every(r=>r.dependencies.every(d=>keys.has(d))),'segmented dependency group incomplete or exceeds 80 records');
+  const hashes=new Set([...root.media_objects,...group.flatMap(r=>[r.record_object,...r.media_objects])]);
+  check(v.total_turns<=512&&[...hashes].reduce((n,h)=>n+objects.get(h).size,0)<=16*1024*1024,'dependency preflight exceeds 512 turns or 16 MiB',413);
+  const turnIds=new Set(v.turns.map(t=>t.turn_id)),messages=new Map(),refs=new Map(),voiceRefs=new Map(),snapshotRefs=new Map();
+  for(const t of v.turns){
+    const {turn}=await verifyTurn(db,sessionId,objects,t,v.ledger);
+    for(const [role,variants] of [['user',turn.user.variants],['assistant',Object.values(turn.assistant.variantsByUserVariant).flat()]]){
+      for(const m of variants){
+        messages.set(m.id,{turn:t.turn_id,role});
+        for(const a of m.attachments||[]){
+          check(id(a.id),'invalid attachment reference');
+          const prior=refs.get(a.id);
+          check(!prior||JSON.stringify(prior.ref)===JSON.stringify(a),'inconsistent attachment reference');
+          const ref=prior||{ref:a,turns:new Set()};ref.turns.add(t.turn_id);refs.set(a.id,ref);
+        }
+        for(const voice of m.voice_ids||[]){check(id(voice)&&!voiceRefs.has(voice),'duplicate voice reference');voiceRefs.set(voice,{turn:t.turn_id,message:m.id});}
+        if(m.dogtalk_snapshot_id){const key=m.dogtalk_snapshot_id;check(!snapshotRefs.has(key)||snapshotRefs.get(key)===t.turn_id,'inconsistent snapshot reference');snapshotRefs.set(key,t.turn_id);}
+      }
+    }
+  }
+  let binaryBytes=0;
+  const foundAttachments=new Set(),foundVoices=new Set(),foundSnapshots=new Set(),parents=new Set(group.filter(r=>r.module==='dogtalk_records').map(r=>r.id));
+  for(const r of group){
+    const payload=JSON.parse(dec.decode(await readObject(db,sessionId,objects.get(r.record_object),MAX_ROOT))),m=payload?.data;
+    check(m&&m.conversation_id===cid&&(['thinking_soil','thinking_soil_history'].includes(r.module)||m.id===r.id),'segmented dependency identity mismatch');
+    if(r.module==='attachments'||r.module==='voice'){
+      const attachment=r.module==='attachments',d=objects.get(r.media_objects[0]);
+      check(payload.kind===(attachment?'attachment':'voice')&&r.media_objects.length===1&&d?.size>0&&(attachment?m.size:m.audio_bytes)===d.size&&(m.turn_id==null||turnIds.has(m.turn_id)),'segmented media descriptor or origin mismatch');
+      if(attachment){
+        const ref=refs.get(m.id);
+        check(!ref||(ref.ref.size===m.size&&ref.ref.type===m.kind&&ref.ref.name===m.name&&ref.ref.mime===m.mime&&(m.turn_id==null||[...ref.turns].every(t=>t===m.turn_id))),'attachment metadata differs from history');
+        foundAttachments.add(m.id);
+      }else{
+        const ref=voiceRefs.get(m.id);
+        check(m.message_id==null||messages.has(m.message_id)&&(!m.turn_id||messages.get(m.message_id).turn===m.turn_id),'voice source missing');
+        check(!ref||ref.turn===m.turn_id&&ref.message===m.message_id,'voice source differs from history');
+        foundVoices.add(m.id);
+      }
+      await stageVerifiedObject(d,readStagedArchiveChunks(db,sessionId,d.object_sha256),async()=>{},{maxBytes:16*1024*1024});
+      binaryBytes+=d.size;
+    }else{
+      check(payload.kind===r.module&&r.media_objects.length===0,'invalid segmented related record');
+      if(r.module==='dogtalk_snapshots'){
+        check(parents.has(m.dogtalk_id)&&r.dependencies.includes('dogtalk_records/'+m.dogtalk_id),'snapshot parent missing');
+        const origin=snapshotRefs.get(m.id);
+        check(!origin||m.source_type==='turn'&&m.source_id===origin,'snapshot source differs from history');
+        foundSnapshots.add(m.id);
+      }
+      if(r.module==='thinking_soil_history')check(messages.get(m.assistant_message_id)?.role==='assistant'&&messages.get(m.assistant_message_id)?.turn===m.turn_id,'soil source missing');
+    }
+  }
+  check([...refs.keys()].every(k=>foundAttachments.has(k))&&[...voiceRefs.keys()].every(k=>foundVoices.has(k))&&[...snapshotRefs.keys()].every(k=>foundSnapshots.has(k)),'referenced archived original or snapshot missing');
+  return {conversation_id:cid,related_records:group.length,binary_bytes:binaryBytes,declared_dependencies_verified:true,referenced_originals_verified:true,can_commit:false,scope:'bounded_declared_dependency_preflight'};
+}
