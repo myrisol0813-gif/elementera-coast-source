@@ -723,6 +723,51 @@ export function requireCompleteHistoryWrite(value){
     throw new ChatStoreError('history_partial','只读、分段或不完整的历史不能覆盖完整聊天记录。',409);
   }
 }
+
+async function hasHistoryRollback(db,id){
+  if(!await first(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='coast_history_rollback_receipts'"))return false;
+  return !!await first(db,'SELECT token FROM coast_history_rollback_receipts WHERE conversation_id=? LIMIT 1',[id]);
+}
+// Full-state clients are permitted after rollback only on a fresh revision.
+// Register both old and new identities in the same transaction as the CAS.
+function fullHistoryIdentityClaims(old,state,allowDelete){
+  const collect=turns=>{
+    const ids=new Map(),turnIds=new Set();
+    for(const t of turns){
+      if(turnIds.has(t.id))throw new ChatStoreError('history_identity_conflict','轮次身份重复。',409);
+      turnIds.add(t.id);
+      for(const [mid,role,parent] of turnIdentities(t)){
+        if(ids.has(mid))throw new ChatStoreError('history_identity_conflict','消息身份重复。',409);
+        ids.set(mid,[mid,t.id,role,parent,1]);
+      }
+    }
+    return ids;
+  };
+  const prior=collect(old.turns),incoming=collect(state.turns);
+  for(const [mid,p] of prior){
+    const n=incoming.get(mid);
+    if(!n&&!allowDelete)throw new ChatStoreError('history_delete_revision_required','删除历史需要当前删除版本。',409);
+    if(n&&p.slice(1,4).some((x,i)=>x!==n[i+1]))throw new ChatStoreError('history_identity_conflict','消息身份所属分支发生变化。',409);
+  }
+  for(const [mid,n] of incoming)if(!prior.has(mid))prior.set(mid,[...n.slice(0,4),0]);
+  return JSON.stringify([...prior.values()]);
+}
+async function commitRestoredFullHistory(db,id,previous,nextJson,timestamp,old,state,allowDelete){
+  const claims=fullHistoryIdentityClaims(old,state,allowDelete);
+  if(new TextEncoder().encode(claims).length>1500000)throw new ChatStoreError('history_identity_capacity','消息身份清单超过安全写入容量，请使用轮次操作。',409);
+  const args=[claims,id],conflict=turnIdentityConflictSql();
+  if(await first(db,conflict,args))throw new ChatStoreError('history_identity_conflict','消息身份已经退役或属于其他分支。',409);
+  const q=(sql,...values)=>db.prepare(sql).bind(...values);
+  const result=await db.batch([
+    prepareLegacyHistoryWrite(db,nextJson,timestamp,id,previous," AND EXISTS(SELECT 1 FROM conversations WHERE id=? AND user_id='owner' AND deleted_at IS NULL) AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running') AND NOT EXISTS(SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND status='running') AND NOT EXISTS(SELECT 1 FROM chat_single_runs WHERE conversation_id=?) AND NOT EXISTS("+conflict+")",[id,id,id,id,...args]),
+    // changes() is scoped to the immediately previous statement in the batch.
+    // Neither the timestamp nor identity ledger may change on a lost CAS.
+    q("UPDATE conversations SET updated_at=? WHERE id=? AND user_id='owner' AND deleted_at IS NULL AND changes()=1",timestamp,id),
+    q("INSERT OR IGNORE INTO coast_history_write_identities(conversation_id,message_id,turn_id,role,parent_id) SELECT ?,json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),json_extract(j.value,'$[2]'),json_extract(j.value,'$[3]') FROM json_each(?) j WHERE changes()=1",id,claims)
+  ]);
+  if(result[0]?.meta?.changes!==1||result[1]?.meta?.changes!==1)throw new ChatStoreError('history_changed','历史或执行状态发生变化，未确认保存。',409);
+}
+
 async function writeConversationStateInternal(db, id, value, {deleteRevision=null,baseRevision=null,withRevision=false,operation=null}={}) {
   requireCompleteHistoryWrite(value);
   await ensureChatSchema(db);
@@ -732,6 +777,8 @@ async function writeConversationStateInternal(db, id, value, {deleteRevision=nul
   const previous = await first(db,'SELECT state_json FROM conversation_states WHERE conversation_id=?',[conversationId]);
   if(!previous?.state_json)throw new ChatStoreError('conversation_state_missing','聊天记录不存在，未创建替代数据。',409);
   if(baseRevision!==null && baseRevision!==await historyRevision(previous.state_json))throw new ChatStoreError('history_changed','聊天记录已经变化；未覆盖原记录。',409);
+  const restoredFull=!operation&&await hasHistoryRollback(db,conversationId);
+  if(restoredFull&&baseRevision===null)throw new ChatStoreError('history_revision_required','恢复后的历史须携带最新版本才能完整保存。',409);
   const old=normalizeState(JSON.parse(previous.state_json));
   const allowDelete=deleteRevision!==null&&deleteRevision===old.updated_at;
   // Stale or older clients may not accidentally erase sent wake messages.
@@ -777,6 +824,10 @@ async function writeConversationStateInternal(db, id, value, {deleteRevision=nul
     const prior=await readTurnWriteReceipt(db,conversationId,operation);
     if(prior)return prior;
     throw new ChatStoreError('history_changed','历史或执行状态已变化，未提交轮次操作。',409);
+  }
+  if(restoredFull){
+    await commitRestoredFullHistory(db,conversationId,previous.state_json,nextJson,timestamp,old,normalizeState(state),allowDelete);
+    return withRevision?{state,revision:await historyRevision(nextJson)}:state;
   }
   const changed=await prepareLegacyHistoryWrite(db,nextJson,timestamp,conversationId,previous.state_json," AND EXISTS (SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running')",[conversationId,conversationId]).run();
   if(changed.meta?.changes!==1)throw new ChatStoreError('history_changed','聊天在保存时发生变化，请刷新；未覆盖原记录。',409);

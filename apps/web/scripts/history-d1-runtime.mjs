@@ -152,6 +152,26 @@ try{
   await assert.rejects(()=>writeHistoryTurnOperation(db,cv.id,{operation_id:'revive-original-retired',base_revision:recovered.revision,kind:'append',turn_id:oldRetired.id,turn:oldRetired}),e=>e.type==='history_identity_conflict');
   await assert.rejects(()=>writeHistoryTurnOperation(db,cv.id,{operation_id:'retired-after-rollback',base_revision:recovered.revision,kind:'append',turn_id:'t-1',turn:saved.state.turns[1]}),e=>e.type==='history_identity_conflict');
 
+
+  // Late legacy full-state clients must not erase post-cutover writes or revive IDs.
+  const restoredBefore=await readConversationState(db,cv.id,{withRevision:true});
+  await assert.rejects(()=>writeConversationState(db,cv.id,saved.state),e=>e.type==='history_revision_required');
+  await assert.rejects(()=>writeConversationState(db,cv.id,saved.state,{baseRevision:saved.revision}),e=>e.type==='history_changed');
+  await assert.rejects(()=>writeConversationState(db,cv.id,{...restoredBefore.state,turns:restoredBefore.state.turns.slice(0,2)},{baseRevision:restoredBefore.revision}),e=>e.type==='history_delete_revision_required');
+  await assert.rejects(()=>writeConversationState(db,cv.id,{...restoredBefore.state,turns:[...restoredBefore.state.turns,oldRetired]},{baseRevision:restoredBefore.revision}),e=>e.type==='history_identity_conflict');
+  const extra=normalizeState({turns:[{id:'after-rollback',user:{variants:[{id:'after-rollback-u',content:'new after rollback'}]},assistant:{variantsByUserVariant:{0:[]}}}]}).turns[0];
+  const afterFull=await writeConversationState(db,cv.id,{...restoredBefore.state,turns:[...restoredBefore.state.turns,extra]},{baseRevision:restoredBefore.revision,withRevision:true});
+  assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_write_identities WHERE conversation_id=? AND message_id=?',cv.id,'after-rollback-u').first()).n,1);
+  const afterDelete=await writeConversationState(db,cv.id,restoredBefore.state,{baseRevision:afterFull.revision,deleteRevision:afterFull.state.updated_at,withRevision:true});
+  await assert.rejects(()=>writeConversationState(db,cv.id,{...afterDelete.state,turns:[...afterDelete.state.turns,extra]},{baseRevision:afterDelete.revision}),e=>e.type==='history_identity_conflict');
+  const failTurn=normalizeState({turns:[{id:'fail-full',user:{variants:[{id:'fail-full-u',content:'rollback probe'}]},assistant:{variantsByUserVariant:{0:[]}}}]}).turns[0];
+  const fullRaw=await sql('SELECT state_json,updated_at FROM conversation_states WHERE conversation_id=?',cv.id).first();
+  await db.prepare("CREATE TRIGGER coast_runtime_full_fail BEFORE INSERT ON coast_history_write_identities WHEN NEW.message_id='fail-full-u' BEGIN SELECT RAISE(ABORT,'runtime_full_rollback'); END").run();
+  try{
+    await assert.rejects(()=>writeConversationState(db,cv.id,{...afterDelete.state,turns:[...afterDelete.state.turns,failTurn]},{baseRevision:afterDelete.revision}),/runtime_full_rollback/);
+    assert.deepEqual(await sql('SELECT state_json,updated_at FROM conversation_states WHERE conversation_id=?',cv.id).first(),fullRaw);
+  }finally{await db.prepare('DROP TRIGGER coast_runtime_full_fail').run();}
+
   // Exercise the actual legacy-authority turn operation, not the isolated
   // incremental prototype. Two operations share a revision; only one may win.
   const race=await createConversation(db,'Synthetic write race','main');
