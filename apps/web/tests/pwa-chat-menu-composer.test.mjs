@@ -1,3 +1,4 @@
+import {createHistoryBrowsePanel} from '../elementera-mcp/deploy-pages/public/features/chat/history-browse-panel.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -219,4 +220,30 @@ await spine.unmount();
 assert.equal(viewportResize, null, 'Shell removes visualViewport listener when unmounted');
 assert.equal(document.documentElement.style.getPropertyValue('--app-viewport-height'), '');
 
+// Recovery UI remains separate from ordinary chat history and never
+// submits without explicit interaction.
+let journalItems=[{operationId:'pending-ui',kind:'append',turnId:'pending-turn'}],uiSubmits=0,uiReads=0,writeEnabled=true,conflict=true;
+const recoveryClient={page:async()=>{uiReads++;return {turns:[],total_turns:0,next_before:null,...(writeEnabled?{write_contract:{version:1}}:{})};},pending:async()=>journalItems,recover:async()=>({body:'{"content":"<script>not executable</script>"}'}),submit:async()=>{uiSubmits++;if(conflict)throw Object.assign(Error('conflict'),{type:'history_changed'});journalItems=[];return {recovery_pending:false};}};
+const browse=createHistoryBrowsePanel({documentRef:document,storageFactory:()=>({}),clientFactory:()=>recoveryClient});
+const waitFor=async condition=>{for(let i=0;i<50&&!condition();i++)await new Promise(r=>setTimeout(r,0));assert.ok(condition());};
+const findButton=label=>[...document.querySelectorAll('.history-browse-panel button')].find(b=>b.textContent===label);
+await browse.open('conversation-2','Recovery fixture');
+assert.equal(uiSubmits,0);
+findButton('查看原请求').click();
+await waitFor(()=>!document.querySelector('.history-browse-panel pre').hidden);
+assert.match(document.querySelector('.history-browse-panel pre').textContent,/<script>/);
+assert.equal(document.querySelector('.history-browse-panel pre script'),null);
+findButton('重试原保存').click();
+await waitFor(()=>document.querySelector('.history-browse-panel').textContent.includes('历史版本已变化'));
+assert.equal(uiSubmits,1);assert.equal(journalItems.length,1);
+conflict=false;
+findButton('重试原保存').click();
+await waitFor(()=>document.querySelector('.history-browse-panel').textContent.includes('原保存已确认'));
+assert.equal(uiSubmits,2);assert.equal(uiReads,2);assert.equal(journalItems.length,0);
+browse.close();
+journalItems=[{operationId:'pending-ui',kind:'append',turnId:'pending-turn'}];writeEnabled=false;
+await browse.open('conversation-2','Read only');
+assert.equal(findButton('重试原保存').disabled,true);
+assert.equal(uiSubmits,2);
+browse.close();
 console.log('pwa-chat-menu-composer: ok');

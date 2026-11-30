@@ -1,21 +1,27 @@
-import {createSegmentedHistoryReader} from './history-segment-reader.js';
+import {createSelectedHistoryClient} from './history-selected-client.js';
+function browserStorage(){return globalThis.localStorage;}
 // Independent read-only surface; no history cache, composer or save callback.
-export function createHistoryBrowsePanel({readerFactory=createSegmentedHistoryReader,documentRef=document}={}){
+export function createHistoryBrowsePanel({readerFactory=null,clientFactory=createSelectedHistoryClient,storageFactory=browserStorage,documentRef=document}={}){
   let active=null;
   function close(){if(!active)return;const a=active;active=null;a.controller.abort();if(a.dialog.open)a.dialog.close();a.dialog.remove();}
   function el(tag,text,cls){const node=documentRef.createElement(tag);if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;}
   function button(text,action){const b=el('button',text);b.type='button';b.addEventListener('click',action);return b;}
   async function open(conversationId,title){
-    close();const reader=readerFactory(conversationId),controller=new AbortController(),signal=controller.signal;
+    close();let client=null,storageUnavailable=false;
+    if(!readerFactory)try{const storage=storageFactory();if(!storage)throw Error('storage unavailable');client=clientFactory(conversationId,{storage});}catch{storageUnavailable=true;}
+    const reader=readerFactory?readerFactory(conversationId):client||clientFactory(conversationId),controller=new AbortController(),signal=controller.signal;
     const dialog=el('dialog',undefined,'rikka-import-preview history-browse-panel');dialog.setAttribute('aria-label','只读历史浏览');
     const a={dialog,controller};active=a;let page=null,busy=false;
-    const heading=el('h3',title||'聊天历史'),note=el('p','只读浏览已保存的版本，不修改聊天、分支或草稿。单页20轮，单轮上限16 MiB。');
+    const heading=el('h3',title||'聊天历史'),note=el('p','浏览已保存的版本，不覆盖聊天、分支或草稿。单页20轮，单轮上限16 MiB。');
     const status=el('p','正在读取目录…');status.setAttribute('role','status');
     const rows=el('div',undefined,'rikka-preview-rows'),detail=el('section',undefined,'history-browse-detail'),actions=el('div',undefined,'rikka-preview-actions');
     const older=button('更早的记录',()=>void load(page?.next_before??null)),restart=button('重新读取最新',()=>void load(null)),exit=button('关闭',close);
-    actions.append(older,restart,exit);dialog.append(heading,note,status,rows,actions,detail);
+    const recovery=el('section',undefined,'history-browse-detail'),recoveryRows=el('div',undefined,'rikka-preview-rows'),recoveryStatus=el('p'),original=el('pre');
+    recovery.hidden=true;original.hidden=true;recoveryStatus.setAttribute('role','status');
+    recovery.append(el('h4','本机待确认保存'),el('p','原请求仅保存在本浏览器，包含原始正文。不会自动重发；重试不生成模型回复。'),recoveryStatus,recoveryRows,original);
+    actions.append(older,restart,exit);dialog.append(heading,note,status,recovery,rows,actions,detail);
     const alive=()=>active===a&&!signal.aborted;
-    function sync(){older.disabled=busy||!page||page.next_before===null;restart.disabled=busy;for(const b of rows.querySelectorAll('button'))b.disabled=busy;}
+    function sync(){older.disabled=busy||!page||page.next_before===null;restart.disabled=busy;for(const b of rows.querySelectorAll('button'))b.disabled=busy;for(const b of recoveryRows.querySelectorAll('button'))b.disabled=busy||(b.dataset.retry==='true'&&page?.write_contract?.version!==1);}
     function failure(e){if(alive())status.textContent=e?.type==='history_changed'?'历史已变化，请重新读取最新目录。':'读取失败：'+(e?.message||'校验未通过');}
     async function show(meta){
       if(busy||!page||!alive())return;busy=true;sync();detail.replaceChildren();status.textContent='正在验证第 '+(meta.position+1)+' 轮…';
@@ -28,13 +34,44 @@ export function createHistoryBrowsePanel({readerFactory=createSegmentedHistoryRe
         status.textContent='本轮校验通过。仅显示已保存正文与附件引用。';
       }catch(e){failure(e);}finally{if(alive()){busy=false;sync();}}
     }
+    async function refreshRecovery(){
+      if(!alive())return;
+      recoveryRows.replaceChildren();original.hidden=true;original.textContent='';
+      if(storageUnavailable){recovery.hidden=false;recoveryStatus.textContent='本机存储不可读取，无法确认是否有待保存记录。';return;}
+      if(!client?.pending)return;
+      try{
+        const pending=await client.pending();if(!alive())return;
+        recovery.hidden=pending.length===0;
+        recoveryStatus.textContent=page?.write_contract?.version===1?'请选择需要确认的原保存请求。':'当前窗口未开放分段写入，仅可查看原请求。';
+        for(const item of pending){
+          const row=el('article',undefined,'rikka-preview-row'),body=el('div'),buttons=el('div',undefined,'rikka-preview-actions');
+          body.append(el('strong',({append:'新增轮次',replace:'替换轮次',delete:'删除轮次'})[item.kind]),el('small','操作 '+item.operationId));
+          const inspect=button('查看原请求',async()=>{if(busy||!alive())return;busy=true;sync();try{const op=await client.recover(item.operationId);if(alive()){original.textContent=op.body;original.hidden=false;}}catch(e){if(alive())recoveryStatus.textContent=e.message||'原请求校验失败。';}finally{if(alive()){busy=false;sync();}}});
+          const retry=button('重试原保存',async()=>{
+            if(busy||!alive()||page?.write_contract?.version!==1)return;
+            busy=true;sync();recoveryStatus.textContent='正在确认原保存请求…';
+            let receipt=null;
+            try{const op=await client.recover(item.operationId);receipt=await client.submit(op,{signal});}
+            catch(e){if(alive())recoveryStatus.textContent=e?.type==='history_changed'?'历史版本已变化，原请求仍保留。':'保存未确认，原请求仍保留：'+(e?.message||'未知错误');}
+            finally{if(alive()){busy=false;sync();}}
+            if(!alive()||!receipt)return;
+            await load(null);
+            if(alive()){
+              recovery.hidden=false;
+              recoveryStatus.textContent=receipt.recovery_pending?'服务端已确认，本机清理未完成。':'原保存已确认，未重复新增消息。';
+            }
+          });
+          retry.dataset.retry='true';buttons.append(inspect,retry);body.append(buttons);row.append(body);recoveryRows.append(row);
+        }
+      }catch(e){if(alive()){recovery.hidden=false;recoveryStatus.textContent='本机待确认记录无法校验，未重发：'+(e?.message||'未知错误');}}
+    }
     async function load(before){
       if(busy||!alive())return;busy=true;sync();status.textContent='正在读取目录…';
       try{const next=await reader.page({limit:20,...(before!==null?{before,revision:page.history_revision}:{}),signal});if(!alive())return;
         page=next;rows.replaceChildren();detail.replaceChildren();
         for(const meta of page.turns)rows.append(button('第 '+(meta.position+1)+' 轮 · '+Math.ceil(meta.byte_length/1024)+' KiB',()=>void show(meta)));
         status.textContent=page.turns.length?'第 '+(page.turns[0].position+1)+'–'+(page.turns.at(-1).position+1)+' 轮，共 '+page.total_turns+' 轮。':'此窗口暂无历史。';
-      }catch(e){failure(e);}finally{if(alive()){busy=false;sync();}}
+      }catch(e){failure(e);}finally{if(alive()){await refreshRecovery();if(alive()){busy=false;sync();}}}
     }
     dialog.addEventListener('cancel',e=>{e.preventDefault();close();});dialog.addEventListener('close',()=>{if(active===a)close();});
     documentRef.body.append(dialog);dialog.showModal();await load(null);
