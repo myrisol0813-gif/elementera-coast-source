@@ -61,7 +61,15 @@ export async function recordDreamTool(db,claim,step,index,receipt,now=Date.now()
   const r=await stmt(db,`UPDATE dream_tide_tool_events SET status=?,receipt_json=?,finished_at=? WHERE claim_id=? AND step_index=? AND call_index=? AND status='claimed'
     AND EXISTS(SELECT 1 FROM dream_tide_runs r WHERE r.claim_id=? AND r.conversation_id=? AND r.arm_revision=? AND r.status='running')`,
     safe.ok?'completed':'failed',JSON.stringify(safe),now,claim.claimId,step,index,...args(claim)).run();
-  return r.meta.changes===1;
+  if(r.meta.changes===1)return true;
+  // A segmented send commits its success receipt with the actual delivery.
+  // The caller's usual receipt recording can acknowledge the same fact only.
+  if(safe.ok&&safe.record_id&&!Object.keys(safe).some(k=>!['ok','record_id'].includes(k))){
+    const saved=await stmt(db,"SELECT receipt_json FROM dream_tide_tool_events WHERE claim_id=? AND step_index=? AND call_index=? AND tool_name='dream_send_message' AND status='completed'",claim.claimId,step,index).first();
+    const prior=saved?.receipt_json?JSON.parse(saved.receipt_json):null;
+    if(prior?.ok===true&&prior.record_id===safe.record_id&&Object.keys(prior).length===2)return true;
+  }
+  return false;
 }
 export async function writeDreamNote(db,claim,body,now=Date.now()){
   if(!validBody(body))return false;

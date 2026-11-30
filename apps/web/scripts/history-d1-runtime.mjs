@@ -1,3 +1,5 @@
+import {armDreamTide,claimDreamTide,settleDreamTide} from '../functions/dream-tide-ledger.js';
+import {reserveDreamStep,recordDreamStep,reserveDreamTool,recordDreamTool} from '../functions/dream-tide-records.js';
 import {executeDurableReplyRun,acquireReplyRun,reserveReplyStep,claimReplyStep,commitReplyStep,recoverStaleReplyRuns} from '../functions/chat-reply-run.js';
 import {getWritableHistoryRehearsal,readSelectedProducerState,writeSelectedHistoryTurn,selectedHistoryRevision} from '../functions/chat-history-writable.js';
 import {restoreLegacyHistoryRehearsal} from '../functions/chat-history-rollback.js';
@@ -6,7 +8,7 @@ import {routeChatApi} from '../functions/chat-router.js';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
-import {createConversation,readConversationState,writeConversationState,writeHistoryTurnOperation,normalizeState} from '../functions/chat-store.js';
+import {appendDreamMessage,createConversation,readConversationState,writeConversationState,writeHistoryTurnOperation,normalizeState} from '../functions/chat-store.js';
 import {stageHistoryShadowPart,verifyHistoryShadow} from '../functions/chat-history-shadow.js';
 import {beginHistoryMigrationRehearsal,stepHistoryMigrationRehearsal,beginHistoryMigrationVerification,stepHistoryMigrationVerification} from '../functions/chat-history-migration.js';
 import {captureLegacyHistoryForRehearsal,beginBoundHistoryCutoverRehearsal,installHistoryFreezeRehearsal,acquireHistoryFreezeRehearsal,beginWritableHistoryRehearsal,selectFrozenHistoryReadSide,readFrozenHistoryPage,readFrozenHistoryTurn,releaseHistoryFreezeRehearsal} from '../functions/chat-history-cutover.js';
@@ -273,6 +275,39 @@ try{
   assert.equal((await sql('SELECT status FROM chat_reply_runs WHERE sequence_id=?',expiredRi.sequenceId).first()).status,'interrupted');
   assert.equal(await commitReplyStep(db,expiredRi,'seg-reply-expired-msg',{id:'seg-reply-expired-msg',content:'late reply',finish_reason:'stop'},{tool_calls:0,total_tokens:10,continue_requested:false}),null);
   assert.equal((await getWritableHistoryRehearsal(db,replyCv.id)).target_revision,afterCancel.target_revision);
+
+
+  // Use the real claim/step/tool ledger and delivery producer in the isolated
+  // selected window. Normal scheduler claims must remain disabled.
+  const wakeNow=Date.parse('2026-10-05T12:00:00Z'),model='test/text';
+  const wakeRev=await armDreamTide(db,replyCv.id,{dailyTime:'12:00',timeZone:'UTC',execution:{tokenBudget:100,outputLimit:50,toolBudget:3,readTurns:2,invitation:'synthetic',allowMessage:true}},model,wakeNow-60000);
+  assert.ok(wakeRev);
+  assert.equal(await claimDreamTide(db,replyCv.id,{now:wakeNow,currentModelId:model,busy:false}),null);
+  const wake=await claimDreamTide(db,replyCv.id,{now:wakeNow,currentModelId:model,busy:false,segmentedDeliveryRehearsal:true});
+  assert.ok(wake);
+  assert.equal(await reserveDreamStep(db,wake,0,wakeNow),true);
+  assert.equal(await recordDreamStep(db,wake,0,'completed',{},wakeNow),true);
+  assert.equal(await reserveDreamTool(db,wake,0,0,'dream_send_message',wakeNow),true);
+  const wakeBefore=await getWritableHistoryRehearsal(db,replyCv.id);
+  await db.prepare("CREATE TRIGGER coast_runtime_wake_fail BEFORE UPDATE OF target_revision ON coast_history_freeze_rehearsal WHEN NEW.conversation_id='"+replyCv.id+"' BEGIN SELECT RAISE(ABORT,'runtime_wake_rollback'); END").run();
+  try{
+    await assert.rejects(()=>appendDreamMessage(db,wake,0,0,'wake text',wakeNow),/runtime_wake_rollback/);
+    assert.equal((await getWritableHistoryRehearsal(db,replyCv.id)).target_revision,wakeBefore.target_revision);
+    assert.equal((await sql("SELECT status FROM dream_tide_tool_events WHERE claim_id=? AND step_index=0 AND call_index=0",wake.claimId).first()).status,'claimed');
+    assert.equal((await sql("SELECT COUNT(*) AS n FROM dream_tide_arrivals WHERE conversation_id=? AND kind='message'",replyCv.id).first()).n,0);
+  }finally{await db.prepare('DROP TRIGGER coast_runtime_wake_fail').run();}
+  const sent=await appendDreamMessage(db,wake,0,0,'wake text',wakeNow);
+  assert.equal(sent.ok,true);
+  assert.equal(await recordDreamTool(db,wake,0,0,{ok:true,record_id:sent.record_id},wakeNow),true);
+  assert.equal(await recordDreamTool(db,wake,0,0,{ok:true,record_id:'different'},wakeNow),false);
+  assert.equal((await appendDreamMessage(db,wake,0,0,'wake text',wakeNow)).ok,false);
+  const wakeAfter=await getWritableHistoryRehearsal(db,replyCv.id);
+  const wakeState=await readSelectedProducerState(db,wakeAfter);
+  assert.equal(wakeState.turns.at(-1).wake_activity_id,wake.claimId);
+  assert.equal(wakeState.turns.at(-1).assistant.variantsByUserVariant['0'][0].content,'wake text');
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM dream_tide_arrivals WHERE conversation_id=? AND message_id=?",replyCv.id,sent.record_id).first()).n,1);
+  assert.equal(await settleDreamTide(db,wake,'completed',wakeNow),true);
+  assert.equal((await sql('SELECT state_json FROM conversation_states WHERE conversation_id=?',replyCv.id).first()).state_json,replySource.raw);
 
   // Exercise the actual legacy-authority turn operation, not the isolated
   // incremental prototype. Two operations share a revision; only one may win.

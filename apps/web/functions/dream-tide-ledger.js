@@ -1,3 +1,4 @@
+import {getWritableHistoryRehearsal} from './chat-history-writable.js';
 import {ensureChatSchema} from './chat-store.js';
 import {DREAM_CONTEXT_FLAGS,DREAM_TOOL_FLAGS} from './dream-tide-policy.js';
 import {dreamTideCandidate,localClock,dreamScheduleView} from './dream-tide-schedule.js';
@@ -154,12 +155,17 @@ export async function setDreamTideExtra(db,cid,revision,extraId,at,now=Date.now(
     AND extra_id IS NULL AND NOT EXISTS(SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND slot_key=?)`,
     extraId,at,cid,revision,cid,'extra:'+extraId).run());
 }
-export async function claimDreamTide(db,cid,{now=Date.now(),currentModelId,busy=true,expectedRevision=null}={}){
+export async function claimDreamTide(db,cid,{now=Date.now(),currentModelId,busy=true,expectedRevision=null,segmentedDeliveryRehearsal=false}={}){
   if(!id(cid)||!time(now)||busy!==false)return null;
   await schema(db);
   let arm=await stmt(db,"SELECT * FROM dream_tide_arms WHERE conversation_id=? AND enabled=1",cid).first();
   if(await expireExtra(db,arm,now))arm=await stmt(db,"SELECT * FROM dream_tide_arms WHERE conversation_id=? AND enabled=1",cid).first();
   if(!arm||currentModelId!==arm.model_id||(expectedRevision!==null&&arm.revision!==expectedRevision))return null;
+  const selected=await getWritableHistoryRehearsal(db,cid);
+  // Only the explicit isolated delivery harness may claim a segmented wake.
+  // The actual scheduler/device execution remains blocked until its other
+  // reads and tools have been migrated.
+  if(selected&&!segmentedDeliveryRehearsal)return null;
   const config=JSON.parse(arm.config_json);
   const state={armed:true,armedAt:arm.armed_at,busy:false,
     extra:arm.extra_id?{id:arm.extra_id,at:arm.extra_at}:null};

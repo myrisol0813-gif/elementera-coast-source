@@ -39,7 +39,7 @@ export async function writeSelectedHistoryTurn(db,selected,input){
       for(let i=0;i<manifest.partHashes.length;i++)await stageIncrementalPart(db,selected.target_id,opId,i,raw.subarray(i*size,(i+1)*size));
     }
     const receipt=await publishIncrementalOperation(db,selected.target_id,opId,{
-      includeCommitOutcome:true,admissionSql:selectionGuard+" AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running')",admissionArgs:[selected.conversation_id,selected.token,selected.selection_epoch,base,selected.conversation_id],
+      includeCommitOutcome:true,admissionSql:selectionGuard+" AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running') AND NOT EXISTS(SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND status='running')",admissionArgs:[selected.conversation_id,selected.token,selected.selection_epoch,base,selected.conversation_id,selected.conversation_id],
       effects:ctx=>[selectedPublicationEffect(db,selectedForPublication,ctx)]
     });
     return {operation_id:input.operation_id,base_revision:input.base_revision,history_revision:await selectedHistoryRevision(selected,receipt.revision),replayed:receipt.replayed};
@@ -70,9 +70,9 @@ export async function readSelectedProducerState(db,s){
   if(turns.length!==total||!await db.prepare('SELECT 1 WHERE '+gate.sql).bind(...gate.args).first())fail('history_changed','分段版本已变化。');
   return {...JSON.parse(header.header_json),updated_at:selectedHistoryUpdatedAt(s),turns};
 }
-export async function publishSelectedProducerTurn(db,s,{operationId,turn,admissionSql,admissionArgs,effects}){
+export async function publishSelectedProducerTurn(db,s,{operationId,kind='replace',turn,admissionSql,admissionArgs,effects}){
   const gate=selectedHeadGate(s);
-  const manifest=await describeIncrementalOperation({operationId,baseRevision:s.target_revision,kind:'replace',turnId:turn.id,turn});
+  const manifest=await describeIncrementalOperation({operationId,baseRevision:s.target_revision,kind,turnId:turn.id,turn});
   await stageIncrementalManifest(db,s.target_id,manifest);
   const raw=enc.encode(JSON.stringify(turn)),size=256*1024;
   for(let i=0;i<manifest.partHashes.length;i++)await stageIncrementalPart(db,s.target_id,operationId,i,raw.subarray(i*size,(i+1)*size));

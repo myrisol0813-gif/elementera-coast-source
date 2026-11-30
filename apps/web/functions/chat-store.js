@@ -1,4 +1,4 @@
-import {getWritableHistoryRehearsal} from './chat-history-writable.js';
+import {getWritableHistoryRehearsal,readSelectedProducerState,publishSelectedProducerTurn} from './chat-history-writable.js';
 import {prepareLegacyHistoryWrite} from './chat-history-write-boundary.js';
 import { recoverImageTasks, protectImageHistory } from './image-task-recovery.js';
 import { protectReplyGroupHistory, recoverStaleReplyRuns, isReplyRunActive } from './chat-reply-run.js';
@@ -600,13 +600,15 @@ export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()
       !/^[A-Za-z0-9_.:-]{1,100}$/.test(claim?.claimId||''))return {ok:false,reason:'invalid_message'};
   await ensureChatSchema(db);
   const cid=claim.conversationId,tid='turn_dream_'+claim.claimId+'_'+step+'_'+index,mid='msg_dream_'+claim.claimId+'_'+step+'_'+index;
-  const row=await first(db,'SELECT state_json FROM conversation_states WHERE conversation_id=?',[cid]);
-  if(!row?.state_json)return {ok:false,reason:'history_missing'};
-  const state=normalizeState(JSON.parse(row.state_json));
+  const selected=await getWritableHistoryRehearsal(db,cid);
+  if(selected&&(imageIds.length||stickerIds.length||voiceIds.length))return {ok:false,reason:'segmented_media_not_supported'};
+  const row=selected?null:await first(db,'SELECT state_json FROM conversation_states WHERE conversation_id=?',[cid]);
+  if(!selected&&!row?.state_json)return {ok:false,reason:'history_missing'};
+  const state=selected?await readSelectedProducerState(db,selected):normalizeState(JSON.parse(row.state_json));
   if(state.turns.some(t=>t.id===tid||[...t.user.variants,...Object.values(t.assistant.variantsByUserVariant).flat()].some(v=>v.id===mid)))return {ok:false,reason:'message_already_exists'};
   // The existing history envelope is bounded. Never silently evict an old
   // turn just because an autonomous tool attempted to append a new message.
-  if(state.turns.length>=MAX_TURNS)return {ok:false,reason:'history_capacity'};
+  if(!selected&&state.turns.length>=MAX_TURNS)return {ok:false,reason:'history_capacity'};
   const events=(await db.prepare("SELECT step_index,call_index,tool_name,status,receipt_json FROM dream_tide_tool_events WHERE claim_id=? AND (step_index<? OR (step_index=? AND call_index<?)) ORDER BY step_index,call_index").bind(claim.claimId,step,step,index).all()).results||[];
   // Media is explicitly selected by the model, not automatically forwarded.
   // Only originals produced by successful earlier events of this very claim
@@ -672,6 +674,18 @@ export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()
   state.turns.push(normalizeTurn({id:tid,turn_type:'dream_tide',wake_activity_id:claim.claimId,model_id:claim.modelId,user:{active:0,variants:[]},
     assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:mid,content:body,created_at:stamp,model_id:claim.modelId,generation_source:'dream_tide',finish_reason:'stop',furniture_runs:furniture,attachments,voice_ids:voiceIds,desk_slip:deskSlip,archive_retained_desk_slip:true}]}}}));
   state.updated_at=stamp;
+  if(selected){
+    const normalized=normalizeState(state),turn=normalized.turns.at(-1);
+    if(state.turns.slice(0,-1).some((t,i)=>JSON.stringify(t)!==JSON.stringify(normalized.turns[i])))return {ok:false,reason:'segmented_multi_turn_required'};
+    const admission="EXISTS(SELECT 1 FROM dream_tide_runs r JOIN dream_tide_arms a ON a.conversation_id=r.conversation_id JOIN dream_tide_tool_events e ON e.claim_id=r.claim_id JOIN conversations c ON c.id=r.conversation_id WHERE r.claim_id=? AND r.conversation_id=? AND r.arm_revision=? AND r.model_id=? AND r.status='running' AND a.enabled=1 AND a.revision=r.arm_revision AND json_extract(a.config_json,'$.execution.allowMessage')=1 AND e.step_index=? AND e.call_index=? AND e.tool_name='dream_send_message' AND e.status='claimed' AND c.user_id='owner' AND c.deleted_at IS NULL AND c.room_type='main' AND c.source='coast' AND c.conversation_kind='chat')";
+    const args=[claim.claimId,cid,claim.revision,claim.modelId,step,index];
+    const published=await publishSelectedProducerTurn(db,selected,{operationId:'dream-'+mid,kind:'append',turn,admissionSql:admission,admissionArgs:args,
+      effects:({gateSql,gateArgs})=>[
+        {statement:db.prepare("INSERT INTO dream_tide_arrivals(conversation_id,turn_id,message_id) SELECT ?,?,? WHERE "+gateSql).bind(cid,tid,mid,...gateArgs),expectedChanges:1},
+        {statement:db.prepare("UPDATE dream_tide_tool_events SET status='completed',receipt_json=?,finished_at=? WHERE claim_id=? AND step_index=? AND call_index=? AND tool_name='dream_send_message' AND status='claimed' AND "+gateSql).bind(JSON.stringify({ok:true,record_id:mid}),now,claim.claimId,step,index,...gateArgs),expectedChanges:1}
+      ]});
+    return published.replayed?{ok:false,reason:'message_already_exists'}:{ok:true,record_id:mid,turn_id:tid};
+  }
   const nextState=JSON.stringify(normalizeState(state));
   const mediaGuard=generatedAttachments.map(()=> " AND EXISTS(SELECT 1 FROM chat_attachments WHERE id=? AND conversation_id=? AND turn_id IS NULL AND kind='image' AND mime=? AND size=?)").join('');
   const stickerGuard=stickers.length?" AND json_extract((SELECT config_json FROM dream_tide_arms WHERE conversation_id=? AND revision=?),'$.execution.allowStickerSend')=1"+
