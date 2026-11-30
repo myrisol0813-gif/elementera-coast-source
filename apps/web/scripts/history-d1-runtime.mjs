@@ -559,13 +559,34 @@ try{
   // A restore plan prepared at one head cannot insert after the source changes.
   await sql('DELETE FROM coast_vault_treasures WHERE id=?',heartRow.id).run();
   const restoreId='vault_treasures:'+await digestBytes(new TextEncoder().encode(JSON.stringify([heartRow.id])));
-  const vaultPlan=await prepareArchiveVault(db,{id:restoreId,dependencies:['chat/'+replyCv.id]},{kind:'vault_treasures',data:heartRow},{application_id:'com.elementeracoast.app'});
+  const vaultPlan=await prepareArchiveVault(db,{id:restoreId,dependencies:['chat/'+replyCv.id]},{kind:'vault_treasures',data:heartRow},{application_id:'com.elementeracoast.source'});
   assert.equal(vaultPlan.historyFenced,true);
   const heartHead=await getWritableHistoryRehearsal(db,replyCv.id);
   await writeSelectedHistoryTurn(db,heartHead,{operation_id:'heart-delete',base_revision:await selectedHistoryRevision(heartHead),kind:'delete',turn_id:heartTurn.id});
   assert.equal((await db.batch(vaultPlan.statements))[0].meta.changes,0);
   assert.equal((await inspectLegacyHearts(db,{apply:true})).inserted,0);
   assert.equal(await sql('SELECT id FROM coast_vault_treasures WHERE id=?',heartRow.id).first(),null);
+
+  // Actual HTTP entry: the provider substitute is injected by the test
+  // harness only, never from request JSON or deployment configuration.
+  const httpTurn=normalizeState({turns:[{id:'http-single-turn',user:{variants:[{id:'http-single-u',content:'HTTP persisted question'}]},assistant:{variantsByUserVariant:{0:[]}}}]}).turns[0];
+  const httpBase=await getWritableHistoryRehearsal(db,replyCv.id);
+  const httpAppend=await writeSelectedHistoryTurn(db,httpBase,{operation_id:'http-single-user',base_revision:await selectedHistoryRevision(httpBase),kind:'append',turn_id:httpTurn.id,turn:httpTurn});
+  const httpInput={conversation_id:replyCv.id,source_turn_id:httpTurn.id,user_variant_id:'http-single-u',message_id:'http-single-a',base_revision:httpAppend.history_revision,history_text_only:true,model:'test/text'};
+  let httpCalls=0;
+  const httpEnv={COAST_CHAT_DB:db,COAST_HISTORY_REHEARSAL_READ:'1',COAST_HISTORY_REHEARSAL_WRITE:'1',COAST_HISTORY_REHEARSAL_GENERATE:'1'};
+  const callHttp=(input=httpInput,env=httpEnv,invoke=async({messages})=>{httpCalls++;assert.equal(messages.at(-1).content,'HTTP persisted question');return {content:'HTTP saved response',finish_reason:'stop',model_id:'test/text'};})=>routeChatApi(new Request('https://coast.test/api/chat',{method:'POST',headers:{Origin:'https://coast.test','Content-Type':'application/json'},body:JSON.stringify(input)}),env,{selectedTextInvoke:invoke});
+  assert.equal((await callHttp(httpInput,{...httpEnv,COAST_HISTORY_REHEARSAL_GENERATE:'0'})).status,409);
+  assert.equal((await callHttp({...httpInput,messages:[{role:'user',content:'forged'}]})).status,400);
+  assert.equal(httpCalls,0);
+  const httpReceipt=await (await callHttp()).json();
+  assert.equal(httpReceipt.status,'completed');assert.equal(httpReceipt.replayed,false);assert.equal(httpCalls,1);
+  const httpReplay=await (await callHttp()).json();
+  assert.equal(httpReplay.replayed,true);assert.equal(httpReplay.history_revision,httpReceipt.history_revision);assert.equal(httpCalls,1);
+  const httpState=await readSelectedProducerState(db,await getWritableHistoryRehearsal(db,replyCv.id));
+  assert.equal(httpState.turns.at(-1).assistant.variantsByUserVariant['0'][0].content,'HTTP saved response');
+  assert.equal((await callHttp({...httpInput,model:'test/other'})).status,409);
+  assert.equal(httpCalls,1);
 
   // Exercise the actual legacy-authority turn operation, not the isolated
   // incremental prototype. Two operations share a revision; only one may win.

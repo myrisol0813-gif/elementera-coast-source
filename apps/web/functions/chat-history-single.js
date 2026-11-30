@@ -5,16 +5,33 @@ import {canonicalReplyContext} from './chat-reply-run.js';
 import {normalizeState,ChatStoreError} from './chat-store.js';
 const fail=(type,message)=>{throw new ChatStoreError(type,message,409);};
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(v);
-export async function executeSelectedSingleTextRehearsal(db,identity,{invoke,signal,recentTurns=8,now=Date.now()}={}){
+// The durable attempt ledger is used only by the explicitly enabled HTTP
+// rehearsal. A claimed/uncertain attempt can never call the model twice.
+async function ensureAttempts(db){
+  await db.prepare("CREATE TABLE IF NOT EXISTS coast_history_single_attempts(conversation_id TEXT NOT NULL,message_id TEXT NOT NULL,request_sha TEXT NOT NULL,token TEXT NOT NULL,selection_epoch INTEGER NOT NULL,base_revision TEXT NOT NULL,committed_revision TEXT,PRIMARY KEY(conversation_id,message_id))").run();
+}
+export async function executeSelectedSingleTextRehearsal(db,identity,{invoke,signal,recentTurns=8,now=Date.now(),expectedRevision=null,attemptHash=null}={}){
+
   if(typeof invoke!=='function'||![identity.conversationId,identity.turnId,identity.userVariantId,identity.messageId].every(id))fail('single_reply_invalid','单条回复身份无效。');
   if(signal?.aborted)return {status:'cancelled'};
   const selected=await getWritableHistoryRehearsal(db,identity.conversationId);
   if(!selected)fail('history_authority_unavailable','隔离分段权威不存在。');
+  if(attemptHash!==null){
+    if(!/^[a-f0-9]{64}$/.test(attemptHash)||!/^[a-f0-9]{64}$/.test(expectedRevision||''))fail('single_reply_invalid','生成版本或请求身份无效。');
+    await ensureAttempts(db);
+    const prior=await db.prepare('SELECT * FROM coast_history_single_attempts WHERE conversation_id=? AND message_id=?').bind(identity.conversationId,identity.messageId).first();
+    if(prior){
+      if(prior.request_sha!==attemptHash||prior.token!==selected.token||prior.selection_epoch!==selected.selection_epoch||prior.base_revision!==expectedRevision)fail('single_reply_identity_conflict','生成身份已用于其他请求。');
+      if(!prior.committed_revision)fail('single_reply_attempt_unconfirmed','原生成已经认领或结果未确认；不会再次调用模型。');
+      return {status:'completed',message_id:identity.messageId,history_revision:await selectedHistoryRevision(selected,prior.committed_revision),replayed:true};
+    }
+  }
+  if(expectedRevision!==null&&expectedRevision!==await selectedHistoryRevision(selected))fail('history_changed','历史版本已变化，未调用模型。');
   const claim=await acquireSingleChatRun(db,identity.conversationId,now,{selected});
   if(!claim)fail('window_execution_busy','窗口已有任务或版本已变化。');
   const lease=maintainSingleChatRun(db,claim,signal);
   try{
-    const state=await readSelectedProducerState(db,selected),turn=state.turns.at(-1);
+    const state=await readSelectedProducerState(db,selected,{maxBytes:32*1024*1024,maxTurns:9999}),turn=state.turns.at(-1);
     const user=turn?.user?.variants?.[turn.user.active],key=String(turn?.user?.active);
     const list=turn?.assistant?.variantsByUserVariant?.[key];
     if(turn?.id!==identity.turnId||turn.turn_type||user?.id!==identity.userVariantId||user.hidden||!user.content.trim()||user.attachments?.length||!Array.isArray(list)||list.length)fail('single_reply_branch_changed','仅支持最新普通纯文本待回复轮次。');
@@ -23,17 +40,24 @@ export async function executeSelectedSingleTextRehearsal(db,identity,{invoke,sig
     if(!await db.prepare('SELECT 1 WHERE '+gate.sql+' AND '+claimSql).bind(...gate.args,...claimArgs).first())fail('single_reply_claim_lost','生成认领已失效。');
     if(lease.signal.aborted)return {status:'cancelled'};
     if(await db.prepare('SELECT 1 FROM coast_history_inc_message_ids WHERE conversation_id=? AND message_id=?').bind(selected.target_id,identity.messageId).first())fail('single_reply_identity_conflict','消息身份已经登记或退役。');
+    if(attemptHash!==null){
+      const reserved=await db.prepare('INSERT OR IGNORE INTO coast_history_single_attempts(conversation_id,message_id,request_sha,token,selection_epoch,base_revision) SELECT ?,?,?,?,?,? WHERE '+gate.sql+' AND '+claimSql).bind(identity.conversationId,identity.messageId,attemptHash,selected.token,selected.selection_epoch,expectedRevision,...gate.args,...claimArgs).run();
+      if(reserved.meta?.changes!==1)fail('single_reply_attempt_unconfirmed','生成身份已认领或版本已变化，不会再次调用模型。');
+    }
     const messages=canonicalReplyContext(state,identity,recentTurns);
-    const result=await invoke({messages,signal:lease.signal,messageId:identity.messageId});
+    const result=await invoke({messages,state,selection:selected,signal:lease.signal,messageId:identity.messageId});
     if(lease.signal.aborted)return {status:'cancelled'};
     if(typeof result?.content!=='string'||!result.content.trim()||result.finish_reason!=='stop'||result.attachments?.length||result.voice_ids?.length||result.tool_calls?.length)fail('single_reply_incomplete','只接收已确认完成的纯文字回复。');
-    turn.assistant.variantsByUserVariant[key]=[{id:identity.messageId,content:result.content,created_at:new Date().toISOString(),model_id:result.model_id,finish_reason:'stop',generation_source:'chat',...(result.usage?{usage:result.usage}:{})}];
+    turn.assistant.variantsByUserVariant[key]=[{id:identity.messageId,content:result.content,created_at:new Date().toISOString(),model_id:result.model_id,finish_reason:'stop',generation_source:'chat',...(result.usage?{usage:result.usage}:{}),...(result.desk_slip?{desk_slip:result.desk_slip,archive_retained_desk_slip:true}:{})}];
     turn.assistant.activeByUserVariant[key]=0;
     const normalized=normalizeState(state);
     if(state.turns.slice(0,-1).some((t,i)=>JSON.stringify(t)!==JSON.stringify(normalized.turns[i])))fail('single_reply_multi_turn_required','需要多轮原子更新，不裁剪其他记录。');
     const publication=await publishSelectedProducerTurn(db,selected,{operationId:'single-'+claim.claimId,turn:normalized.turns.at(-1),admissionSql:claimSql,admissionArgs:claimArgs,
-      effects:({gateSql,gateArgs})=>[{statement:db.prepare('DELETE FROM chat_single_runs WHERE conversation_id=? AND claim_id=? AND '+gateSql).bind(...claimArgs,...gateArgs),expectedChanges:1}]});
+      effects:({revision,gateSql,gateArgs})=>[
+        ...(attemptHash!==null?[{statement:db.prepare('UPDATE coast_history_single_attempts SET committed_revision=? WHERE conversation_id=? AND message_id=? AND request_sha=? AND committed_revision IS NULL AND '+gateSql).bind(revision,identity.conversationId,identity.messageId,attemptHash,...gateArgs),expectedChanges:1}]:[]),
+        {statement:db.prepare('DELETE FROM chat_single_runs WHERE conversation_id=? AND claim_id=? AND '+gateSql).bind(...claimArgs,...gateArgs),expectedChanges:1}
+      ]});
     if(publication.replayed)fail('single_reply_commit_unconfirmed','不重复确认已发布请求。');
-    return {status:'completed',message_id:identity.messageId,history_revision:await selectedHistoryRevision(selected,publication.revision)};
+    return {status:'completed',message_id:identity.messageId,history_revision:await selectedHistoryRevision(selected,publication.revision),...(attemptHash!==null?{replayed:false}:{})};
   }finally{await lease.close();}
 }

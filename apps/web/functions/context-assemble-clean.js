@@ -170,7 +170,7 @@ function mergeModelReads(previous, next) {
 export async function assembleCleanContext(env, {
   surface, conversationId, roomId, visitorId, sourceTurnId = null, messages = [], lastUser, settings = {}, localDate = new Date().toISOString().slice(0, 10),
   localDateTime = '', realityContext = null, realityAllowedFields = null, recentEntryIds = [], authScope = null, model = '', permission: requestedPermission, preview = false, baseSystemPrompt = '', exposeTools = true, exposeOpenRouterSearch = true, initialFurniture = [], crossWindow = null, groupDogtalk = undefined,
-} = {}) {
+} = {}, { verifiedConversationState = undefined } = {}) {
   const permission = requestedPermission || (surface === 'mailbox_visitor' ? 'visitor' : 'owner');
   const access = roomAccess(surface, { permission, visitorId }); const request = requestSettings(settings);
   const recentTurns = effectiveRecentTurns(request, access);
@@ -179,7 +179,7 @@ export async function assembleCleanContext(env, {
     ownerLongContext ? readCustomInstructions(env.COAST_CHAT_DB) : Promise.resolve(null),
     ownerLongContext ? readUserPortrait(env.COAST_CHAT_DB) : Promise.resolve(null),
     ownerLongContext ? readGlobalExcerpt(env.COAST_CHAT_DB) : Promise.resolve(null),
-    permission === 'owner' && conversationId ? readConversationState(env.COAST_CHAT_DB, conversationId) : Promise.resolve(null),
+    permission === 'owner' && conversationId ? (verifiedConversationState===undefined?readConversationState(env.COAST_CHAT_DB, conversationId):Promise.resolve(verifiedConversationState)) : Promise.resolve(null),
     ownerLongContext && conversationId && ['main_chat','landing'].includes(surface) ? projectContextForConversation(env.COAST_CHAT_DB,conversationId) : Promise.resolve(null),
   ]);
   const contextSettings = REALITY_CONTEXT_SURFACES.has(surface) ? (conversationState?.context_settings || {}) : {};

@@ -1,3 +1,4 @@
+import {executeSelectedSingleTextRehearsal} from './chat-history-single.js';
 import {getWritableHistoryRehearsal,writeSelectedHistoryTurn} from './chat-history-writable.js';
 import {readHistoryTransport} from './chat-history-transport.js';
 import { isChatProjectPath, routeChatProjects } from './chat-projects.js';
@@ -621,7 +622,34 @@ async function replySequenceChat(request,env){
   return new Response(stream,{headers:{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache, no-transform','X-Content-Type-Options':'nosniff'}});
 }
 
-async function formalChat(request, env) {
+// Explicit text-only rehearsal contract. Normal clients and production
+// configuration remain unchanged. No tools, media, or automatic retry.
+async function selectedTextChat(request,env,value,selection,invokeOverride){
+  if(env.COAST_HISTORY_REHEARSAL_READ!=='1'||env.COAST_HISTORY_REHEARSAL_WRITE!=='1'||env.COAST_HISTORY_REHEARSAL_GENERATE!=='1'||value.history_text_only!==true||!selection)throw new ChatStoreError('history_authority_unavailable','分段纯文字生成未开放，未调用模型。',409);
+  const allowed=new Set(['conversation_id','source_turn_id','user_variant_id','message_id','base_revision','history_text_only','model','settings','local_date','local_datetime','reality_context','recent_entry_ids','cross_window']);
+  if(Object.keys(value).some(k=>!allowed.has(k))||typeof value.model!=='string'||!value.model.trim()||value.model.startsWith('chatgpt-plan:')||!['off','manual',undefined].includes(value.cross_window?.mode))throw new ChatStoreError('single_reply_invalid','分段纯文字演练不支持工具、附件、流式或官端套餐；未调用模型。',400);
+  const db=env.COAST_CHAT_DB,conversation=await getConversation(db,value.conversation_id);
+  if(conversation.source!=='coast'||!['main','radio'].includes(conversation.room_type))throw new ChatStoreError('history_authority_unavailable','该窗口不支持分段生成。',409);
+  const identity={conversationId:value.conversation_id,turnId:value.source_turn_id,userVariantId:value.user_variant_id,messageId:value.message_id};
+  const settings=formalChatRequestSettings(value.settings||{});
+  await recoverSingleChatRuns(db);
+  const result=await executeSelectedSingleTextRehearsal(db,identity,{
+    signal:request.signal,recentTurns:settings.recentTurns,expectedRevision:value.base_revision,attemptHash:await sha256(JSON.stringify(value)),
+    invoke:invokeOverride||(async({messages,state,signal})=>{
+      const assembled=await assembleCleanContext(env,{
+        conversationId:identity.conversationId,sourceTurnId:identity.turnId,messages,lastUser:messages.at(-1),settings,
+        localDate:localDate(value.local_date),localDateTime:value.local_datetime,realityContext:value.reality_context,realityAllowedFields:PWA_REALITY_FIELDS,
+        surface:conversationSurface(conversation.room_type),model:value.model,permission:'owner',recentEntryIds:value.recent_entry_ids,
+        preview:true,exposeTools:false,exposeOpenRouterSearch:false,crossWindow:value.cross_window
+      },{verifiedConversationState:state});
+      const response=await performFormalChatWithTools(env,{model:value.model,messages:assembled.modelMessages,settings,session_id:await sha256('coast-chat-cache-v1:'+identity.conversationId),tools:[]},{allowSystem:assembled.modelMessages[0]?.role==='system',signal});
+      return {content:response.message?.content,finish_reason:response.finish_reason,model_id:response.model,usage:response.usage,desk_slip:assembled.deskSlip()};
+    })
+  });
+  return json({ok:true,source:'d1-segmented-v1',...result});
+}
+
+async function formalChat(request, env, selectedTextInvoke) {
   if (request.method !== 'POST') return methodNotAllowed('POST');
   requireSameOrigin(request);
   const value = await body(request);
@@ -631,7 +659,8 @@ async function formalChat(request, env) {
   const sourceTurnId = value.source_turn_id
     ? sanitizeId(value.source_turn_id, 'turn')
     : null;
-  if(await getWritableHistoryRehearsal(env.COAST_CHAT_DB,conversationId))throw new ChatStoreError('history_authority_unavailable','普通生成尚未接入分段客户端，未发起模型请求。',409);
+  const selection=await getWritableHistoryRehearsal(env.COAST_CHAT_DB,conversationId);
+  if(selection||value.history_text_only===true)return selectedTextChat(request,env,value,selection,selectedTextInvoke);
   const conversation = await getConversation(env.COAST_CHAT_DB, conversationId);
   if (conversation.room_type === 'lighthouse') {
     throw new ChatStoreError('lighthouse_generation_disabled', 'MCP 对话区只保存文字，不触发 API 模型伙伴回复。', 409);
@@ -924,14 +953,14 @@ export function isChatApiPath(pathname) {
     || pathname.startsWith(`${CONVERSATIONS_PATH}/`);
 }
 
-export async function routeChatApi(request, env) {
+export async function routeChatApi(request, env, {selectedTextInvoke} = {}) {
   if (!hasChatDatabase(env)) return apiError('chat_db_not_configured', '主聊天 D1 存储未配置。', 503);
   const pathname = new URL(request.url).pathname;
   try {
     if(isChatProjectPath(pathname)) return await routeChatProjects(request, env.COAST_CHAT_DB, pathname);
     if(isChatPartitionPath(pathname)) return await routeChatPartitions(request, env.COAST_CHAT_DB, pathname);
     if(isDreamTidePath(pathname))return await routeDreamTide(request,env);
-    if (pathname === FORMAL_CHAT_PATH) return await formalChat(request, env);
+    if (pathname === FORMAL_CHAT_PATH) return await formalChat(request, env, selectedTextInvoke);
     if (pathname === REPLY_SEQUENCE_PATH) return await replySequenceChat(request, env);
     if (pathname === '/api/chat/image-generate') {
       if (request.method !== 'POST') return methodNotAllowed('POST');
