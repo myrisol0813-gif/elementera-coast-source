@@ -1,4 +1,4 @@
-import {getWritableHistoryRehearsal,readSelectedProducerState,selectedHeadGate} from './chat-history-writable.js';
+import {getWritableHistoryRehearsal,readSelectedProducerState,selectedHeadGate,isPublishedArchiveSelection} from './chat-history-writable.js';
 import {readDreamArchive,validateDreamMediaOrigin,validateDreamCandidateOrigin} from './dream-tide-archive.js';
 import { safeToolPage } from './coast-archive-v2-tool-audit.js';
 import { ensureChatSchema } from './chat-store.js';
@@ -49,6 +49,7 @@ export async function readArchiveChat(db,conversationId){
   if(!conversation)throw Object.assign(Error('conversation not found'),{status:404});
   const selected=await getWritableHistoryRehearsal(db,conversationId);
   if(selected){
+    if(isPublishedArchiveSelection(selected))throw Object.assign(Error('只读恢复窗口暂不支持完整再归档，请保留原始ZIP。'),{status:409,type:'archive_history_unavailable'});
     // Compatibility export remains bounded by the existing restore capacity.
     // Never use the frozen original as if it represented the current head.
     const limit=1500000,gate=selectedHeadGate(selected);

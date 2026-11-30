@@ -36,7 +36,7 @@ export async function captureLegacyHistoryForRehearsal(db,{conversationId,expect
 // Capture provenance before staging the shadow, not by attaching an arbitrary
 // already-completed migration with an equal digest. No live entry point calls this.
 export async function beginBoundHistoryCutoverRehearsal(db,{conversationId,expectedRevision,migrationId}){
-  check(validId(migrationId),'cutover_invalid_migration');
+  check(validId(migrationId)&&!migrationId.startsWith('archive-publication-'),'cutover_invalid_migration');
   const source=await legacySnapshot(db,conversationId,expectedRevision);
   await db.prepare('CREATE TABLE IF NOT EXISTS coast_history_cutover_bindings (migration_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, source_revision TEXT NOT NULL, shadow_id TEXT NOT NULL UNIQUE)').run();
   // A reserved random shadow identity is never supplied by the caller.
@@ -54,7 +54,7 @@ async function cutoverBinding(db,{conversationId,expectedRevision,migrationId}){
   return b;
 }
 export async function inspectHistoryCutoverCandidate(db,{conversationId,expectedRevision,migrationId}){
-  check(validId(migrationId),'cutover_invalid_migration');
+  check(validId(migrationId)&&!migrationId.startsWith('archive-publication-'),'cutover_invalid_migration');
   const first=await legacySnapshot(db,conversationId,expectedRevision);
   const binding=await cutoverBinding(db,{conversationId,expectedRevision,migrationId});
   const verified=await readVerifiedHistoryMigrationRehearsal(db,migrationId);

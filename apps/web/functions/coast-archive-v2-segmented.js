@@ -334,6 +334,10 @@ export async function publishSegmentedArchiveWindow(db,sessionId,manifest,cid,co
   for(const table of ['chat_single_runs','chat_reply_runs','dream_tide_runs','dream_tide_arms']){
     for(const event of ['INSERT','UPDATE'])await db.prepare("CREATE TRIGGER IF NOT EXISTS coast_archive_immutable_"+table+"_"+event.toLowerCase()+" BEFORE "+event+" ON "+table+" WHEN EXISTS(SELECT 1 FROM coast_history_archive_publications WHERE conversation_id=NEW.conversation_id) BEGIN SELECT RAISE(ABORT,'archive_window_read_only'); END").run();
   }
+  for(const event of ['UPDATE','DELETE']){
+    await db.prepare("CREATE TRIGGER IF NOT EXISTS coast_archive_immutable_publication_"+event.toLowerCase()+" BEFORE "+event+" ON coast_history_archive_publications BEGIN SELECT RAISE(ABORT,'archive_window_read_only'); END").run();
+    await db.prepare("CREATE TRIGGER IF NOT EXISTS coast_archive_immutable_selection_"+event.toLowerCase()+" BEFORE "+event+" ON coast_history_freeze_rehearsal WHEN EXISTS(SELECT 1 FROM coast_history_archive_publications WHERE conversation_id=OLD.conversation_id) BEGIN SELECT RAISE(ABORT,'archive_window_read_only'); END").run();
+  }
   const resultFor=r=>({conversation_id:r.conversation_id,source_conversation_id:cid,read_only:true,committed:true,scope:'plain_segmented_archive_window'});
   const prior=await db.prepare('SELECT * FROM coast_history_archive_publications WHERE session_id=? AND source_conversation_id=?').bind(sessionId,cid).first();
   if(prior){check(prior.manifest_sha===fingerprint&&prior.root_hash===root.record_object,'archive publication identity conflict');return resultFor(prior);}

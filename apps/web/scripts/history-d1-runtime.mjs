@@ -787,6 +787,13 @@ try{
     const plainCheck=await plainStep('segmented-verify');assert.equal(plainCheck.status,200,await plainCheck.clone().text());
     const plainRebuild=await plainStep('segmented-rebuild');assert.equal(plainRebuild.status,200,await plainRebuild.clone().text());assert.equal((await plainRebuild.json()).isolated_restored,true);
     const preview=await publish(plainSession.id,plainManifest);assert.equal(preview.status,200,await preview.clone().text());assert.equal((await preview.json()).committed,false);
+    const beforePublishCount=(await listConversations(db)).length;
+    await db.prepare("CREATE TRIGGER coast_runtime_archive_publish_fail BEFORE INSERT ON coast_history_freeze_rehearsal WHEN NEW.migration_id LIKE 'archive-publication-%' BEGIN SELECT RAISE(ABORT,'runtime_archive_publication_fault'); END").run();
+    try{
+      assert.notEqual((await publish(plainSession.id,plainManifest,true)).status,200);
+      assert.equal((await listConversations(db)).length,beforePublishCount);
+      assert.equal(await sql('SELECT publication_id FROM coast_history_archive_publications WHERE session_id=?',plainSession.id).first(),null);
+    }finally{await db.prepare('DROP TRIGGER coast_runtime_archive_publish_fail').run();}
     const published=await publish(plainSession.id,plainManifest,true);assert.equal(published.status,200,await published.clone().text());
     const publishedInfo=await published.json(),publishedId=publishedInfo.conversation_id;assert.notEqual(publishedId,replyCv.id);
     assert.equal((await (await publish(plainSession.id,plainManifest,true)).json()).conversation_id,publishedId);
@@ -796,6 +803,12 @@ try{
     const publishedPage=await publishedReader.page();assert.equal(publishedPage.total_turns,1);assert.equal(publishedPage.write_contract,undefined);
     assert.deepEqual(await publishedReader.turn(publishedPage.turns[0],publishedPage.history_revision),largeArchiveTurn);
     await assert.rejects(()=>readConversationState(db,publishedId),e=>e.type==='history_authority_unavailable');
+    const publishedSelection=await getWritableHistoryRehearsal(db,publishedId);
+    await assert.rejects(()=>sql('UPDATE coast_history_freeze_rehearsal SET read_side=? WHERE conversation_id=?','legacy',publishedId).run(),/archive_window_read_only/);
+    await assert.rejects(()=>sql('DELETE FROM coast_history_archive_publications WHERE conversation_id=?',publishedId).run(),/archive_window_read_only/);
+    await assert.rejects(()=>sql('UPDATE coast_history_inc_heads SET revision=? WHERE conversation_id=?','corrupt',publishedSelection.target_id).run(),/archive_window_read_only/);
+    await assert.rejects(()=>readArchiveChat(db,publishedId),e=>e.type==='archive_history_unavailable');
+    await assert.rejects(()=>writeSelectedHistoryTurn(db,publishedSelection,{operation_id:'cannot-write'}),e=>e.type==='history_authority_unavailable');
     assert.equal((await readHeader(replyCv.id)).segmented.history_revision,header.history_revision);
     await cancelArchiveSession(db,session.id);
     for(const table of ['heads','ops','parts','turns','message_ids','retired_turns'])assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_inc_'+table+' WHERE conversation_id=?',rebuilt.target_id).first()).n,0);
