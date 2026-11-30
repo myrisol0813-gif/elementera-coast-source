@@ -1,3 +1,5 @@
+import {validateDreamArchive,validateArchivedDreamTurn,readPublishedDreamEvidence,rebaseDreamArchive,readDreamArchive} from '../functions/dream-tide-archive.js';
+import {readDreamSettings} from '../functions/dream-tide-ledger.js';
 import {readArchivedRelated,archivedRelatedDirectory,relatedRecordId} from '../functions/chat-history-archive-related.js';
 import {dogtalkScope} from '../functions/dogtalk-store.js';
 import {publishSegmentedArchiveWindow} from '../functions/coast-archive-v2-segmented.js';
@@ -943,6 +945,76 @@ try{
     assert.notDeepEqual((await readHeader(linkedAgainId)).segmented.archive_attachment_records,linkedHeader.archive_attachment_records);
     const againVoices=await listVoiceClips(db,linkedAgainId);assert.equal(againVoices.length,1);assert.notEqual(againVoices[0].id,voiceAlias);assert.equal(againVoices[0].original_id,voiceMeta.id);assert.deepEqual(await voiceClipAudio(db,againVoices[0].id),expectedVoice);
     assert.equal((await getChatAttachmentRecord(db,replyCv.id,linkedMeta.id)).name,'live-original.txt');
+    // Historical wake publication uses an actual previously delivered turn
+    // and its terminal receipt. No rows are inserted into the live scheduler.
+    const wakeTurnMeta=baseValue.turns.find(t=>t.turn_id.startsWith('turn_dream_'));
+    assert.ok(wakeTurnMeta&&baseValue.dream_tide);
+    const wakeTurnDescriptor=archived.objects.find(o=>o.object_sha256===wakeTurnMeta.object_sha256);
+    const wakeTurnParts=[];for await(const chunk of opened.objectChunks(wakeTurnDescriptor))wakeTurnParts.push(chunk);
+    const wakeTurn=JSON.parse(await new Blob(wakeTurnParts).text());
+    const wakeEvidence=structuredClone(baseValue.dream_tide);
+    const sourceWakeRun=wakeEvidence.runs.find(r=>r.claim_id===wakeTurn.wake_activity_id);
+    assert.ok(sourceWakeRun);
+    // Exercise the note/reply presentation and export paths too.
+    if(!wakeEvidence.notes.some(n=>n.claim_id===sourceWakeRun.claim_id))wakeEvidence.notes.push({claim_id:sourceWakeRun.claim_id,conversation_id:replyCv.id,model_id:sourceWakeRun.model_id,body:'historical note fixture',created_at:sourceWakeRun.updated_at});
+    wakeEvidence.replies.push({id:'archive-wake-reply-fixture',claim_id:sourceWakeRun.claim_id,conversation_id:replyCv.id,body:'historical note reply',created_at:sourceWakeRun.updated_at});
+    validateDreamArchive(wakeEvidence,replyCv.id);validateArchivedDreamTurn(wakeEvidence,replyCv.id,wakeTurn);
+    const wrongWake=structuredClone(wakeEvidence);
+    wrongWake.tools=wrongWake.tools.filter(e=>!(e.claim_id===wakeTurn.wake_activity_id&&e.tool_name==='dream_send_message'&&wakeTurn.id==='turn_dream_'+e.claim_id+'_'+e.step_index+'_'+e.call_index));
+    assert.throws(()=>validateArchivedDreamTurn(wrongWake,replyCv.id,wakeTurn),/identity mismatch/);
+    const runningWake=structuredClone(wakeEvidence);runningWake.runs[0].status='running';assert.throws(()=>validateDreamArchive(runningWake,replyCv.id),/invalid historical wake run/);
+    const wakeRootValue={...baseValue,total_turns:1,turns:[{...wakeTurnMeta,position:0}],dream_tide:wakeEvidence,ledger:{...baseValue.ledger,identities:baseValue.ledger.identities.filter(x=>x.turn_id===wakeTurn.id),retired_turns:[],legacy_receipts:[],published_operations:[],generation_attempts:[],generation_abandonments:[]}};
+    const wakeRoot=await encodeRecordObject({kind:'chat_segmented_v1',data:wakeRootValue}),wakeManifest=structuredClone(archived);
+    wakeManifest.records=[{...baseRoot,record_object:wakeRoot.descriptor.object_sha256,media_objects:[wakeTurnDescriptor.object_sha256]}];
+    wakeManifest.objects=[wakeRoot.descriptor,wakeTurnDescriptor];
+    for(const m of wakeManifest.modules){m.count=m.module==='chat'?1:0;if(['chat','attachments','voice','dogtalk_records','dogtalk_snapshots','thinking_soil','thinking_soil_history'].includes(m.module))m.coverage='partial';}
+    await validateArchiveManifest(wakeManifest);
+    const wakeSession=await createArchiveSession(db);
+    for(const item of [{descriptor:wakeTurnDescriptor,chunks:wakeTurnParts},wakeRoot]){
+      await registerArchiveObject(db,wakeSession.id,item.descriptor);
+      for(const [i,chunk] of item.chunks.entries())await putArchiveChunk(db,wakeSession.id,item.descriptor.object_sha256,i,chunk);
+    }
+    for(const action of ['segmented-verify','segmented-rebuild']){
+      const result=await linkedStep(wakeSession.id,wakeManifest,replyCv.id,action);assert.equal(result.status,200,await result.clone().text());
+    }
+    const wakePreview=await linkedStep(wakeSession.id,wakeManifest,replyCv.id,'segmented-publish');assert.equal(wakePreview.status,200,await wakePreview.clone().text());
+    const wakePreviewData=await wakePreview.json();assert.equal(wakePreviewData.wake.authorization_restored,false);assert.equal(wakePreviewData.wake.runs,wakeEvidence.runs.length);
+    const wakePublish=await linkedStep(wakeSession.id,wakeManifest,replyCv.id,'segmented-publish',true);assert.equal(wakePublish.status,200,await wakePublish.clone().text());
+    const wakeWindow=(await wakePublish.json()).conversation_id;assert.notEqual(wakeWindow,replyCv.id);
+    await cancelArchiveSession(db,wakeSession.id);
+    const expectedWake=rebaseDreamArchive(wakeEvidence,replyCv.id,wakeWindow);
+    assert.deepEqual(await readPublishedDreamEvidence(db,wakeWindow),expectedWake);
+    assert.equal(await readDreamArchive(db,wakeWindow),null);
+    assert.equal(await readDreamSettings(db,wakeWindow),null);
+    assert.equal(await armDreamTide(db,wakeWindow,wakeEvidence.settings.config,wakeEvidence.settings.modelId,Date.now()),null);
+    assert.equal(await claimDreamTide(db,wakeWindow,{now:Date.now(),currentModelId:wakeEvidence.settings.modelId,busy:false,segmentedDeliveryRehearsal:true}),null);
+    for(const table of ['dream_tide_arms','dream_tide_runs','dream_tide_notes','dream_tide_replies','dream_tide_arrivals'])assert.equal((await sql('SELECT COUNT(*) AS n FROM '+table+' WHERE conversation_id=?',wakeWindow).first()).n,0);
+    const evidencePath='/api/archive/v2/records/chat/'+wakeWindow+'/wake-evidence';
+    const wakeResponse=await archiveFetch(evidencePath);assert.equal(wakeResponse.status,200,await wakeResponse.clone().text());assert.deepEqual((await wakeResponse.json()).dream_tide,expectedWake);
+    assert.equal((await routeArchiveV2(new Request('https://coast.test'+evidencePath),archiveEnv,null)).status,401);
+    const wakeReader=createSegmentedHistoryReader(wakeWindow,{fetcher:(path,opts)=>routeChatApi(new Request(new URL(path,'https://coast.test'),opts),archiveEnv)});
+    const wakePage=await wakeReader.page();assert.equal(wakePage.write_contract,undefined);assert.deepEqual(await wakeReader.turn(wakePage.turns[0],wakePage.history_revision),wakeTurn);
+    const wakeParts=[],wakeSink={write:async b=>wakeParts.push(b.slice()),close:async()=>{},abort:async()=>{wakeParts.length=0;}};
+    const wakeExport=await collectArchiveV2({sink:wakeSink,applicationId:archived.application_id,transport:{
+      capabilities:async()=>({manifest_modules:MODULES,record_modules:['chat','voice'],detail_modules:{thinking_soil:'thinking_soil',thinking_soil_history:'thinking_soil_history'},segmented_archive_rehearsal:true}),
+      recordPage:async module=>module==='chat'?{items:[{id:wakeWindow}],next_cursor:null}:empty(),detailPage:empty,segmentedChat:readHeader,
+      segmentedReader:cid=>createSegmentedHistoryReader(cid,{fetcher:(path,opts)=>routeChatApi(new Request(new URL(path,'https://coast.test'),opts),archiveEnv)}),
+      chat:async()=>{throw Error('must not use legacy chat');},attachmentPage:empty,dogtalkPage:empty,validateManifest:validateArchiveManifest
+    }});
+    const wakeZip=await openArchiveV2(new Blob(wakeParts),validateArchiveManifest);
+    assert.deepEqual(wakeZip.manifest,wakeExport);
+    const wakeAgainSession=await createArchiveSession(db);
+    for(const d of wakeExport.objects){await registerArchiveObject(db,wakeAgainSession.id,d);let i=0;for await(const chunk of wakeZip.objectChunks(d))await putArchiveChunk(db,wakeAgainSession.id,d.object_sha256,i++,chunk);}
+    for(const action of ['segmented-verify','segmented-rebuild']){
+      const response=await linkedStep(wakeAgainSession.id,wakeExport,wakeWindow,action);assert.equal(response.status,200,await response.clone().text());
+    }
+    const wakeAgain=await linkedStep(wakeAgainSession.id,wakeExport,wakeWindow,'segmented-publish',true);assert.equal(wakeAgain.status,200,await wakeAgain.clone().text());
+    const wakeAgainId=(await wakeAgain.json()).conversation_id;assert.notEqual(wakeAgainId,wakeWindow);
+    await cancelArchiveSession(db,wakeAgainSession.id);
+    assert.deepEqual(await readPublishedDreamEvidence(db,wakeAgainId),rebaseDreamArchive(expectedWake,wakeWindow,wakeAgainId));
+    assert.equal(await readDreamArchive(db,wakeAgainId),null);
+    assert.equal(await readDreamSettings(db,wakeAgainId),null);
+    assert.equal((await readHeader(replyCv.id)).segmented.history_revision,header.history_revision);
     // Separate, deliberately plain synthetic archive derived from the real
     // long-turn object. No original window or user record is modified.
     const rootRecord=archived.records.find(r=>r.module==='chat');
