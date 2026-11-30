@@ -75,6 +75,16 @@ export async function collectArchiveV2({sink,applicationId,transport=archiveV2Tr
       const data={...root,turns:directory};
       check(utf8.encode(JSON.stringify({kind:'chat_segmented_v1',data})).length<=1800000,'segmented archive root exceeds capacity');
       await record('chat',id,'chat_segmented_v1',data,[],null,refs);
+      if(root.archive_related_records!==undefined){
+        check(Array.isArray(root.archive_related_records)&&root.archive_related_records.length<=80&&new Set(root.archive_related_records).size===root.archive_related_records.length,'invalid published related directory');
+        for(const key of root.archive_related_records){
+          check(typeof key==='string'&&/^(thinking_soil|thinking_soil_history|dogtalk_records|dogtalk_snapshots)\/[A-Za-z0-9_.:-]{1,160}$/.test(key),'invalid published related identity');
+          const [module,rid]=key.split('/');
+          const item=await transport.segmentedRelated(id,module,rid);
+          check(item.module===module&&item.id===rid&&item.kind===module&&item.data?.conversation_id===id&&Array.isArray(item.dependencies)&&item.dependencies.includes('chat/'+id),'published related identity changed');
+          await record(module,rid,module,item.data,item.dependencies);
+        }
+      }
       segmentedHeaders.push({id,root});
     }
     for(const module of caps.record_modules){
@@ -123,6 +133,10 @@ export async function collectArchiveV2({sink,applicationId,transport=archiveV2Tr
       if(root.archive_voice_records!==undefined){
         const actual=manifest.records.filter(r=>r.module==='voice'&&r.dependencies.includes('chat/'+id)).map(r=>r.id).sort();
         check(Array.isArray(root.archive_voice_records)&&JSON.stringify(actual)===JSON.stringify(root.archive_voice_records),'published archive voice directory incomplete');
+      }
+      if(root.archive_related_records!==undefined){
+        const actual=manifest.records.filter(r=>['thinking_soil','thinking_soil_history','dogtalk_records','dogtalk_snapshots'].includes(r.module)&&r.dependencies.includes('chat/'+id)).map(r=>r.module+'/'+r.id).sort();
+        check(JSON.stringify(actual)===JSON.stringify(root.archive_related_records),'published archive related directory incomplete');
       }
       check(JSON.stringify((await transport.segmentedChat(id)).segmented)===JSON.stringify(root),'segmented archive source changed before finalization');
     }
