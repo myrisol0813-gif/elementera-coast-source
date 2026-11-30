@@ -1,4 +1,4 @@
-import {executeSelectedSingleTextRehearsal} from './chat-history-single.js';
+import {executeSelectedSingleTextRehearsal,readSelectedSingleAttempt} from './chat-history-single.js';
 import {getWritableHistoryRehearsal,writeSelectedHistoryTurn} from './chat-history-writable.js';
 import {readHistoryTransport} from './chat-history-transport.js';
 import { isChatProjectPath, routeChatProjects } from './chat-projects.js';
@@ -200,6 +200,12 @@ async function attachments(request, env, pathname) {
 
 async function history(request, env) {
   const operationView=new URL(request.url).searchParams.get('operation');
+  if(operationView==='single-status'){
+    if(request.method!=='GET')return methodNotAllowed('GET');
+    if(env.COAST_HISTORY_REHEARSAL_READ!=='1')throw new ChatStoreError('history_authority_unavailable','分段历史暂不可读。',409);
+    const q=new URL(request.url).searchParams;
+    return json({ok:true,source:'d1-segmented-v1',...await readSelectedSingleAttempt(env.COAST_CHAT_DB,{conversationId:q.get('conversation_id'),messageId:q.get('message_id'),requestHash:q.get('request_sha')})});
+  }
   if(operationView!==null){
     if(request.method!=='POST')return methodNotAllowed('POST');
     requireSameOrigin(request);
@@ -217,7 +223,7 @@ async function history(request, env) {
   }
   if(new URL(request.url).searchParams.has('view')){
     if(request.method!=='GET')return methodNotAllowed('GET');
-    return readHistoryTransport(request,env.COAST_CHAT_DB,{rehearsalRead:env.COAST_HISTORY_REHEARSAL_READ==='1',writeBodyLimit:env.COAST_HISTORY_REHEARSAL_WRITE==='1'?BODY_LIMIT:0});
+    return readHistoryTransport(request,env.COAST_CHAT_DB,{rehearsalRead:env.COAST_HISTORY_REHEARSAL_READ==='1',writeBodyLimit:env.COAST_HISTORY_REHEARSAL_WRITE==='1'?BODY_LIMIT:0,generationEnabled:env.COAST_HISTORY_REHEARSAL_GENERATE==='1'});
   }
   const conversationId = sanitizeId(new URL(request.url).searchParams.get('conversation_id') || '', 'conversation');
   if(await getWritableHistoryRehearsal(env.COAST_CHAT_DB,conversationId))throw new ChatStoreError('history_authority_unavailable','此窗口须使用分段历史接口；旧完整历史不可读写。',409);

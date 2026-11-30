@@ -588,6 +588,33 @@ try{
   assert.equal((await callHttp({...httpInput,model:'test/other'})).status,409);
   assert.equal(httpCalls,1);
 
+  // Browser generation journal: lost response -> read-only status check.
+  const journalTurn=normalizeState({turns:[{id:'journal-generation-turn',user:{variants:[{id:'journal-generation-u',content:'journal question'}]},assistant:{variantsByUserVariant:{0:[]}}}]}).turns[0];
+  const journalBase=await getWritableHistoryRehearsal(db,replyCv.id);
+  await writeSelectedHistoryTurn(db,journalBase,{operation_id:'journal-generation-user',base_revision:await selectedHistoryRevision(journalBase),kind:'append',turn_id:journalTurn.id,turn:journalTurn});
+  let generationPosts=0,dropGeneration=true,generationCalls=0;
+  const generationFetch=async(url,options={})=>{
+    const response=await routeChatApi(new Request(new URL(url,'https://coast.test'),{...options,headers:{...options.headers,Origin:'https://coast.test'}}),httpEnv,{selectedTextInvoke:async({messages})=>{
+      generationCalls++;assert.equal(messages.at(-1).content,'journal question');return {content:'journal saved response',finish_reason:'stop',model_id:'test/text'};
+    }});
+    if(options.method==='POST'){generationPosts++;if(dropGeneration){dropGeneration=false;await response.arrayBuffer();throw Error('lost generation receipt');}}
+    return response;
+  };
+  const generationClient=createSelectedHistoryClient(replyCv.id,{fetcher:generationFetch,storage:browserStorage});
+  const generationPage=await generationClient.page();
+  assert.equal(generationPage.write_contract.generation,'single-text-v1');
+  const generationOp=generationClient.prepareGeneration(generationPage,{turnId:journalTurn.id,userVariantId:'journal-generation-u',messageId:'journal-generation-a',model:'test/text'});
+  await assert.rejects(()=>generationClient.submitGeneration(generationOp),/lost generation receipt/);
+  const reloadedGeneration=createSelectedHistoryClient(replyCv.id,{fetcher:generationFetch,storage:browserStorage});
+  const pendingGeneration=(await reloadedGeneration.pending()).find(p=>p.kind==='generate');
+  assert.equal(pendingGeneration.operationId,generationOp.operationId);
+  const recoveredGeneration=await reloadedGeneration.recover(pendingGeneration.operationId);
+  await assert.rejects(()=>reloadedGeneration.submitGeneration(recoveredGeneration),e=>e.type==='single_reply_attempt_unconfirmed');
+  const generationStatus=await reloadedGeneration.inspectGeneration(recoveredGeneration);
+  assert.equal(generationStatus.status,'completed');assert.equal(generationStatus.recovery_pending,false);
+  assert.equal(generationPosts,1);assert.equal(generationCalls,1);
+  assert.ok(!(await reloadedGeneration.pending()).some(p=>p.kind==='generate'));
+
   // Exercise the actual legacy-authority turn operation, not the isolated
   // incremental prototype. Two operations share a revision; only one may win.
   const race=await createConversation(db,'Synthetic write race','main');

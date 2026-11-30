@@ -18,7 +18,7 @@ export function createHistoryBrowsePanel({readerFactory=null,clientFactory=creat
     const older=button('更早的记录',()=>void load(page?.next_before??null)),restart=button('重新读取最新',()=>void load(null)),exit=button('关闭',close);
     const recovery=el('section',undefined,'history-browse-detail'),recoveryRows=el('div',undefined,'rikka-preview-rows'),recoveryStatus=el('p'),original=el('pre');
     recovery.hidden=true;original.hidden=true;recoveryStatus.setAttribute('role','status');
-    recovery.append(el('h4','本机待确认保存'),el('p','原请求仅保存在本浏览器，包含原始正文。不会自动重发；重试不生成模型回复。'),recoveryStatus,recoveryRows,original);
+    recovery.append(el('h4','本机待确认保存'),el('p','原请求保存在本浏览器。保存可以重试，生成仅查询状态；不会自动调用模型。'),recoveryStatus,recoveryRows,original);
     actions.append(older,restart,exit);dialog.append(heading,note,status,recovery,rows,actions,detail);
     const alive=()=>active===a&&!signal.aborted;
     function sync(){older.disabled=busy||!page||page.next_before===null;restart.disabled=busy;for(const b of rows.querySelectorAll('button'))b.disabled=busy;for(const b of recoveryRows.querySelectorAll('button'))b.disabled=busy||(b.dataset.retry==='true'&&page?.write_contract?.version!==1);}
@@ -48,9 +48,22 @@ export function createHistoryBrowsePanel({readerFactory=null,clientFactory=creat
         recoveryStatus.textContent=page?.write_contract?.version===1?'请选择需要确认的原保存请求。':'当前窗口未开放分段写入，仅可查看原请求。';
         for(const item of pending){
           const row=el('article',undefined,'rikka-preview-row'),body=el('div'),buttons=el('div',undefined,'rikka-preview-actions');
-          body.append(el('strong',({append:'新增轮次',replace:'替换轮次',delete:'删除轮次'})[item.kind]),el('small','操作 '+item.operationId));
+          body.append(el('strong',({append:'新增轮次',replace:'替换轮次',delete:'删除轮次',generate:'待确认生成'})[item.kind]),el('small','操作 '+item.operationId));
           const inspect=button('查看原请求',async()=>{if(busy||!alive())return;busy=true;sync();try{const op=await client.recover(item.operationId);if(alive()){original.textContent=op.body;original.hidden=false;}}catch(e){if(alive())recoveryStatus.textContent=e.message||'原请求校验失败。';}finally{if(alive()){busy=false;sync();}}});
-          const retry=button('重试原保存',async()=>{
+          const retry=button(item.kind==='generate'?'查询生成状态':'重试原保存',async()=>{
+            if(item.kind==='generate'){
+              if(busy||!alive())return;busy=true;sync();
+              let result=null;
+              try{result=await client.inspectGeneration(await client.recover(item.operationId),{signal});}
+              catch(e){if(alive())recoveryStatus.textContent=e.message||'生成状态未确认。';}
+              finally{if(alive()){busy=false;sync();}}
+              if(!alive()||!result)return;
+              if(result.status==='completed'){
+                await load(null);
+                if(alive()){recovery.hidden=false;recoveryStatus.textContent=result.recovery_pending?'生成已保存，本机清理未完成。':'原生成已保存，未再次调用模型。';}
+              }else recoveryStatus.textContent=result.status==='not_claimed'?'尚未查到生成认领，原请求保留；未重新调用模型。':'原生成已认领，结果尚未确认；未重新调用模型。';
+              return;
+            }
             if(busy||!alive()||page?.write_contract?.version!==1)return;
             busy=true;sync();recoveryStatus.textContent='正在确认原保存请求…';
             let receipt=null;
@@ -64,7 +77,7 @@ export function createHistoryBrowsePanel({readerFactory=null,clientFactory=creat
               recoveryStatus.textContent=receipt.recovery_pending?'服务端已确认，本机清理未完成。':'原保存已确认，未重复新增消息。';
             }
           });
-          retry.dataset.retry='true';buttons.append(inspect,retry);body.append(buttons);row.append(body);recoveryRows.append(row);
+          retry.dataset.retry=item.kind==='generate'?'false':'true';buttons.append(inspect,retry);body.append(buttons);row.append(body);recoveryRows.append(row);
         }
       }catch(e){if(alive()){recovery.hidden=false;recoveryStatus.textContent='本机待确认记录无法校验，未重发：'+(e?.message||'未知错误');}}
     }

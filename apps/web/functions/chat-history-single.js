@@ -10,6 +10,18 @@ const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(v);
 async function ensureAttempts(db){
   await db.prepare("CREATE TABLE IF NOT EXISTS coast_history_single_attempts(conversation_id TEXT NOT NULL,message_id TEXT NOT NULL,request_sha TEXT NOT NULL,token TEXT NOT NULL,selection_epoch INTEGER NOT NULL,base_revision TEXT NOT NULL,committed_revision TEXT,PRIMARY KEY(conversation_id,message_id))").run();
 }
+// A status read does not reserve a claim, execute a provider, or create a table.
+export async function readSelectedSingleAttempt(db,{conversationId,messageId,requestHash}){
+  if(!id(conversationId)||!id(messageId)||!/^[a-f0-9]{64}$/.test(requestHash||''))fail('single_reply_invalid','生成身份无效。');
+  const selection=await getWritableHistoryRehearsal(db,conversationId);
+  if(!selection)fail('history_authority_unavailable','分段权威已变化，未查询旧生成。');
+  const table=await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='coast_history_single_attempts'").first();
+  const row=table?await db.prepare('SELECT * FROM coast_history_single_attempts WHERE conversation_id=? AND message_id=?').bind(conversationId,messageId).first():null;
+  if(row&&(row.request_sha!==requestHash||row.token!==selection.token||row.selection_epoch!==selection.selection_epoch))fail('single_reply_identity_conflict','原生成身份或权威已变化。');
+  const gate=selectedHeadGate(selection);
+  if(!await db.prepare('SELECT 1 WHERE '+gate.sql).bind(...gate.args).first())fail('history_changed','历史已变化，请重新查询。');
+  return {message_id:messageId,request_sha:requestHash,status:!row?'not_claimed':row.committed_revision?'completed':'unconfirmed',...(row?.committed_revision?{history_revision:await selectedHistoryRevision(selection,row.committed_revision)}:{})};
+}
 export async function executeSelectedSingleTextRehearsal(db,identity,{invoke,signal,recentTurns=8,now=Date.now(),expectedRevision=null,attemptHash=null}={}){
 
   if(typeof invoke!=='function'||![identity.conversationId,identity.turnId,identity.userVariantId,identity.messageId].every(id))fail('single_reply_invalid','单条回复身份无效。');
