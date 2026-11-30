@@ -1,3 +1,4 @@
+import { API, requestJson } from '../../core/api.js';
 import {normalizeState} from '../chat-state.js';
 
 // A server-side media tool can legitimately change only the exact reserved
@@ -30,4 +31,13 @@ export function rebaseReservedMedia(baseValue,freshValue,{turnId,userId,messageI
   delete base.updated_at;delete fresh.updated_at;
   if(JSON.stringify(base)!==JSON.stringify(fresh))return null;
   return normalizeState(freshValue);
+}
+
+// A failed read must retain the original revision for normal conflict recovery.
+export async function readReservedMediaRebase(baseline, conversationId, identity) {
+  if (!baseline?.history_revision) return null;
+  try {
+    const fresh = await requestJson(API.history + '?conversation_id=' + encodeURIComponent(conversationId));
+    return rebaseReservedMedia(baseline, fresh.history, identity);
+  } catch { return null; }
 }
