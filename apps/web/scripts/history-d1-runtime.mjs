@@ -666,6 +666,10 @@ try{
   {
     // Actual V2 ZIP collector, verified history HTTP reader, and isolated
     // restore staging on D1. Other module coverage intentionally partial.
+    const largeArchiveTurn=normalizeState({turns:[{id:'large-archive-turn',user:{variants:[{id:'large-archive-u',content:'海'.repeat(540000)}]},assistant:{variantsByUserVariant:{0:[{id:'large-archive-a',content:'large archive reply',finish_reason:'stop'}]}}}]}).turns[0];
+    const largeArchiveBase=await getWritableHistoryRehearsal(db,replyCv.id);
+    await writeSelectedHistoryTurn(db,largeArchiveBase,{operation_id:'large-archive-turn',base_revision:await selectedHistoryRevision(largeArchiveBase),kind:'append',turn_id:largeArchiveTurn.id,turn:largeArchiveTurn});
+    await assert.rejects(()=>readArchiveChat(db,replyCv.id),e=>e.type==='history_read_capacity'||e.type==='archive_history_capacity');
     const archiveEnv={...httpEnv,COAST_HISTORY_REHEARSAL_ARCHIVE:'1'};
     const archiveFetch=async(path,options={})=>routeArchiveV2(new Request(new URL(path,'https://coast.test'),options),archiveEnv,{owner:true});
     const readHeader=async cid=>{const r=await archiveFetch('/api/archive/v2/records/chat/'+cid+'/segmented');assert.equal(r.status,200);return r.json();};
@@ -681,10 +685,16 @@ try{
     const opened=await openArchiveV2(new Blob(parts),validateArchiveManifest);
     assert.deepEqual(opened.manifest,archived);
     const session=await createArchiveSession(db);
+    const verifyRequest=manifest=>archiveFetch('/api/archive/v2/sessions/'+session.id+'/segmented-verify/'+replyCv.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({manifest})});
+    assert.notEqual((await verifyRequest(archived)).status,200);
+
     for(const d of archived.objects){await registerArchiveObject(db,session.id,d);let i=0;for await(const chunk of opened.objectChunks(d))await putArchiveChunk(db,session.id,d.object_sha256,i++,chunk);}
     const verify=await archiveFetch('/api/archive/v2/sessions/'+session.id+'/segmented-verify/'+replyCv.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({manifest:archived})});
     assert.equal(verify.status,200);
-    const report=await verify.json();assert.equal(report.content_verified,true);assert.equal(report.can_commit,false);assert.equal(report.turns,header.total_turns);
+    const report=await verify.json();assert.equal(report.content_verified,true);assert.equal(report.can_commit,false);assert.equal(report.turns,header.total_turns);assert.ok(report.bytes>1500000);
+    const changed=structuredClone(archived);
+    changed.records.find(r=>r.module==='chat').media_objects.reverse();
+    assert.equal((await verifyRequest(changed)).status,409);
     assert.equal((await readHeader(replyCv.id)).segmented.history_revision,header.history_revision);
     await cancelArchiveSession(db,session.id);
   }

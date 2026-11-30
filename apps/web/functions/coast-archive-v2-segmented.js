@@ -46,6 +46,7 @@ export async function verifySegmentedArchiveContent(db,sessionId,manifest,cid){
   const v=raw.data;
   check(raw.kind==='chat_segmented_v1'&&v?.conversation?.id===cid&&v.header?.version===4&&!Object.hasOwn(v.header,'turns')&&hash(v.history_revision)&&Number.isSafeInteger(v.history_updated_at)&&v.history_updated_at>0&&v.header.updated_at===v.history_updated_at&&v.conversation.updated_at===v.history_updated_at&&Number.isSafeInteger(v.total_turns)&&v.total_turns>=0&&v.total_turns<=MAX_TURNS&&Array.isArray(v.turns)&&v.turns.length===v.total_turns,'invalid segmented chat root');
   check(root.media_objects.length===v.turns.length&&v.turns.every((t,i)=>t.object_sha256===root.media_objects[i]),'segmented object order mismatch');
+  check(v.total_turns<=512&&root.media_objects.reduce((n,h)=>n+(objects.get(h)?.size??Infinity),0)<=64*1024*1024,'single content preflight exceeds 512 turns or 64 MiB; resumable verification not yet supported',413);
   const tids=new Set(),mids=new Set();let bytes=0;
   for(const [i,t] of v.turns.entries()){
     check(t.position===i&&id(t.turn_id)&&!tids.has(t.turn_id)&&hash(t.sha256)&&Number.isSafeInteger(t.byte_length)&&t.byte_length>0&&t.byte_length<=MAX_TURN,'invalid segmented turn directory');
@@ -57,7 +58,7 @@ export async function verifySegmentedArchiveContent(db,sessionId,manifest,cid){
     check(turn.id===t.turn_id,'segmented turn identity mismatch');
     const validated=await describeIncrementalOperation({operationId:'archive-check',baseRevision:'archive-check',kind:'append',turnId:t.turn_id,turn});
     check(validated.sha256===t.sha256,'segmented turn representation mismatch');
-    for(const item of validated.messageIds){check(!mids.has(item.message_id),'duplicate archived message identity');mids.add(item.message_id);}
+    for(const item of validated.messageIds){check(!mids.has(item.id),'duplicate archived message identity');mids.add(item.id);}
     bytes+=data.length;
   }
   return {conversation_id:cid,turns:tids.size,messages:mids.size,bytes,content_verified:true,can_commit:false,scope:'segmented_content_only',reason:'live_restore_and_operational_ledgers_not_supported'};
