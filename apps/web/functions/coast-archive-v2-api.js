@@ -81,7 +81,9 @@ export async function routeArchiveV2(request,env,session){
       const cid=parts[2];
       await getConversationForRelated(db,cid);
       if(parts.length===4)return json({ok:true,conversation_id:cid,records:await archivedRelatedDirectory(db,cid),read_only:true});
-      return json({ok:true,...await readArchivedRelated(db,cid,parts[4],parts[5]),read_only:true});
+      let module,rid;
+      try{module=decodeURIComponent(parts[4]);rid=decodeURIComponent(parts[5]);}catch{return apiError('invalid_related_identity','历史记录标识无效。',400);}
+      return json({ok:true,...await readArchivedRelated(db,cid,module,rid),read_only:true});
     }
     if(method==='GET'&&parts[0]==='records'&&parts[1]==='chat'&&parts.length===3)return json({ok:true,...await readArchiveChat(db,parts[2])});
     if(method==='GET'&&parts[0]==='voice'&&(parts.length===2||parts.length===4&&parts[2]==='chunks')){
