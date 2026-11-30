@@ -1,3 +1,6 @@
+import {getConversation as getArchiveRelatedConversation} from './chat-store.js';
+import {archivedRelatedDirectory,readArchivedRelated} from './chat-history-archive-related.js';
+import {isArchivedWindow} from './chat-history-archive-attachments.js';
 import {readSegmentedArchiveHeader,verifySegmentedArchiveContent,stepSegmentedArchiveVerification,stepSegmentedArchiveRestore,verifySegmentedArchiveDependencies,publishSegmentedArchiveWindow} from './coast-archive-v2-segmented.js';
 import { apiError, json, readJson, securityHeaders, safeLogError } from './http.js';
 import { listArchiveAttachments, readArchiveAttachment, listArchiveDogtalk } from './coast-archive-v2-media.js';
@@ -46,6 +49,10 @@ async function binaryBody(request){
   }finally{reader.releaseLock();}
   const bytes=new Uint8Array(size);let pos=0;for(const p of parts){bytes.set(p,pos);pos+=p.length;}return bytes;
 }
+async function getConversationForRelated(db,cid){
+  await getArchiveRelatedConversation(db,cid);
+  if(!await isArchivedWindow(db,cid))throw Object.assign(Error('archived related record not found'),{status:404});
+}
 export async function routeArchiveV2(request,env,session){
   if(!session)return apiError('unauthorized','请先登录海岸。',401);
   const db=env.COAST_CHAT_DB;
@@ -68,6 +75,13 @@ export async function routeArchiveV2(request,env,session){
     if(method==='GET'&&parts[0]==='records'&&parts[1]==='chat'&&parts.length===4&&parts[3]==='segmented'){
       if(env.COAST_HISTORY_REHEARSAL_ARCHIVE!=='1'||env.COAST_HISTORY_REHEARSAL_READ!=='1')return apiError('archive_unavailable','分段归档演练未启用。',409);
       return json({ok:true,segmented:await readSegmentedArchiveHeader(db,parts[2])});
+    }
+    if(method==='GET'&&parts[0]==='records'&&parts[1]==='chat'&&parts[3]==='related'&&(parts.length===4||parts.length===6)){
+      if(env.COAST_HISTORY_REHEARSAL_ARCHIVE!=='1'||env.COAST_HISTORY_REHEARSAL_READ!=='1')return apiError('archive_unavailable','分段归档演练未启用。',409);
+      const cid=parts[2];
+      await getConversationForRelated(db,cid);
+      if(parts.length===4)return json({ok:true,conversation_id:cid,records:await archivedRelatedDirectory(db,cid),read_only:true});
+      return json({ok:true,...await readArchivedRelated(db,cid,parts[4],parts[5]),read_only:true});
     }
     if(method==='GET'&&parts[0]==='records'&&parts[1]==='chat'&&parts.length===3)return json({ok:true,...await readArchiveChat(db,parts[2])});
     if(method==='GET'&&parts[0]==='voice'&&(parts.length===2||parts.length===4&&parts[2]==='chunks')){
