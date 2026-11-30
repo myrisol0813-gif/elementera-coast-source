@@ -20,7 +20,7 @@ export async function relatedRecordId(module,cid,row,{published=false}={}){
   if(!published)return row.id;
   return 'archive-'+(module==='dogtalk_records'?'private-':'snapshot-')+await digestBytes(enc.encode(JSON.stringify([cid,row.id])));
 }
-export async function validateRelatedRecord(module,row,cid,turns,messages){
+export async function validateRelatedRecord(module,row,cid,turns,messages,dream=null){
   check(modules.has(module)&&row?.conversation_id===cid&&enc.encode(JSON.stringify(row)).length<=1500000,'invalid historical related record');
   if(module.startsWith('thinking_soil')){
     const history=module==='thinking_soil_history',fields=history?soilHistoryFields:soilFields;
@@ -33,7 +33,7 @@ export async function validateRelatedRecord(module,row,cid,turns,messages){
   const snapshot=module==='dogtalk_snapshots';
   check(exact(row,[...privateCommon,...(snapshot?privateSnapshot:privateParent)])&&id(row.id)&&row.owner==='owner'&&row.visibility==='private_to_owner_and_model_partner'&&row.room_scope==='conversation'&&row.scope_key==='conversation:'+cid,'invalid private snapshot scope');
   check(privateStrings.every(k=>typeof row[k]==='string')&&['keep_private','when_confused','read_now'].includes(row.read_mode)&&row.readable_by_model_partner===1&&row.auto_recall===0&&row.memory_weight==='low'&&['not_instruction','not_preference','not_memory_seed','not_pocket'].every(k=>row[k]===1)&&stamp(row.created_at),'invalid private snapshot protection');
-  if(snapshot)check(id(row.dogtalk_id)&&row.source_type==='turn'&&turns.has(row.source_id),'invalid private snapshot source');
+  if(snapshot)check(id(row.dogtalk_id)&&(row.source_type==='turn'&&turns.has(row.source_id)||row.source_type==='dream_tide'&&dream?.runs?.some(r=>r.claim_id===row.source_id&&r.conversation_id===cid)),'invalid private snapshot source');
   else check(['xiaohan_mystic_dogtalk','owner_mystic_dogtalk'].includes(row.type)&&['draft','saved','archived'].includes(row.status)&&typeof row.source==='string'&&row.source.length<=160&&stamp(row.updated_at)&&[row.archived_at,row.last_read_at].every(v=>v===null||stamp(v)),'invalid private record metadata');
 }
 async function hasSchema(db){return !!await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='coast_history_archive_related'").first();}
