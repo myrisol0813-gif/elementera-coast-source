@@ -125,24 +125,39 @@ async function readOperationData(db,id,row){
   check(matches(row,p),'incremental_manifest_mismatch');return turn;
 }
 const receipt=row=>({operation_id:row.op_id,revision:row.published_revision,base_revision:row.base_revision,rehearsal_only:true});
-export async function publishIncrementalOperation(db,id,operationId){
+// Internal trusted SQL composition only; no network input may supply SQL or effects.
+export async function publishIncrementalOperation(db,id,operationId,{admissionSql='',admissionArgs=[],effects=null}={}){
   check(identity(id)&&identity(operationId),'invalid_incremental_operation');
   const row=await opRow(db,id,operationId);check(row,'incremental_operation_missing');
   if(row.published_revision)return receipt(row);
   check(!row.prune_started,'incremental_operation_pruned');
   await readOperationData(db,id,row);
   const revision=crypto.randomUUID(),append=row.kind==='append';
+  check(typeof admissionSql==='string'&&Array.isArray(admissionArgs)&&(effects===null||typeof effects==='function'),'invalid_incremental_transaction');
+  const admission=admissionSql?' AND ('+admissionSql+')':'';
   // CAS the head first; every subsequent mutation is conditional on this
   // unique candidate revision. D1 batch commits or rolls back as one unit.
   const target=append?'NOT EXISTS(SELECT 1 FROM coast_history_inc_turns WHERE conversation_id=? AND turn_id=?)':'EXISTS(SELECT 1 FROM coast_history_inc_turns WHERE conversation_id=? AND turn_id=? AND deleted=0)';
   const gate='EXISTS(SELECT 1 FROM coast_history_inc_heads WHERE conversation_id=? AND revision=?)';
   const stmts=[
-    q(db,'UPDATE coast_history_inc_heads SET revision=?,next_position=next_position+? WHERE conversation_id=? AND revision=? AND '+target+' AND EXISTS(SELECT 1 FROM coast_history_inc_ops WHERE conversation_id=? AND op_id=? AND published_revision IS NULL AND prune_started=0) AND NOT EXISTS(SELECT 1 FROM json_each(?) j JOIN coast_history_inc_message_ids m ON m.conversation_id=? AND m.message_id=json_extract(j.value,\'$.id\') WHERE m.turn_id<>? OR m.role<>json_extract(j.value,\'$.role\') OR m.parent_id<>json_extract(j.value,\'$.parent_id\'))',revision,append?1:0,id,row.base_revision,id,row.turn_id,id,operationId,row.message_ids,id,row.turn_id)
+    q(db,'UPDATE coast_history_inc_heads SET revision=?,next_position=next_position+? WHERE conversation_id=? AND revision=? AND '+target+' AND EXISTS(SELECT 1 FROM coast_history_inc_ops WHERE conversation_id=? AND op_id=? AND published_revision IS NULL AND prune_started=0) AND NOT EXISTS(SELECT 1 FROM json_each(?) j JOIN coast_history_inc_message_ids m ON m.conversation_id=? AND m.message_id=json_extract(j.value,\'$.id\') WHERE m.turn_id<>? OR m.role<>json_extract(j.value,\'$.role\') OR m.parent_id<>json_extract(j.value,\'$.parent_id\'))'+admission,revision,append?1:0,id,row.base_revision,id,row.turn_id,id,operationId,row.message_ids,id,row.turn_id,...admissionArgs)
   ];
   if(append)stmts.push(q(db,'INSERT INTO coast_history_inc_turns(conversation_id,turn_id,position,op_id,deleted) SELECT ?,?,next_position-1,?,0 FROM coast_history_inc_heads WHERE conversation_id=? AND revision=?',id,row.turn_id,operationId,id,revision));
   else stmts.push(q(db,'UPDATE coast_history_inc_turns SET op_id=?,deleted=? WHERE conversation_id=? AND turn_id=? AND '+gate,operationId,row.kind==='delete'?1:0,id,row.turn_id,id,revision));
   stmts.push(q(db,'INSERT OR IGNORE INTO coast_history_inc_message_ids(conversation_id,message_id,turn_id,role,parent_id) SELECT ?,json_extract(j.value,\'$.id\'),?,json_extract(j.value,\'$.role\'),json_extract(j.value,\'$.parent_id\') FROM json_each(?) j WHERE '+gate,id,row.turn_id,row.message_ids,id,revision));
   stmts.push(q(db,'UPDATE coast_history_inc_ops SET published_revision=? WHERE conversation_id=? AND op_id=? AND published_revision IS NULL AND '+gate,revision,id,operationId,id,revision));
+  if(effects){
+    const additional=effects({revision,gateSql:gate,gateArgs:[id,revision]});
+    check(Array.isArray(additional),'invalid_incremental_effects');
+    for(const effect of additional){
+      check(effect?.statement&&Number.isSafeInteger(effect.expectedChanges)&&effect.expectedChanges>=0,'invalid_incremental_effect');
+      stmts.push(effect.statement);
+      // If a required side effect did not land, abort the entire batch via
+      // the head's NOT NULL constraint. On a lost head CAS this guard is false.
+      // SQLite changes() reports the immediately preceding effect statement.
+      stmts.push(q(db,'UPDATE coast_history_inc_heads SET revision=NULL WHERE conversation_id=? AND revision=? AND changes()<>?',id,revision,effect.expectedChanges));
+    }
+  }
   const result=await db.batch(stmts);
   const current=await opRow(db,id,operationId);
   if(result[0]?.meta?.changes!==1){check(current?.published_revision,'incremental_publish_conflict');return receipt(current);}

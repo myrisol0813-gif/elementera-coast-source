@@ -112,6 +112,36 @@ try{
   await assert.rejects(()=>writeHistoryTurnOperation(db,race.id,{operation_id:'runtime-revive-variant-op',base_revision:edit.history_revision,kind:'replace',turn_id:keep.id,turn:keep}),e=>e.type==='history_identity_conflict');
   assert.equal((await readConversationState(db,race.id,{withRevision:true})).revision,edit.history_revision);
 
+
+  // A segmented commit and its business ledger must succeed together.
+  const txId='runtime-segmented-tx',txHead=await beginIncrementalRehearsal(db,txId);
+  await db.prepare("CREATE TABLE coast_runtime_segment_ledger(id TEXT PRIMARY KEY,status TEXT NOT NULL,revision TEXT)").run();
+  await sql("INSERT INTO coast_runtime_segment_ledger(id,status) VALUES(?,?)",txId,'claimed').run();
+  const txTurn=opTurn('runtime-segmented-turn');
+  const txManifest=await describeIncrementalOperation({operationId:'segment-tx-op',baseRevision:txHead.revision,kind:'append',turnId:txTurn.id,turn:txTurn});
+  await stageIncrementalManifest(db,txId,txManifest);
+  await stageIncrementalPart(db,txId,txManifest.operationId,0,new TextEncoder().encode(JSON.stringify(txTurn)));
+  const options=(requiredStatus,effectStatus)=>({
+    admissionSql:"EXISTS(SELECT 1 FROM coast_runtime_segment_ledger WHERE id=? AND status=?)",
+    admissionArgs:[txId,requiredStatus],
+    effects:({revision,gateSql,gateArgs})=>[{
+      statement:sql("UPDATE coast_runtime_segment_ledger SET status='delivered',revision=? WHERE id=? AND status=? AND "+gateSql,revision,txId,effectStatus,...gateArgs),
+      expectedChanges:1
+    }]
+  });
+  await assert.rejects(()=>publishIncrementalOperation(db,txId,txManifest.operationId,options('revoked','claimed')),/incremental_publish_conflict/);
+  assert.equal((await sql('SELECT revision FROM coast_history_inc_heads WHERE conversation_id=?',txId).first()).revision,txHead.revision);
+  await assert.rejects(()=>publishIncrementalOperation(db,txId,txManifest.operationId,options('claimed','revoked')),/NOT NULL|constraint/i);
+  assert.equal((await sql('SELECT revision FROM coast_history_inc_heads WHERE conversation_id=?',txId).first()).revision,txHead.revision);
+  assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_inc_turns WHERE conversation_id=?',txId).first()).n,0);
+  assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_inc_message_ids WHERE conversation_id=?',txId).first()).n,0);
+  assert.equal((await sql('SELECT published_revision FROM coast_history_inc_ops WHERE conversation_id=? AND op_id=?',txId,txManifest.operationId).first()).published_revision,null);
+  assert.equal((await sql('SELECT status FROM coast_runtime_segment_ledger WHERE id=?',txId).first()).status,'claimed');
+  const txReceipt=await publishIncrementalOperation(db,txId,txManifest.operationId,options('claimed','claimed'));
+  assert.deepEqual(await sql('SELECT status,revision FROM coast_runtime_segment_ledger WHERE id=?',txId).first(),{status:'delivered',revision:txReceipt.revision});
+  const txReplay=await publishIncrementalOperation(db,txId,txManifest.operationId,{effects:()=>{throw Error('replay_must_not_execute_effects');}});
+  assert.deepEqual(txReplay,txReceipt);
+
   // Large UTF-8 turn through actual D1 bound BLOBs, not the old single JSON row.
   const id='runtime-large',head=await beginIncrementalRehearsal(db,id);
   const turn={id:'large',user:{variants:[{id:'large-u',content:'潮🌊'.repeat(330000)}]},assistant:{variantsByUserVariant:{0:[{id:'large-a',content:'reply'}]}}};
