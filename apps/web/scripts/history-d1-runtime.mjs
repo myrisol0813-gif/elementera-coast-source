@@ -690,13 +690,24 @@ try{
 
     for(const d of archived.objects){await registerArchiveObject(db,session.id,d);let i=0;for await(const chunk of opened.objectChunks(d))await putArchiveChunk(db,session.id,d.object_sha256,i++,chunk);}
     const verify=await archiveFetch('/api/archive/v2/sessions/'+session.id+'/segmented-verify/'+replyCv.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({manifest:archived})});
-    assert.equal(verify.status,200);
+    assert.equal(verify.status,200,await verify.clone().text());
     const report=await verify.json();assert.equal(report.content_verified,true);assert.equal(report.can_commit,false);assert.equal(report.turns,header.total_turns);assert.ok(report.bytes>1500000);
     const changed=structuredClone(archived);
     changed.records.find(r=>r.module==='chat').media_objects.reverse();
     assert.equal((await verifyRequest(changed)).status,409);
     assert.equal((await readHeader(replyCv.id)).segmented.history_revision,header.history_revision);
+    const step=async(manifest=archived)=>archiveFetch('/api/archive/v2/sessions/'+session.id+'/segmented-verify/'+replyCv.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({manifest,step:true})});
+    const firstStep=await step();assert.equal(firstStep.status,200,await firstStep.clone().text());const progress=await firstStep.json();
+    assert.equal(progress.checked_turns,1);
+    assert.equal(progress.content_verified,header.total_turns===1);
+    assert.equal((await step(changed)).status,409);
+    let stepReport=progress;
+    while(!stepReport.content_verified){const next=await step();assert.equal(next.status,200,await next.clone().text());const result=await next.json();assert.equal(result.checked_turns,stepReport.checked_turns+1);stepReport=result;}
+    assert.equal(stepReport.bytes,report.bytes);assert.equal(stepReport.messages,report.messages);assert.equal(stepReport.can_commit,false);
+    assert.equal((await (await step()).json()).checked_turns,header.total_turns);
     await cancelArchiveSession(db,session.id);
+    assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_archive_segmented_checks WHERE session_id=?',session.id).first()).n,0);
+    assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_archive_segmented_ids WHERE session_id=?',session.id).first()).n,0);
   }
 
   // Exercise the actual legacy-authority turn operation, not the isolated

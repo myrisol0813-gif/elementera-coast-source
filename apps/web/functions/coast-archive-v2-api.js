@@ -1,4 +1,4 @@
-import {readSegmentedArchiveHeader,verifySegmentedArchiveContent} from './coast-archive-v2-segmented.js';
+import {readSegmentedArchiveHeader,verifySegmentedArchiveContent,stepSegmentedArchiveVerification} from './coast-archive-v2-segmented.js';
 import { apiError, json, readJson, securityHeaders, safeLogError } from './http.js';
 import { listArchiveAttachments, readArchiveAttachment, listArchiveDogtalk } from './coast-archive-v2-media.js';
 import { STAGING_LIMITS, createArchiveSession, listArchiveSessions, cancelArchiveSession, registerArchiveObject, putArchiveChunk, archiveObjectStatus, preflightArchiveSession } from './coast-archive-v2-stage.js';
@@ -110,7 +110,7 @@ export async function routeArchiveV2(request,env,session){
       if(parts.length===4&&parts[2]==='segmented-verify'&&method==='POST'){
         if(env.COAST_HISTORY_REHEARSAL_ARCHIVE!=='1')return apiError('archive_unavailable','分段归档演练未启用。',409);
         const input=await readJson(request,2*1024*1024);
-        return json({ok:true,...await verifySegmentedArchiveContent(db,parts[1],input.manifest,parts[3])});
+        return json({ok:true,...await (input.step===true?stepSegmentedArchiveVerification:verifySegmentedArchiveContent)(db,parts[1],input.manifest,parts[3])});
       }
       if(parts.length===3&&parts[2]==='preflight'&&method==='POST')return json({ok:true,...await preflightArchiveSession(db,parts[1],await readJson(request,2*1024*1024))});
       if(parts.length===3&&parts[2]==='objects'&&method==='POST')return json({ok:true,...await registerArchiveObject(db,parts[1],await readJson(request,256*1024))});

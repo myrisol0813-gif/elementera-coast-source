@@ -24,8 +24,8 @@ export async function readSegmentedArchiveHeader(db,cid){
   check(c,'chat missing',404);
   const page=await readIncrementalOrdinalPage(db,s.target_id,{revision:s.target_revision,limit:1});
   check(page.total_turns<=MAX_TURNS,'segmented archive exceeds 4096 turn limit',413);
-  const updated=selectedHistoryUpdatedAt(s),dream=await readDreamArchive(db,cid);
-  const header={...JSON.parse(row.header_json),updated_at:updated};
+  const updated=s.history_updated_at,iso=selectedHistoryUpdatedAt(s),dream=await readDreamArchive(db,cid);
+  const header={...JSON.parse(row.header_json),updated_at:iso};
   const result={conversation:{...c,updated_at:updated},history_revision:await selectedHistoryRevision(s),history_updated_at:updated,header,total_turns:page.total_turns,...(dream?{dream_tide:dream}:{})};
   check(enc.encode(JSON.stringify(result)).length<=MAX_ROOT,'segmented archive header exceeds record capacity',413);
   check(await idle(),'segmented history changed or active');
@@ -37,20 +37,24 @@ async function readObject(db,sessionId,d,max){
   await stageVerifiedObject(d,readStagedArchiveChunks(db,sessionId,d.object_sha256),async b=>{bytes.set(b,offset);offset+=b.length;},{maxBytes:max});
   return bytes;
 }
-export async function verifySegmentedArchiveContent(db,sessionId,manifest,cid){
+async function readRoot(db,sessionId,manifest,cid){
   await validateArchiveManifest(manifest);
   check(manifest.workspace==='backend'&&manifest.application_id==='com.elementeracoast.source'&&id(cid),'segmented archive requires same-edition backend');
   const root=manifest.records.find(r=>r.module==='chat'&&r.id===cid),objects=new Map(manifest.objects.map(o=>[o.object_sha256,o]));
   check(root&&root.dependencies.length===0,'segmented root missing');
   const raw=JSON.parse(dec.decode(await readObject(db,sessionId,objects.get(root.record_object),MAX_ROOT)));
   const v=raw.data;
-  check(raw.kind==='chat_segmented_v1'&&v?.conversation?.id===cid&&v.header?.version===4&&!Object.hasOwn(v.header,'turns')&&hash(v.history_revision)&&Number.isSafeInteger(v.history_updated_at)&&v.history_updated_at>0&&v.header.updated_at===v.history_updated_at&&v.conversation.updated_at===v.history_updated_at&&Number.isSafeInteger(v.total_turns)&&v.total_turns>=0&&v.total_turns<=MAX_TURNS&&Array.isArray(v.turns)&&v.turns.length===v.total_turns,'invalid segmented chat root');
+  check(raw.kind==='chat_segmented_v1'&&v?.conversation?.id===cid&&v.header?.version===4&&!Object.hasOwn(v.header,'turns')&&hash(v.history_revision)&&Number.isSafeInteger(v.history_updated_at)&&v.history_updated_at>0&&v.header.updated_at===new Date(v.history_updated_at).toISOString()&&v.conversation.updated_at===v.history_updated_at&&Number.isSafeInteger(v.total_turns)&&v.total_turns>=0&&v.total_turns<=MAX_TURNS&&Array.isArray(v.turns)&&v.turns.length===v.total_turns,'invalid segmented chat root');
   check(root.media_objects.length===v.turns.length&&v.turns.every((t,i)=>t.object_sha256===root.media_objects[i]),'segmented object order mismatch');
-  check(v.total_turns<=512&&root.media_objects.reduce((n,h)=>n+(objects.get(h)?.size??Infinity),0)<=64*1024*1024,'single content preflight exceeds 512 turns or 64 MiB; resumable verification not yet supported',413);
-  const tids=new Set(),mids=new Set();let bytes=0;
+  const tids=new Set();
   for(const [i,t] of v.turns.entries()){
     check(t.position===i&&id(t.turn_id)&&!tids.has(t.turn_id)&&hash(t.sha256)&&Number.isSafeInteger(t.byte_length)&&t.byte_length>0&&t.byte_length<=MAX_TURN,'invalid segmented turn directory');
     tids.add(t.turn_id);
+    check(objects.get(t.object_sha256)?.size===t.byte_length,'segmented turn length mismatch');
+  }
+  return {root,v,objects};
+}
+async function verifyTurn(db,sessionId,objects,t){
     const d=objects.get(t.object_sha256);check(d?.size===t.byte_length,'segmented turn length mismatch');
     const data=await readObject(db,sessionId,d,MAX_TURN);
     check(await digestBytes(data)===t.sha256,'segmented turn digest mismatch');
@@ -58,8 +62,47 @@ export async function verifySegmentedArchiveContent(db,sessionId,manifest,cid){
     check(turn.id===t.turn_id,'segmented turn identity mismatch');
     const validated=await describeIncrementalOperation({operationId:'archive-check',baseRevision:'archive-check',kind:'append',turnId:t.turn_id,turn});
     check(validated.sha256===t.sha256,'segmented turn representation mismatch');
-    for(const item of validated.messageIds){check(!mids.has(item.id),'duplicate archived message identity');mids.add(item.id);}
-    bytes+=data.length;
+  return {ids:validated.messageIds.map(item=>item.id),bytes:data.length};
+}
+const report=(cid,turns,messages,bytes)=>({conversation_id:cid,turns,messages,bytes,content_verified:true,can_commit:false,scope:'segmented_content_only',reason:'live_restore_and_operational_ledgers_not_supported'});
+export async function verifySegmentedArchiveContent(db,sessionId,manifest,cid){
+  const {root,v,objects}=await readRoot(db,sessionId,manifest,cid);
+  check(v.total_turns<=512&&root.media_objects.reduce((n,h)=>n+(objects.get(h)?.size??Infinity),0)<=64*1024*1024,'single content preflight exceeds 512 turns or 64 MiB; resumable verification not yet supported',413);
+  const mids=new Set();let bytes=0;
+  for(const t of v.turns){
+    const result=await verifyTurn(db,sessionId,objects,t);
+    for(const mid of result.ids){check(!mids.has(mid),'duplicate archived message identity');mids.add(mid);}
+    bytes+=result.bytes;
   }
-  return {conversation_id:cid,turns:tids.size,messages:mids.size,bytes,content_verified:true,can_commit:false,scope:'segmented_content_only',reason:'live_restore_and_operational_ledgers_not_supported'};
+  return report(cid,v.turns.length,mids.size,bytes);
+}
+// Durable preflight cursor belongs only to the expiring archive session.
+// Each step reads one verified turn; duplicate message IDs abort the batch.
+export async function stepSegmentedArchiveVerification(db,sessionId,manifest,cid){
+  const {root,v,objects}=await readRoot(db,sessionId,manifest,cid);
+  const fingerprint=await digestBytes(enc.encode(JSON.stringify(manifest)));
+  await db.prepare('CREATE TABLE IF NOT EXISTS coast_archive_segmented_checks(session_id TEXT NOT NULL,conversation_id TEXT NOT NULL,manifest_sha TEXT NOT NULL,root_hash TEXT NOT NULL,next_position INTEGER NOT NULL DEFAULT 0,bytes INTEGER NOT NULL DEFAULT 0,messages INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(session_id,conversation_id),FOREIGN KEY(session_id) REFERENCES coast_archive_sessions(id) ON DELETE CASCADE)').run();
+  await db.prepare('CREATE TABLE IF NOT EXISTS coast_archive_segmented_ids(session_id TEXT NOT NULL,conversation_id TEXT NOT NULL,message_id TEXT NOT NULL,PRIMARY KEY(session_id,conversation_id,message_id),FOREIGN KEY(session_id,conversation_id) REFERENCES coast_archive_segmented_checks(session_id,conversation_id) ON DELETE CASCADE)').run();
+  const live='EXISTS(SELECT 1 FROM coast_archive_sessions WHERE id=? AND expires_at>?)';
+  const load=()=>db.prepare('SELECT * FROM coast_archive_segmented_checks WHERE session_id=? AND conversation_id=? AND '+live).bind(sessionId,cid,sessionId,Date.now()).first();
+  await db.prepare('INSERT OR IGNORE INTO coast_archive_segmented_checks(session_id,conversation_id,manifest_sha,root_hash) SELECT ?,?,?,? WHERE '+live).bind(sessionId,cid,fingerprint,root.record_object,sessionId,Date.now()).run();
+  let row=await load();
+  check(row&&row.manifest_sha===fingerprint&&row.root_hash===root.record_object,'segmented verification session or manifest changed');
+  if(row.next_position<v.total_turns){
+    const position=row.next_position,verified=await verifyTurn(db,sessionId,objects,v.turns[position]);
+    const guard='session_id=? AND conversation_id=? AND manifest_sha=? AND root_hash=? AND next_position=? AND '+live;
+    const args=[sessionId,cid,fingerprint,root.record_object,position,sessionId,Date.now()];
+    try{
+      const changes=await db.batch([
+        db.prepare('INSERT INTO coast_archive_segmented_ids(session_id,conversation_id,message_id) SELECT ?,?,value FROM json_each(?) WHERE EXISTS(SELECT 1 FROM coast_archive_segmented_checks WHERE '+guard+')').bind(sessionId,cid,JSON.stringify(verified.ids),...args),
+        db.prepare('UPDATE coast_archive_segmented_checks SET next_position=next_position+1,bytes=bytes+?,messages=messages+? WHERE '+guard+' AND changes()=?').bind(verified.bytes,verified.ids.length,...args,verified.ids.length),
+        db.prepare('UPDATE coast_archive_segmented_checks SET next_position=NULL WHERE '+guard).bind(...args)
+      ]);
+      check(changes[1]?.meta?.changes===1,'segmented verification cursor changed');
+    }catch{throw Object.assign(Error('segmented verification step conflict or duplicate message identity'),{status:409});}
+    row=await load();
+    check(row&&row.manifest_sha===fingerprint&&row.root_hash===root.record_object,'segmented verification session changed');
+  }
+  check(row.next_position<=v.total_turns,'invalid verification cursor');
+  return {...(row.next_position===v.total_turns?report(cid,v.total_turns,row.messages,row.bytes):{conversation_id:cid,content_verified:false,can_commit:false,scope:'segmented_content_only'}),checked_turns:row.next_position,total_turns:v.total_turns};
 }
