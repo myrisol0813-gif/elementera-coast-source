@@ -1,3 +1,4 @@
+import { assertHistoryCapacity } from './chat-history-capacity.js';
 import {ensureChatAttachmentSchema,MAX_ATTACHMENT_BYTES,attachmentIntegrityInsert} from './chat-attachments.js';
 import {hasImportTombstone} from './coast-archive-v2-layout.js';
 import {
@@ -219,12 +220,11 @@ export async function importRikkaHubConversation(db, value = {}) {
       originalsToWrite.push({id:aid,turn:turn.id,kind,a,stamp});
     }
   }
-  if(raw.turns.length>=400)fail('rikkahub_turn_limit','当前窗口上限 400 轮；导入必须少于 400 轮，为续聊保留空间。',413);
   const state=normalizeState(raw), encoded=JSON.stringify(state);
   const saved=state.turns.flatMap(t=>[...t.user.variants,...Object.values(t.assistant.variantsByUserVariant).flat()]);
   if(saved.length!==messages.length||saved.some((v,i)=>v.id!==messages[i].id||v.content!==messages[i].content||v.created_at!==messages[i].created_at||(v.model_id||'')!==(messages[i].model_id||'')))fail('rikkahub_state_loss','当前聊天结构无法无损保存该窗口，未导入。',413);
   if(saved.reduce((n,v)=>n+(v.attachments?.length||0),0)!==count)fail('rikkahub_attachment_loss','附件引用无法无损保存，未导入。',413);
-  if(new TextEncoder().encode(encoded).length>1500000)fail('rikkahub_state_limit','窗口状态超过 1500000 UTF-8 字节，未导入。',413);
+  assertHistoryCapacity(encoded);
   const title=value.title??'未命名窗口';
   if(typeof title!=='string'||title.length>200||/[\r\n\x00]/.test(title))fail('invalid_rikkahub_title','窗口标题无效或超过 200 字符。');
   const target=value.partition_id??null;
@@ -300,7 +300,7 @@ export async function migrateLegacyRikkaAttachments(db,cid){
     prepared.push({a,t,bytes,kind});
   }
   const encoded=JSON.stringify(state);
-  if(new TextEncoder().encode(encoded).length>1500000)fail('旧附件转换后超过聊天容量，原件未更改。');
+  assertHistoryCapacity(encoded);
   const stmt=(sql,...args)=>db.prepare(sql).bind(...args);
   const guard='EXISTS (SELECT 1 FROM conversation_states s JOIN conversations c ON c.id=s.conversation_id WHERE s.conversation_id=? AND s.state_json=? AND c.deleted_at IS NULL)';
   const writes=[stmt("UPDATE conversation_states SET state_json=? WHERE conversation_id=? AND state_json=? AND EXISTS (SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running')",encoded,cid,row.state_json,cid,cid)];

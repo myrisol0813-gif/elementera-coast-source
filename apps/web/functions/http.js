@@ -1,3 +1,4 @@
+import { isHistoryCapacityError } from './chat-history-capacity.js';
 export const MAX_API_BODY_BYTES = 128 * 1024;
 
 export function securityHeaders(extra = {}) {
@@ -96,6 +97,7 @@ export function safeLogError(scope,error,{reference='',operation='',level='error
 }
 
 export function unexpectedApiError(scope, error, type, message) {
+  if(isHistoryCapacityError(error))return apiError('history_capacity',error.type==='history_capacity'?error.message:'在线窗口容量已满；原记录未覆盖，请换新窗口。',413);
   const reference = crypto.randomUUID().slice(0, 8);
   safeLogError(scope, error, { reference });
   return apiError(type, `${message}（${reference}）。`, 500);

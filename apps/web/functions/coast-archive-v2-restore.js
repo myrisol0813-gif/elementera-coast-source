@@ -1,3 +1,4 @@
+import { assertHistoryCapacity } from './chat-history-capacity.js';
 import { RESTORE_CAPACITY } from './coast-archive-v2-capacity.js';
 import {ensureChatPartitions} from './chat-partitions.js';
 import {hasImportTombstone} from './coast-archive-v2-layout.js';
@@ -48,8 +49,9 @@ export async function prepareArchiveChatGroup(db,sessionId,manifest,conversation
   const {conversation:c,history_json:raw,history_updated_at:updated}=canonical;
   check(c?.id===conversationId&&Object.keys(c).every(k=>['id','title','room_type','created_at','updated_at','deleted_at','title_manual','title_generated_at','title_model_id','source','source_window_id'].includes(k)),'invalid conversation metadata');
   check(typeof c.title==='string'&&c.title.trim()&&c.title.length<=1000&&['main','radio','lighthouse'].includes(c.room_type)&&stamp(c.created_at)&&stamp(c.updated_at)&&c.deleted_at==null&&[0,1].includes(c.title_manual)&&[c.title_generated_at].every(v=>v==null||stamp(v))&&[c.title_model_id,c.source_window_id].every(v=>v==null||typeof v==='string')&&typeof c.source==='string'&&c.source.length<=160,'invalid conversation fields');
-  check(typeof raw==='string'&&new TextEncoder().encode(raw).length<=RESTORE_CAPACITY.record_bytes&&stamp(updated),'invalid history storage');
-  const history=JSON.parse(raw);check(history.version===4&&Array.isArray(history.turns)&&history.turns.length<=400,'invalid history structure');
+  check(typeof raw==='string'&&stamp(updated),'invalid history storage');
+  assertHistoryCapacity(raw);
+  const history=JSON.parse(raw);check(history.version===4&&Array.isArray(history.turns),'invalid history structure');
   // Raw persisted history is retained byte-for-byte. Refuse records whose visible
   // representation would change under the target's normalizer.
   check(equal(history,normalizeState(history)),'target would normalize or lose original chat fields');
