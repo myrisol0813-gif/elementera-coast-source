@@ -109,6 +109,42 @@ export function validateDreamMediaOrigin(archive,row,kind){
       (send.step_index>event.step_index||send.step_index===event.step_index&&send.call_index>event.call_index)),'autonomous media send event missing');
   }
 }
+// Historical delivery evidence is not an executable claim. A retained turn
+// must correspond to an actual send event in the same terminal activity.
+export function validateArchivedDreamTurn(value,cid,turn){
+  const variants=Object.values(turn.assistant?.variantsByUserVariant||{}).flat();
+  if(turn.turn_type!=='dream_tide'){
+    check(!variants.some(m=>m.generation_source==='dream_tide'||m.voice_ids?.length),'autonomous message outside historical activity turn');
+    return;
+  }
+  const claim=turn.wake_activity_id,run=value?.runs?.find(r=>r.claim_id===claim&&r.conversation_id===cid);
+  check(run&&turn.model_id===run.model_id&&!turn.user?.variants?.length&&variants.length===1,'historical wake turn origin missing');
+  const m=variants[0];
+  const event=value.tools.find(e=>e.claim_id===claim&&e.tool_name==='dream_send_message'&&e.status==='completed'&&turn.id==='turn_dream_'+claim+'_'+e.step_index+'_'+e.call_index);
+  check(event&&m.id===turn.id.replace(/^turn_dream_/,'msg_dream_')&&m.generation_source==='dream_tide'&&m.model_id===run.model_id&&m.finish_reason==='stop','historical wake message identity mismatch');
+  const receipt=event.receipt_json===null?null:JSON.parse(event.receipt_json);
+  check(receipt?.ok===true&&receipt.record_id===m.id,'historical wake delivery receipt missing');
+}
+// Remap only the owning window fields. Claim IDs, tool receipts and old
+// provenance embedded inside those receipts are preserved as evidence.
+export function rebaseDreamArchive(value,sourceCid,targetCid){
+  if(value==null)return null;
+  validateDreamArchive(value,sourceCid);
+  const remap=rows=>rows.map(row=>({...row,conversation_id:targetCid}));
+  return validateDreamArchive({...value,runs:remap(value.runs),notes:remap(value.notes),replies:remap(value.replies)},targetCid);
+}
+// Read-only archive publications retain activity evidence inside their
+// immutable source root, never in live scheduling tables.
+export async function readPublishedDreamEvidence(db,cid){
+  if(!id(cid))throw Object.assign(Error('invalid archived activity identity'),{status:400});
+  await ensureChatSchema(db);
+  if(!await stmt(db,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='coast_history_archive_publications'").first())throw Object.assign(Error('archived activity not found'),{status:404});
+  const row=await stmt(db,"SELECT p.source_conversation_id,p.root_json FROM coast_history_archive_publications p JOIN conversations c ON c.id=p.conversation_id JOIN coast_history_freeze_rehearsal f ON f.conversation_id=c.id AND f.migration_id=p.publication_id AND f.target_id=p.target_id WHERE c.id=? AND c.user_id='owner' AND c.deleted_at IS NULL AND c.source='archive_segmented' AND c.source_window_id=p.source_conversation_id AND f.source_revision=p.root_hash",cid).first();
+  if(!row)throw Object.assign(Error('archived activity not found'),{status:404});
+  const root=JSON.parse(row.root_json);
+  check(root.conversation?.id===row.source_conversation_id,'archived activity evidence mismatch');
+  return rebaseDreamArchive(root.dream_tide,row.source_conversation_id,cid);
+}
 // Prepared statements participate in the existing atomic chat restore. No
 // original permission survives; even an archive of an enabled window creates
 // a disabled draft and terminal receipts only.
