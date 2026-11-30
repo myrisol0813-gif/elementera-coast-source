@@ -857,8 +857,12 @@ export async function writeHistoryTurnOperation(db,id,input){
   if(index>=0)for(const [mid,role,parent] of turnIdentities(state.turns[index]))touched.set(mid,[mid,turn_id,role,parent,1]);
   for(const [mid,role,parent] of incoming)if(!touched.has(mid))touched.set(mid,[mid,turn_id,role,parent,0]);
   operation.identities=[...touched.values()];
-  if(await first(db,turnIdentityConflictSql(),[JSON.stringify(operation.identities),id]))
+  if(await first(db,turnIdentityConflictSql(),[JSON.stringify(operation.identities),id])){
+    // A concurrent identical commit can have registered these IDs after our
+    // snapshot read; its immutable receipt takes precedence over the preflight.
+    const committed=await readTurnWriteReceipt(db,id,operation);if(committed)return committed;
     throw new ChatStoreError('history_identity_conflict','消息身份已经退役或属于其他分支。',409);
+  }
   if(kind==='append')state.turns.push(turn);
   else if(kind==='replace')state.turns[index]=turn;
   else state.turns.splice(index,1);
