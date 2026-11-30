@@ -90,7 +90,12 @@ export async function collectArchiveV2({sink,applicationId,transport=archiveV2Tr
       }
     }
     available('attachments');
-    for await(const row of pages(c=>transport.attachmentPage(c))){const {metadata,descriptor}=await transport.attachment(row.conversation_id,row.id);await record('attachments',row.id,'attachment',metadata,linkChat(metadata),mediaReader(descriptor,i=>transport.attachmentChunk(row.conversation_id,row.id,descriptor,i)));}
+    for await(const row of pages(c=>transport.attachmentPage(c))){
+      const originalId=row.original_id??row.id;
+      const {metadata,descriptor}=await transport.attachment(row.conversation_id,originalId);
+      check(metadata.id===originalId&&metadata.conversation_id===row.conversation_id,'archive attachment identity changed');
+      await record('attachments',row.id,'attachment',metadata,linkChat(metadata),mediaReader(descriptor,i=>transport.attachmentChunk(row.conversation_id,originalId,descriptor,i)));
+    }
     for(const kind of ['records','snapshots']){
       const module='dogtalk_'+kind;available(module);
       for await(const row of pages(c=>transport.dogtalkPage(kind,c)))await record(module,row.id,module,row,[...linkChat(row),...(kind==='snapshots'?['dogtalk_records/'+row.dogtalk_id]:[])]);
@@ -110,7 +115,13 @@ export async function collectArchiveV2({sink,applicationId,transport=archiveV2Tr
     if(deviceBasic!==null)await record('appearance',DEVICE_SETTINGS_ID,'device_basic_settings',{basic_settings:captureDeviceBasic(deviceBasic)});
     // Fail closed rather than silently dropping dependencies that were not collected.
     check(manifest.records.every(r=>r.dependencies.every(d=>records.has(d))),'archive contains an uncollected dependency');
-    for(const {id,root} of segmentedHeaders)check(JSON.stringify((await transport.segmentedChat(id)).segmented)===JSON.stringify(root),'segmented archive source changed before finalization');
+    for(const {id,root} of segmentedHeaders){
+      if(root.archive_attachment_records!==undefined){
+        const actual=manifest.records.filter(r=>r.module==='attachments'&&r.dependencies.includes('chat/'+id)).map(r=>r.id).sort();
+        check(Array.isArray(root.archive_attachment_records)&&JSON.stringify(actual)===JSON.stringify(root.archive_attachment_records),'published archive attachment directory incomplete');
+      }
+      check(JSON.stringify((await transport.segmentedChat(id)).segmented)===JSON.stringify(root),'segmented archive source changed before finalization');
+    }
     check(utf8.encode(JSON.stringify(manifest)).length<=2*1024*1024,'archive manifest exceeds validation capacity');
     await transport.validateManifest(manifest);
     const raw=utf8.encode(JSON.stringify(manifest));await zip.entry('manifest.json',raw.length,slices(raw));await zip.finish();
