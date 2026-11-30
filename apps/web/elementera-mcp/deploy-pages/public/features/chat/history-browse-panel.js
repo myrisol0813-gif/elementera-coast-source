@@ -96,7 +96,36 @@ export function createHistoryBrowsePanel({readerFactory=null,clientFactory=creat
         relatedStatus.textContent=d.records.length?'已保存 '+d.records.length+' 份历史记录；只读，不参与自动记忆。':'本档案暂无历史纸条。';
       }catch(e){if(alive()){relatedRows.replaceChildren();relatedStatus.textContent=e?.message||'读取失败';}}finally{if(alive())relatedButton.disabled=false;}
     });
-    actions.append(older,restart,voices,relatedButton,exit);dialog.append(heading,note,status,recovery,rows,actions,detail,voiceBox,relatedBox,compose);
+    const wakeBox=el('section',undefined,'history-browse-detail');wakeBox.hidden=true;
+    const wakeStatus=el('p');wakeStatus.setAttribute('role','status');const wakeRows=el('div',undefined,'rikka-preview-rows');
+    wakeBox.append(el('h4','历史自主活动'),wakeStatus,wakeRows);
+    const wakeButton=button('查看历史活动',async()=>{
+      if(!alive()||wakeButton.disabled)return;wakeButton.disabled=true;wakeBox.hidden=false;wakeRows.replaceChildren();wakeStatus.textContent='读取历史活动凭证…';
+      try{
+        const response=await fetch('/api/archive/v2/records/chat/'+encodeURIComponent(conversationId)+'/wake-evidence',{credentials:'same-origin',cache:'no-store',signal});
+        const data=await response.json();if(!response.ok||!data.ok)throw Error(data.error?.message||'活动读取失败');
+        if(!alive())return;
+        if(data.conversation_id!==conversationId||data.read_only!==true||data.authorization_restored!==false)throw Error('活动凭证归属校验失败');
+        const evidence=data.dream_tide;
+        if(!evidence){wakeStatus.textContent='本档案没有自主活动记录。';return;}
+        if(evidence.version!==1||!['runs','steps','tools','notes','replies'].every(k=>Array.isArray(evidence[k])))throw Error('活动凭证格式错误');
+        wakeStatus.textContent='保存 '+evidence.runs.length+' 次历史活动、'+evidence.notes.length+' 张小笺；不会重新唤醒或调用模型。';
+        const states={completed:'完成',failed:'失败',cancelled:'取消',interrupted:'中断'};
+        for(const run of evidence.runs){
+          const article=el('article',undefined,'rikka-preview-row'),body=el('div');
+          body.append(el('strong',(states[run.status]||run.status)+' · '+run.local_day),el('small',run.model_id));
+          for(const n of evidence.notes.filter(n=>n.claim_id===run.claim_id)){
+            body.append(el('p',n.body));
+            for(const reply of evidence.replies.filter(r=>r.claim_id===run.claim_id))body.append(el('p','屋主回复：'+reply.body));
+          }
+          const details=el('details'),summary=el('summary','查看历史执行凭证'),pre=el('pre');
+          details.addEventListener('toggle',()=>{if(details.open&&!pre.textContent)pre.textContent=JSON.stringify({run,steps:evidence.steps.filter(r=>r.claim_id===run.claim_id),tools:evidence.tools.filter(r=>r.claim_id===run.claim_id)},null,2);});
+          details.append(summary,pre);body.append(details);article.append(body);wakeRows.append(article);
+        }
+        if(evidence.settings){const settings=el('details');settings.append(el('summary','原活动设置 · 仅供查看'),el('pre',JSON.stringify(evidence.settings,null,2)));wakeRows.append(settings);}
+      }catch(e){if(alive()){wakeRows.replaceChildren();wakeStatus.textContent=e?.message||'活动读取失败';}}finally{if(alive())wakeButton.disabled=false;}
+    });
+    actions.append(older,restart,voices,relatedButton,wakeButton,exit);dialog.append(heading,note,status,recovery,rows,actions,detail,voiceBox,relatedBox,wakeBox,compose);
     function pendingUser(){
       const t=latestTurn,k=String(t?.user?.active??0),u=t?.user?.variants?.[Number(k)],list=t?.assistant?.variantsByUserVariant?.[k];
       return t&&!t.turn_type&&u&&!u.hidden&&typeof u.content==='string'&&u.content.trim()&&!u.attachments?.length&&Array.isArray(list)&&list.length===0?u:null;
