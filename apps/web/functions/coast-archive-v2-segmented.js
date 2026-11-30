@@ -70,7 +70,7 @@ export async function readSegmentedArchiveHeader(db,cid){
   check(id(cid),'invalid chat id',400);
   const s=await getWritableHistoryRehearsal(db,cid);
   if(!s)return null;
-  check(!isPublishedArchiveSelection(s),'published archive re-export not yet supported; keep original ZIP');
+  const published=isPublishedArchiveSelection(s);
   const gate=selectedHeadGate(s);
   const idle=async()=>Boolean(await db.prepare("SELECT 1 WHERE "+gate.sql+" AND NOT EXISTS(SELECT 1 FROM chat_single_runs WHERE conversation_id=?) AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running') AND NOT EXISTS(SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND status='running')").bind(...gate.args,cid,cid,cid).first());
   check(await idle(),'segmented history changed or active');
@@ -81,10 +81,31 @@ export async function readSegmentedArchiveHeader(db,cid){
   check(page.total_turns<=MAX_TURNS,'segmented archive exceeds 4096 turn limit',413);
   const updated=s.history_updated_at,iso=selectedHistoryUpdatedAt(s),dream=await readDreamArchive(db,cid);
   const header={...JSON.parse(row.header_json),updated_at:iso};
-  const ledger=await readArchiveLedger(db,s);
+  // A published window has a new authority. Its synthetic reconstruction
+  // operations are not the historical ledger: use the immutable source evidence.
+  let ledger;
+  if(published){
+    const evidence=await db.prepare("SELECT source_conversation_id,root_json FROM coast_history_archive_publications WHERE publication_id=? AND conversation_id=? AND target_id=? AND root_hash=?").bind(s.migration_id,cid,s.target_id,s.source_revision).first();
+    check(evidence&&c.source==='archive_segmented'&&c.source_window_id===evidence.source_conversation_id&&!dream,'published archive evidence unavailable');
+    const original=JSON.parse(evidence.root_json);
+    check(original.conversation?.id===evidence.source_conversation_id&&original.total_turns===page.total_turns&&Array.isArray(original.turns)&&original.turns.length===page.total_turns&&JSON.stringify(original.header)===row.header_json,'published archive evidence mismatch');
+    ledger=validateArchiveLedger(original);
+    // Verify every immutable ordinal against the original directory, without
+    // loading the entire history into memory. The ZIP collector checks bytes.
+    let before=null;
+    do{
+      const current=await readIncrementalOrdinalPage(db,s.target_id,{revision:s.target_revision,before,limit:100});
+      check(current.total_turns===original.total_turns,'published archive directory changed');
+      for(const m of current.turns){
+        const prior=original.turns[m.position];
+        check(prior?.position===m.position&&prior.turn_id===m.turn_id&&prior.byte_length===m.byte_length&&prior.sha256===m.sha256,'published archive turn differs from evidence');
+      }
+      before=current.next_before;
+    }while(before!==null);
+  }else ledger=await readArchiveLedger(db,s);
   const result={conversation:{...c,updated_at:updated},history_revision:await selectedHistoryRevision(s),history_updated_at:updated,header,total_turns:page.total_turns,ledger,...(dream?{dream_tide:dream}:{})};
   check(enc.encode(JSON.stringify(result)).length<=MAX_ROOT,'segmented archive header exceeds record capacity',413);
-  check(JSON.stringify(await readArchiveLedger(db,s))===JSON.stringify(ledger)&&await idle(),'segmented history or ledger changed');
+  check((published||JSON.stringify(await readArchiveLedger(db,s))===JSON.stringify(ledger))&&await idle(),'segmented history or ledger changed');
   return result;
 }
 async function readObject(db,sessionId,d,max){
@@ -316,7 +337,7 @@ export async function publishSegmentedArchiveWindow(db,sessionId,manifest,cid,co
   const {root,v}=await readRoot(db,sessionId,manifest,cid);
   const fingerprint=await digestBytes(enc.encode(JSON.stringify(manifest)));
   const c=v.conversation;
-  check(!v.dream_tide&&c.source==='coast'&&['main','radio'].includes(c.room_type)&&typeof c.title==='string'&&c.title.trim()&&c.title.length<=1000&&Number.isSafeInteger(c.created_at)&&c.created_at>=0&&c.deleted_at==null,'only plain chat archives can be published in this rehearsal');
+  check(!v.dream_tide&&(c.source==='coast'||c.source==='archive_segmented'&&id(c.source_window_id)&&c.source_window_id!==cid)&&['main','radio'].includes(c.room_type)&&typeof c.title==='string'&&c.title.trim()&&c.title.length<=1000&&Number.isSafeInteger(c.created_at)&&c.created_at>=0&&c.deleted_at==null,'only plain chat archives can be published in this rehearsal');
   check(!manifest.records.some(r=>r!==root&&r.dependencies.includes('chat/'+cid)),'linked archive records require full group restoration');
   await ensureChatSchema(db);
   await ensureIncrementalSchema(db);
