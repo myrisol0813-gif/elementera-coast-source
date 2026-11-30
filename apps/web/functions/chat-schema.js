@@ -274,9 +274,15 @@ async function initialize(db, normalizeState) {
   await run(db, 'CREATE INDEX IF NOT EXISTS idx_conversations_owner ON conversations(user_id, deleted_at, updated_at)');
   await run(db, `CREATE INDEX IF NOT EXISTS idx_conversations_room_type
     ON conversations(user_id, room_type, deleted_at, updated_at DESC)`);
-  await run(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_conversations_source_window
-    ON conversations(user_id, source, source_window_id)
-    WHERE source_window_id IS NOT NULL`);
+  // Import sources remain unique. Read-only archive publications are independent
+  // copies of a historical source; their own receipt is the idempotency key.
+  // Replace the old index atomically so an existing installation never has a
+  // gap in its non-archive import uniqueness protection.
+  const sourceIndex=await first(db,"SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_conversations_source_window'");
+  const sourceIndexSql="CREATE UNIQUE INDEX IF NOT EXISTS idx_conversations_source_window ON conversations(user_id, source, source_window_id) WHERE source_window_id IS NOT NULL AND source IS NOT 'archive_segmented'";
+  if(sourceIndex&&!sourceIndex.sql?.includes("source IS NOT 'archive_segmented'")){
+    await db.batch([db.prepare('DROP INDEX IF EXISTS idx_conversations_source_window'),db.prepare(sourceIndexSql)]);
+  }else await run(db,sourceIndexSql);
   await run(db, `CREATE INDEX IF NOT EXISTS idx_landing_letters_latest
     ON conversation_landing_letters(conversation_id, model_id, landing_version DESC)`);
   const timestamp = Date.now();
