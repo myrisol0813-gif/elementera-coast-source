@@ -237,3 +237,17 @@ for(const [surface,conversation,mode,expected] of [['main_chat',main,'off',true]
   assert.equal((await readLandingStatus(db,cv.id,'fixture/race')).sent,false);
   assert.equal((await readConversationState(db,cv.id)).turns.at(-1).id,'race-winner');
 }
+
+// Actual UTF-8 boundaries and last-line SQL protection; synthetic data only.
+{
+  const {historyBytes,historyCapacity,assertHistoryCapacity,HISTORY_LIMIT_BYTES,HISTORY_WARNING_BYTES}=await import('../functions/chat-history-capacity.js');
+  assert.equal(historyBytes('雪😀'),7);
+  assert.equal(historyCapacity('a'.repeat(HISTORY_WARNING_BYTES)).warning,true);
+  assert.equal(assertHistoryCapacity('a'.repeat(HISTORY_LIMIT_BYTES)).length,HISTORY_LIMIT_BYTES);
+  assert.throws(()=>assertHistoryCapacity('雪'.repeat(600001)),e=>e.type==='history_capacity'&&e.status===413);
+  const cid=main.id;
+  const original=(await db.prepare('SELECT state_json FROM conversation_states WHERE conversation_id=?').bind(cid).first()).state_json;
+  await assert.rejects(()=>db.prepare('UPDATE conversation_states SET state_json=? WHERE conversation_id=?').bind('雪'.repeat(600001),cid).run(),/coast_history_capacity/);
+  assert.equal((await db.prepare('SELECT state_json FROM conversation_states WHERE conversation_id=?').bind(cid).first()).state_json,original);
+  await assert.rejects(()=>db.prepare('INSERT INTO conversation_states(conversation_id,state_json,updated_at) VALUES (?,?,?)').bind('capacity-fixture','a'.repeat(HISTORY_LIMIT_BYTES+1),0).run(),/coast_history_capacity/);
+}

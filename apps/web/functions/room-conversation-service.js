@@ -1,3 +1,4 @@
+import { requireReplyHeadroom } from './chat-history-capacity.js';
 import { assembleCleanContext } from './context-assemble-clean.js';
 import {
   createConversation,
@@ -220,6 +221,7 @@ async function sendOfficialRoomMessage(env, roomType, value = {}) {
     };
   }
 
+  await requireReplyHeadroom(db,appended.conversation.id);
   const profile = await readProfile(db);
   const model = clip(value.model || profile.current_chat_model, 180);
   if (!model) {

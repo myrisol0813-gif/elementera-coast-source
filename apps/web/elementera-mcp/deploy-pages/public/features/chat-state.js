@@ -250,6 +250,7 @@ export function normalizeState(value = {}) {
   return {
     version: 4,
     ...(typeof raw.history_revision==='string'&&/^[a-f0-9]{64}$/.test(raw.history_revision)?{history_revision:raw.history_revision}:{}),
+    ...(Number.isSafeInteger(raw.history_capacity?.used_bytes)&&Number.isSafeInteger(raw.history_capacity?.limit_bytes)&&Number.isSafeInteger(raw.history_capacity?.remaining_bytes)?{history_capacity:{...raw.history_capacity}}:{}),
     updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : now(),
     context_settings: normalizeContextSettings(raw.context_settings),
     turns,
@@ -483,7 +484,7 @@ export function toggleAssistantReaction(value, turnId, reaction, messageId) {
 export function flatMessagesToState(messages = []) {
   let state = createState();
   let turn = null;
-  for (const message of Array.isArray(messages) ? messages.slice(-200) : []) {
+  for (const message of Array.isArray(messages) ? messages : []) {
     if (!message || !['user', 'assistant'].includes(message.role) || typeof message.content !== 'string') continue;
     if (message.role === 'user') {
       const appended = appendTurn(state, message.content);
@@ -494,4 +495,10 @@ export function flatMessagesToState(messages = []) {
     }
   }
   return normalizeState(state);
+}
+
+// Estimate the online snapshot before sending; the server checks its actual serialized bytes.
+export function onlineHistoryFits(state,reply=true){
+  const {history_revision,history_capacity,...snapshot}=state;
+  return new TextEncoder().encode(JSON.stringify(snapshot)).length+(reply?32000:0)<=1800000;
 }

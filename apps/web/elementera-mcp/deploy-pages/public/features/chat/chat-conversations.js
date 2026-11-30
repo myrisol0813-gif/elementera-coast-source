@@ -182,7 +182,7 @@ export function createChatConversations({
       if(runtime.historyConflicts?.has(conversationId))throw conflictError();
       if(initialRevision&&prior?.revision&&initialRevision!==prior.revision&&initialRevision!==prior.lineage)throw conflictError();
       const baseRevision=initialRevision?(prior?.revision||initialRevision):null;
-      const body={...snapshot};delete body.history_revision;
+      const body={...snapshot};delete body.history_revision;delete body.history_capacity;
       const headers={...(deleteRevision?{'X-Coast-Delete-Revision':deleteRevision}:{}),...(baseRevision?{'X-Coast-Base-Revision':baseRevision}:{})};
       const saved=await requestJson(`${API.history}?conversation_id=${encodeURIComponent(conversationId)}`,{
         method:'PUT',body:JSON.stringify(body),headers,
@@ -191,13 +191,13 @@ export function createChatConversations({
       if(baseRevision&&!revision)throw Object.assign(new Error('保存结果缺少版本回执，未确认完成。'),{type:'history_changed',status:409});
       const current=runtime.histories.get(conversationId);
       if(saved.history&&current===snapshot)setHistory(conversationId,saved.history);
-      else if(revision&&current?.history_revision===baseRevision)current.history_revision=revision;
+      else if(revision&&current?.history_revision===baseRevision){current.history_revision=revision;if(saved.history_capacity)current.history_capacity=saved.history_capacity;}
       if(ticket&&revision){try{runtime.historyRecovery.confirm(conversationId,ticket);}catch{runtime.historyConflicts?.set(conversationId,{durable:true});if(runtime.currentId===conversationId)setComposerReady(false,'暂存记录尚未清理，请检查聊天备份。');}}
       if(runtime.currentId===conversationId)setStatus('');
       return {revision,lineage:prior?.lineage||initialRevision};
     }).catch(async error=>{
       if(initialRevision){
-        runtime.historyConflicts?.set(conversationId,{durable:!!ticket});
+        runtime.historyConflicts?.set(conversationId,{durable:!!ticket,capacityMessage:error.type==='history_capacity'?error.message:null});
         if(runtime.currentId===conversationId&&!runtime.deletedIds.has(conversationId)){
           setComposerReady(false,'存在尚未保存的冲突记录，请先复制保留。');
           setStatus(ticket?'聊天可能没有保存成功，已在这台设备上暂存，请先下载聊天备份。':'聊天可能没有保存成功，暂存也未能确认。请先下载聊天备份，不要关闭或刷新页面。','error');

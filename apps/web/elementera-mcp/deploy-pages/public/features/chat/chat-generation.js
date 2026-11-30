@@ -1,7 +1,7 @@
 import { createManualImageSender, prepareAutonomousImageTurn, imageToolSucceeded } from './chat-manual-image.js';
 import { rebaseReservedMedia } from './chat-media-rebase.js';
 import { API, requestJson } from '../../core/api.js';
-import { activeBranch, appendAssistantVariant, appendTurn, updateAssistantVariant } from '../chat-state.js';
+import { activeBranch, onlineHistoryFits, appendAssistantVariant, appendTurn, updateAssistantVariant } from '../chat-state.js';
 import { DEFAULT_MODEL, isImageModel } from './chat-profile.js';
 import { contextMessages as buildContextMessages } from './chat-context.js';
 import { chatRequestContext as buildChatRequestContext } from './chat-request-context.js';
@@ -95,6 +95,7 @@ export function createChatGeneration({
     const original = runtime.histories.get(conversationId);
     if(original?.context_settings?.reply_sequence_enabled===true&&['main','radio'].includes(targetConversation?.room_type)&&targetConversation?.source!=='rikkahub')
       return generateSequence(conversationId,turnId,original,{dogtalkSubmission,crossWindowSubmission});
+    if(original&&!onlineHistoryFits(original)){toast('在线窗口剩余容量不足以生成回复，请保留历史并换新窗口。');return false;}
     const appended = appendAssistantVariant(original, turnId, { content: CONNECTING_TEXT });
     if (!appended.turn || !appended.variant) return;
     setHistory(conversationId, appended.state);
@@ -243,6 +244,7 @@ export function createChatGeneration({
       display_author: '屋主',
       attachments: attachmentList,
     });
+    if(!onlineHistoryFits(appended.state,runtime.conversations.find(item=>item.id===runtime.currentId)?.room_type!=='lighthouse')){toast('在线窗口剩余容量不足，本条未发送。请保留历史并换新窗口。');return false;}
     setHistory(runtime.currentId, appended.state);
     composerState();
     renderMessages();
