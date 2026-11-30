@@ -1,5 +1,5 @@
 // Disposable rollback only. Never called by the normal HTTP router.
-import {normalizeState} from './chat-store.js';
+import {normalizeState,ensureHistoryWriteLedgers} from './chat-store.js';
 import {getWritableHistoryRehearsal,selectedHistoryRevision} from './chat-history-writable.js';
 import {readIncrementalOrdinalPage,readIncrementalTurn,readPublishedIncrementalOperation} from './chat-history-incremental.js';
 import {digestBytes} from './coast-archive-v2-chunks.js';
@@ -45,9 +45,8 @@ export async function restoreLegacyHistoryRehearsal(db,args){
     receipts.push({id:o.op_id.slice(6),base:base_revision,revision:await selectedHistoryRevision(s,p.published_revision),sha:await hash(JSON.stringify({kind:p.kind,turn_id:p.turn_id,base_revision,turn:p.turn}))});
   }
   const encoded=JSON.stringify(receipts);check(enc.encode(encoded).length<=ROLLBACK_LIMITS.receipt_bytes,'rollback_receipt_capacity');
+  await ensureHistoryWriteLedgers(db);
   for(const ddl of [
-    'CREATE TABLE IF NOT EXISTS coast_history_write_receipts (conversation_id TEXT NOT NULL,operation_id TEXT NOT NULL,request_sha TEXT NOT NULL,base_revision TEXT NOT NULL,revision TEXT NOT NULL,nonce TEXT NOT NULL,PRIMARY KEY(conversation_id,operation_id))',
-    'CREATE TABLE IF NOT EXISTS coast_history_write_identities (conversation_id TEXT NOT NULL,message_id TEXT NOT NULL,turn_id TEXT NOT NULL,role TEXT NOT NULL,parent_id TEXT NOT NULL,PRIMARY KEY(conversation_id,message_id))',
     'CREATE TABLE IF NOT EXISTS coast_history_rollback_receipts (token TEXT PRIMARY KEY,conversation_id TEXT NOT NULL,target_revision TEXT NOT NULL,legacy_revision TEXT NOT NULL)'
   ])await db.prepare(ddl).run();
   const legacyRevision=await hash(raw),token=s.token,gate='EXISTS(SELECT 1 FROM coast_history_rollback_receipts WHERE token=? AND conversation_id=? AND target_revision=? AND legacy_revision=?)';

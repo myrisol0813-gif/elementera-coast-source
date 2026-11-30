@@ -792,7 +792,11 @@ export async function writeConversationState(db,id,value,options={}){
 }
 const operationIdentity=x=>typeof x==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(x);
 const turnWriteError=()=>new ChatStoreError('invalid_history_operation','轮次操作参数或消息身份无效。',400);
-async function readTurnWriteReceipt(db,id,operation){
+export async function ensureHistoryWriteLedgers(db){
+  await run(db,'CREATE TABLE IF NOT EXISTS coast_history_write_receipts (conversation_id TEXT NOT NULL,operation_id TEXT NOT NULL,request_sha TEXT NOT NULL,base_revision TEXT NOT NULL,revision TEXT NOT NULL,nonce TEXT NOT NULL,PRIMARY KEY(conversation_id,operation_id))');
+  await run(db,'CREATE TABLE IF NOT EXISTS coast_history_write_identities (conversation_id TEXT NOT NULL,message_id TEXT NOT NULL,turn_id TEXT NOT NULL,role TEXT NOT NULL,parent_id TEXT NOT NULL,PRIMARY KEY(conversation_id,message_id))');
+}
+export async function readTurnWriteReceipt(db,id,operation){
   const r=await first(db,'SELECT request_sha,base_revision,revision FROM coast_history_write_receipts WHERE conversation_id=? AND operation_id=?',[id,operation.id]);
   if(!r)return null;
   if(r.request_sha!==operation.sha)throw new ChatStoreError('history_operation_reused','操作标识已用于不同内容。',409);
@@ -830,8 +834,7 @@ export async function writeHistoryTurnOperation(db,id,input){
   const incoming=turn?turnIdentities(turn):[];
   if(turn&&!incoming.length)throw turnWriteError();
   await ensureChatSchema(db);await requireActiveConversation(db,id);
-  await run(db,'CREATE TABLE IF NOT EXISTS coast_history_write_receipts (conversation_id TEXT NOT NULL,operation_id TEXT NOT NULL,request_sha TEXT NOT NULL,base_revision TEXT NOT NULL,revision TEXT NOT NULL,nonce TEXT NOT NULL,PRIMARY KEY(conversation_id,operation_id))');
-  await run(db,'CREATE TABLE IF NOT EXISTS coast_history_write_identities (conversation_id TEXT NOT NULL,message_id TEXT NOT NULL,turn_id TEXT NOT NULL,role TEXT NOT NULL,parent_id TEXT NOT NULL,PRIMARY KEY(conversation_id,message_id))');
+  await ensureHistoryWriteLedgers(db);
   const operation={id:operation_id,sha:await historyRevision(JSON.stringify({kind,turn_id,base_revision,turn}))};
   const replay=await readTurnWriteReceipt(db,id,operation);if(replay)return replay;
   const previous=await first(db,'SELECT state_json FROM conversation_states WHERE conversation_id=?',[id]);

@@ -21,6 +21,11 @@ try{
   const base=await readConversationState(db,cv.id,{withRevision:true});
   const turns=Array.from({length:3},(_,i)=>({id:'t-'+i,user:{active:0,variants:[{id:'u-'+i,content:'潮🌊 한글 日本語 '+i}]},assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:'a-'+i,content:'reply '+i,finish_reason:'stop'}]}}}));
   await writeConversationState(db,cv.id,{...base.state,turns},{baseRevision:base.revision});
+  const preMigration=await readConversationState(db,cv.id,{withRevision:true});
+  const oldRetired=normalizeState({turns:[{id:'legacy-retired',user:{variants:[{id:'legacy-retired-u',content:'old user'}]},assistant:{variantsByUserVariant:{0:[{id:'legacy-retired-a',content:'old reply'}]}}}]}).turns[0];
+  const oldAppendInput={operation_id:'old-append',base_revision:preMigration.revision,kind:'append',turn_id:oldRetired.id,turn:oldRetired};
+  const oldAppend=await writeHistoryTurnOperation(db,cv.id,oldAppendInput);
+  await writeHistoryTurnOperation(db,cv.id,{operation_id:'old-delete',base_revision:oldAppend.history_revision,kind:'delete',turn_id:oldRetired.id});
   const saved=await readConversationState(db,cv.id,{withRevision:true});
   const args={conversationId:cv.id,expectedRevision:saved.revision,migrationId:'runtime-copy'};
   const source=await captureLegacyHistoryForRehearsal(db,args);
@@ -91,6 +96,13 @@ try{
   const writeView=async(query={},method='GET',payload=null,enabled=true)=>routeChatApi(new Request('https://coast.test/api/chat/history?'+new URLSearchParams({conversation_id:cv.id,...query}),{method,headers:{Origin:'https://coast.test','Content-Type':'application/json'},...(payload?{body:JSON.stringify(payload)}:{})}),{COAST_CHAT_DB:db,COAST_HISTORY_REHEARSAL_READ:enabled?'1':'0',COAST_HISTORY_REHEARSAL_WRITE:enabled?'1':'0'});
   const beforeWrite=await (await writeView({view:'page',limit:'2'})).json();
   assert.equal(beforeWrite.source,'d1-segmented-v1');
+  const oldReplay=await (await writeView({operation:'turn'},'POST',oldAppendInput)).json();
+  assert.equal(oldReplay.replayed,true);assert.equal(oldReplay.history_revision,oldAppend.history_revision);
+  assert.equal((await writeView({operation:'turn'},'POST',{...oldAppendInput,base_revision:beforeWrite.history_revision})).status,409);
+  assert.equal((await writeView({operation:'turn'},'POST',{operation_id:'revive-old-id',base_revision:beforeWrite.history_revision,kind:'append',turn_id:oldRetired.id,turn:oldRetired})).status,409);
+  assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_inc_message_ids WHERE conversation_id=(SELECT target_id FROM coast_history_freeze_rehearsal WHERE conversation_id=?) AND message_id IN (?,?)',cv.id,'legacy-retired-u','legacy-retired-a').first()).n,2);
+  await assert.rejects(()=>sql('DELETE FROM coast_history_write_receipts WHERE conversation_id=?',cv.id).run(),/history_frozen_rehearsal/);
+  await assert.rejects(()=>sql('DELETE FROM coast_history_write_identities WHERE conversation_id=?',cv.id).run(),/history_frozen_rehearsal/);
   const freshTurn=normalizeState({turns:[{id:'new-t',user:{active:0,variants:[{id:'new-u',content:'new user'}]},assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:'new-a',content:'new reply'}]}}}]}).turns[0];
   const appendInput={operation_id:'new-op',base_revision:beforeWrite.history_revision,kind:'append',turn_id:freshTurn.id,turn:freshTurn};
   assert.equal((await writeView({operation:'turn'},'POST',appendInput,false)).status,409);
@@ -136,6 +148,8 @@ try{
   assert.deepEqual(recovered.state.turns.at(-1),freshTurn);
   const restoredReplay=await writeHistoryTurnOperation(db,cv.id,appendInput);
   assert.equal(restoredReplay.replayed,true);assert.equal(restoredReplay.history_revision,appended.history_revision);
+  assert.equal((await writeHistoryTurnOperation(db,cv.id,oldAppendInput)).history_revision,oldAppend.history_revision);
+  await assert.rejects(()=>writeHistoryTurnOperation(db,cv.id,{operation_id:'revive-original-retired',base_revision:recovered.revision,kind:'append',turn_id:oldRetired.id,turn:oldRetired}),e=>e.type==='history_identity_conflict');
   await assert.rejects(()=>writeHistoryTurnOperation(db,cv.id,{operation_id:'retired-after-rollback',base_revision:recovered.revision,kind:'append',turn_id:'t-1',turn:saved.state.turns[1]}),e=>e.type==='history_identity_conflict');
 
   // Exercise the actual legacy-authority turn operation, not the isolated

@@ -1,6 +1,6 @@
 // Explicit disposable writable cutover. Never initialized by normal routes.
 import {digestBytes} from './coast-archive-v2-chunks.js';
-import {ChatStoreError} from './chat-store.js';
+import {ChatStoreError,readTurnWriteReceipt} from './chat-store.js';
 import {describeIncrementalOperation,stageIncrementalManifest,stageIncrementalPart,publishIncrementalOperation,readIncrementalTurn} from './chat-history-incremental.js';
 const enc=new TextEncoder(),id=x=>typeof x==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(x);
 const fail=(type,message,status=409)=>{throw new ChatStoreError(type,message,status);};
@@ -15,6 +15,10 @@ export async function writeSelectedHistoryTurn(db,selected,input){
   if(!id(input?.operation_id)||!id(input.turn_id)||!['append','replace','delete'].includes(input.kind)||!/^[a-f0-9]{64}$/.test(input.base_revision||''))invalid();
   const turn=input.turn??null;
   if(input.kind==='delete'?turn!==null:turn?.id!==input.turn_id||!Array.isArray(turn?.user?.variants)||!turn?.assistant?.variantsByUserVariant||special(turn))invalid();
+  // Existing pre-migration receipts are immutable and remain replayable
+  // even though their original public revision belongs to the old format.
+  const prior=await readTurnWriteReceipt(db,selected.conversation_id,{id:input.operation_id,sha:await digestBytes(enc.encode(JSON.stringify({kind:input.kind,turn_id:input.turn_id,base_revision:input.base_revision,turn})))});
+  if(prior)return prior;
   const opId='owner-'+input.operation_id;
   const existing=await db.prepare('SELECT base_revision,published_revision FROM coast_history_inc_ops WHERE conversation_id=? AND op_id=?').bind(selected.target_id,opId).first();
   const base=existing?.base_revision??selected.target_revision;

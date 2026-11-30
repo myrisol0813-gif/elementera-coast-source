@@ -1,5 +1,6 @@
 // EC-27 bridge from the existing canonical V4 row to a verified rehearsal.
 // No route registers this module. Preflight and read selection are disposable rehearsals; no live authority switch.
+import {ensureHistoryWriteLedgers} from './chat-store.js';
 import {digestBytes} from './coast-archive-v2-chunks.js';
 import {beginHistoryShadow,planHistorySegments} from './chat-history-shadow.js';
 import {readIncrementalPage,readIncrementalTurn} from './chat-history-incremental.js';
@@ -72,10 +73,11 @@ export async function inspectHistoryCutoverCandidate(db,{conversationId,expected
 // Explicit disposable-database setup only. Never called by live schema initialization.
 // SQLite triggers cover direct SQL writers, not just callers of chat-store.js.
 export async function installHistoryFreezeRehearsal(db){
+  await ensureHistoryWriteLedgers(db);
   await db.prepare('CREATE TABLE IF NOT EXISTS coast_history_freeze_rehearsal (conversation_id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, source_revision TEXT NOT NULL, migration_id TEXT NOT NULL UNIQUE, target_revision TEXT NOT NULL, shadow_id TEXT NOT NULL UNIQUE, target_id TEXT NOT NULL UNIQUE, read_side TEXT NOT NULL, selection_epoch TEXT NOT NULL)').run();
   const frozen=(side,col)=>'EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal f WHERE f.conversation_id='+side+'.'+col+')';
   const specs=[];
-  for(const [table,col] of [['conversation_states','conversation_id'],['conversations','id']]){
+  for(const [table,col] of [['conversation_states','conversation_id'],['conversations','id'],['coast_history_write_receipts','conversation_id'],['coast_history_write_identities','conversation_id']]){
     specs.push([table,'INSERT',frozen('NEW',col)],[table,'UPDATE',frozen('OLD',col)+' OR '+frozen('NEW',col)],[table,'DELETE',frozen('OLD',col)]);
   }
   for(const table of ['chat_single_runs','chat_reply_runs','dream_tide_runs']){
@@ -194,7 +196,16 @@ export async function beginWritableHistoryRehearsal(db,args){
   const verified=await inspectHistoryCutoverCandidate(db,{conversationId:row.conversation_id,expectedRevision:row.source_revision,migrationId:row.migration_id});
   check(verified.target_id===row.target_id&&verified.target_revision===row.target_revision,'cutover_candidate_changed');
   const epoch=crypto.randomUUID();
-  const result=await db.prepare("UPDATE coast_history_freeze_rehearsal SET read_side='incremental_write',selection_epoch=? WHERE conversation_id=? AND token=? AND selection_epoch=? AND read_side='incremental' AND target_revision=?").bind(epoch,row.conversation_id,row.token,row.selection_epoch,row.target_revision).run();
-  check(result.meta?.changes===1,'cutover_selection_changed');
+  // Preserve the pre-cutover identity ledger, including retired IDs which
+  // are not present in the migrated visible history. Old receipts stay in
+  // their immutable owner ledger and are consulted by the new write route.
+  const gate="EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal WHERE conversation_id=? AND token=? AND selection_epoch=? AND read_side='incremental_write' AND target_revision=?)";
+  const result=await db.batch([
+    db.prepare(`UPDATE coast_history_freeze_rehearsal SET read_side='incremental_write',selection_epoch=? WHERE conversation_id=? AND token=? AND selection_epoch=? AND read_side='incremental' AND target_revision=?
+      AND NOT EXISTS(SELECT 1 FROM coast_history_write_identities a JOIN coast_history_inc_message_ids b ON a.message_id=b.message_id WHERE a.conversation_id=? AND b.conversation_id=? AND (a.turn_id<>b.turn_id OR a.role<>b.role OR a.parent_id<>b.parent_id))`).bind(epoch,row.conversation_id,row.token,row.selection_epoch,row.target_revision,row.conversation_id,row.target_id),
+    db.prepare("INSERT OR IGNORE INTO coast_history_inc_message_ids(conversation_id,message_id,turn_id,role,parent_id) SELECT ?,message_id,turn_id,role,parent_id FROM coast_history_write_identities WHERE conversation_id=? AND "+gate).bind(row.target_id,row.conversation_id,row.conversation_id,row.token,epoch,row.target_revision),
+    db.prepare("UPDATE coast_history_freeze_rehearsal SET selection_epoch=NULL WHERE "+gate+" AND EXISTS(SELECT 1 FROM coast_history_write_identities a WHERE a.conversation_id=? AND NOT EXISTS(SELECT 1 FROM coast_history_inc_message_ids b WHERE b.conversation_id=? AND b.message_id=a.message_id AND b.turn_id=a.turn_id AND b.role=a.role AND b.parent_id=a.parent_id))").bind(row.conversation_id,row.token,epoch,row.target_revision,row.conversation_id,row.target_id)
+  ]);
+  check(result[0]?.meta?.changes===1,'cutover_identity_conflict');
   return {conversation_id:row.conversation_id,selection_epoch:epoch,rehearsal_only:true,read_side:'incremental_write'};
 }
