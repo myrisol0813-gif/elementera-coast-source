@@ -1,6 +1,7 @@
 import { ensureChatAttachmentSchema, getChatAttachmentRecord, MAX_ATTACHMENT_BYTES } from './chat-attachments.js';
 import {readDreamArchive,validateDreamMediaOrigin} from './dream-tide-archive.js';
 import { getConversation } from './chat-store.js';
+import {hasArchivedAttachmentSchema,readArchivedAttachment} from './chat-history-archive-attachments.js';
 import { ensureDogtalkSchema } from './dogtalk-store.js';
 import { ARCHIVE_CHUNK_BYTES, digestBytes, describeObject, stageVerifiedObject } from './coast-archive-v2-chunks.js';
 
@@ -14,12 +15,17 @@ function page(rows,limit){const items=rows.slice(0,limit);return {items,next_cur
 // Inventory uses persisted originals, not the currently selected message branch.
 export async function listArchiveAttachments(db,{cursor='',limit=50}={}){
   pageArgs(cursor,limit);await ensureChatAttachmentSchema(db);
-  const {results=[]}=await db.prepare("SELECT a.id,a.conversation_id,a.turn_id,a.kind,a.name,a.mime,a.size,a.created_at,a.updated_at FROM chat_attachments a JOIN conversations c ON c.id=a.conversation_id WHERE c.user_id='owner' AND c.deleted_at IS NULL AND c.conversation_kind='chat' AND a.id>? ORDER BY a.id LIMIT ?").bind(cursor,limit+1).all();
+  const live="SELECT a.id,a.conversation_id,a.turn_id,a.kind,a.name,a.mime,a.size,a.created_at,a.updated_at,NULL AS original_id FROM chat_attachments a JOIN conversations c ON c.id=a.conversation_id WHERE c.user_id='owner' AND c.deleted_at IS NULL AND c.conversation_kind='chat'";
+  const archived="SELECT a.record_id AS id,a.conversation_id,json_extract(a.metadata_json,'$.turn_id') AS turn_id,json_extract(a.metadata_json,'$.kind') AS kind,json_extract(a.metadata_json,'$.name') AS name,json_extract(a.metadata_json,'$.mime') AS mime,json_extract(a.metadata_json,'$.size') AS size,json_extract(a.metadata_json,'$.created_at') AS created_at,json_extract(a.metadata_json,'$.updated_at') AS updated_at,a.original_id FROM coast_history_archive_attachments a JOIN conversations c ON c.id=a.conversation_id WHERE c.user_id='owner' AND c.deleted_at IS NULL AND c.conversation_kind='chat'";
+  const inventory=await hasArchivedAttachmentSchema(db)?live+" UNION ALL "+archived:live;
+  const {results=[]}=await db.prepare("SELECT * FROM ("+inventory+") WHERE id>? ORDER BY id LIMIT ?").bind(cursor,limit+1).all();
   return page(results,limit);
 }
 export async function readArchiveAttachment(db,conversationId,id){
   check(validId(conversationId)&&validId(id),'invalid attachment identity');
   await getConversation(db,conversationId);
+  const archived=await readArchivedAttachment(db,conversationId,id);
+  if(archived)return archived;
   const record=await getChatAttachmentRecord(db,conversationId,id);
   if(id.startsWith('att_dream_'))validateDreamMediaOrigin(await readDreamArchive(db,conversationId),record,'image');
   const bytes=toBytes(record.data);
