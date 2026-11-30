@@ -1,0 +1,22 @@
+{
+  "contract_version": 1,
+  "history_version": 4,
+  "turn_count": 405,
+  "user_variants": [
+    "原文🌊\n한글",
+    "改稿・日本語"
+  ],
+  "assistant_variants": [
+    "reply A",
+    "回复 B🐺"
+  ],
+  "updated_at": "2026-01-01T00:00:00Z",
+  "expected": {
+    "first_turn": "fixture-turn-0",
+    "last_turn": "fixture-turn-404",
+    "message_count": 1620,
+    "active_user": 1,
+    "active_assistant": 0,
+    "stale_write_status": 409
+  }
+}
