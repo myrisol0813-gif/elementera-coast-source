@@ -22,6 +22,7 @@ export async function executeSelectedSingleTextRehearsal(db,identity,{invoke,sig
     const gate=selectedHeadGate(selected),claimSql='EXISTS(SELECT 1 FROM chat_single_runs WHERE conversation_id=? AND claim_id=?)',claimArgs=[claim.conversationId,claim.claimId];
     if(!await db.prepare('SELECT 1 WHERE '+gate.sql+' AND '+claimSql).bind(...gate.args,...claimArgs).first())fail('single_reply_claim_lost','生成认领已失效。');
     if(lease.signal.aborted)return {status:'cancelled'};
+    if(await db.prepare('SELECT 1 FROM coast_history_inc_message_ids WHERE conversation_id=? AND message_id=?').bind(selected.target_id,identity.messageId).first())fail('single_reply_identity_conflict','消息身份已经登记或退役。');
     const messages=canonicalReplyContext(state,identity,recentTurns);
     const result=await invoke({messages,signal:lease.signal,messageId:identity.messageId});
     if(lease.signal.aborted)return {status:'cancelled'};

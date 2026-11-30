@@ -760,7 +760,9 @@ assert.equal(normalizeServerHistory(retryHistory).turns[0].assistant.variantsByU
   await assert.rejects(()=>direct('DELETE FROM conversation_states WHERE conversation_id=?',cv.id),/history_frozen_rehearsal/);
   await assert.rejects(()=>direct('INSERT OR REPLACE INTO conversation_states VALUES(?,?,?)',cv.id,'{}',0),/history_frozen_rehearsal/);
   await assert.rejects(()=>direct('UPDATE conversations SET deleted_at=1 WHERE id=?',cv.id),/history_frozen_rehearsal/);
-  await assert.rejects(()=>acquireSingleChatRun(db,cv.id),/history_frozen_rehearsal/);
+  // Admission now refuses before inserting; direct SQL is still fenced.
+  assert.equal(await acquireSingleChatRun(db,cv.id),null);
+  await assert.rejects(()=>direct('INSERT INTO chat_single_runs(conversation_id,claim_id,started_at,updated_at) VALUES(?,?,?,?)',cv.id,'freeze-single',0,0),/history_frozen_rehearsal/);
   await assert.rejects(()=>direct("INSERT INTO chat_reply_runs(sequence_id,conversation_id,turn_id,user_variant_id,status,max_messages,tool_budget,token_budget,updated_at) VALUES(?,?,?,?, 'running',1,1,1,0)",'freeze-reply',cv.id,'bridge-turn','bridge-user'),/history_frozen_rehearsal/);
   await assert.rejects(()=>direct("INSERT INTO dream_tide_runs(conversation_id,slot_key,local_day,kind,arm_revision,claim_id,model_id,status,started_at,updated_at) VALUES(?,?,?,'daily',?,?,'fixture','running',0,0)",cv.id,'slot','2026-01-01','arm','freeze-dream'),/history_frozen_rehearsal/);
   // The candidate itself cannot be changed while it is frozen.

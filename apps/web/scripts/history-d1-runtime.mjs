@@ -1,5 +1,5 @@
 import {executeSelectedSingleTextRehearsal} from '../functions/chat-history-single.js';
-import {acquireSingleChatRun} from '../functions/chat-single-run.js';
+import {acquireSingleChatRun,recoverSingleChatRuns} from '../functions/chat-single-run.js';
 import {executeDreamTide} from '../functions/dream-tide-executor.js';
 import {armDreamTide,claimDreamTide,settleDreamTide} from '../functions/dream-tide-ledger.js';
 import {reserveDreamStep,recordDreamStep,reserveDreamTool,recordDreamTool,readDreamHistory} from '../functions/dream-tide-records.js';
@@ -371,6 +371,38 @@ try{
   assert.equal(await sql('SELECT claim_id FROM chat_single_runs WHERE conversation_id=?',replyCv.id).first(),null);
   await assert.rejects(()=>executeSelectedSingleTextRehearsal(db,singleIdentity,{invoke:async()=>{throw Error('must not invoke');}}),e=>e.type==='single_reply_branch_changed');
   assert.equal((await sql('SELECT state_json FROM conversation_states WHERE conversation_id=?',replyCv.id).first()).state_json,replySource.raw);
+  // The ordinary producer must keep the pending user turn on any failure.
+  const faultPending=normalizeState({turns:[{id:'single-fault-turn',user:{variants:[{id:'single-fault-user',content:'pending user'}]},assistant:{variantsByUserVariant:{0:[]}}}]}).turns[0];
+  await writeSelectedHistoryTurn(db,singleAfter,{operation_id:'single-fault-user-write',base_revision:await selectedHistoryRevision(singleAfter),kind:'append',turn_id:faultPending.id,turn:faultPending});
+  const faultIdentity={conversationId:replyCv.id,turnId:faultPending.id,userVariantId:'single-fault-user',messageId:'single-fault-assistant'};
+  const faultBefore=await getWritableHistoryRehearsal(db,replyCv.id);
+  const faultState=await readSelectedProducerState(db,faultBefore);
+  const singleText={content:'only committed when safe',finish_reason:'stop',model_id:'test/text'};
+  let faultInvocations=0;
+  await db.prepare("CREATE TRIGGER coast_runtime_single_fail BEFORE UPDATE OF target_revision ON coast_history_freeze_rehearsal WHEN NEW.conversation_id='"+replyCv.id+"' BEGIN SELECT RAISE(ABORT,'runtime_single_rollback'); END").run();
+  try{
+    await assert.rejects(()=>executeSelectedSingleTextRehearsal(db,faultIdentity,{invoke:async()=>{faultInvocations++;return singleText;}}),/runtime_single_rollback/);
+    assert.equal(faultInvocations,1);
+    assert.equal((await getWritableHistoryRehearsal(db,replyCv.id)).target_revision,faultBefore.target_revision);
+    assert.deepEqual(await readSelectedProducerState(db,faultBefore),faultState);
+    assert.equal(await sql('SELECT claim_id FROM chat_single_runs WHERE conversation_id=?',replyCv.id).first(),null);
+    assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_inc_message_ids WHERE conversation_id=? AND message_id=?',faultBefore.target_id,faultIdentity.messageId).first()).n,0);
+  }finally{await db.prepare('DROP TRIGGER coast_runtime_single_fail').run();}
+  const singleAbort=new AbortController();
+  const abortedSingle=await executeSelectedSingleTextRehearsal(db,faultIdentity,{signal:singleAbort.signal,invoke:async()=>{singleAbort.abort();return singleText;}});
+  assert.equal(abortedSingle.status,'cancelled');
+  assert.equal((await getWritableHistoryRehearsal(db,replyCv.id)).target_revision,faultBefore.target_revision);
+  assert.equal(await sql('SELECT claim_id FROM chat_single_runs WHERE conversation_id=?',replyCv.id).first(),null);
+  // Recover an expired lease during provider work, then reject its late result.
+  await assert.rejects(()=>executeSelectedSingleTextRehearsal(db,faultIdentity,{now:1,invoke:async()=>{
+    await recoverSingleChatRuns(db,Date.now());
+    return singleText;
+  }}));
+  assert.equal((await getWritableHistoryRehearsal(db,replyCv.id)).target_revision,faultBefore.target_revision);
+  assert.deepEqual(await readSelectedProducerState(db,faultBefore),faultState);
+  assert.equal(await sql('SELECT claim_id FROM chat_single_runs WHERE conversation_id=?',replyCv.id).first(),null);
+  assert.equal((await sql('SELECT state_json FROM conversation_states WHERE conversation_id=?',replyCv.id).first()).state_json,replySource.raw);
+
   // Exercise the actual legacy-authority turn operation, not the isolated
   // incremental prototype. Two operations share a revision; only one may win.
   const race=await createConversation(db,'Synthetic write race','main');
