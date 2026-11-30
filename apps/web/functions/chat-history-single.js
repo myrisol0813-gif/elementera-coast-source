@@ -8,19 +8,48 @@ const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(v);
 // The durable attempt ledger is used only by the explicitly enabled HTTP
 // rehearsal. A claimed/uncertain attempt can never call the model twice.
 async function ensureAttempts(db){
+  await db.prepare("CREATE TABLE IF NOT EXISTS coast_history_single_abandonments(conversation_id TEXT NOT NULL,message_id TEXT NOT NULL,request_sha TEXT NOT NULL,token TEXT NOT NULL,selection_epoch INTEGER NOT NULL,PRIMARY KEY(conversation_id,message_id))").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS coast_history_single_attempts(conversation_id TEXT NOT NULL,message_id TEXT NOT NULL,request_sha TEXT NOT NULL,token TEXT NOT NULL,selection_epoch INTEGER NOT NULL,base_revision TEXT NOT NULL,committed_revision TEXT,PRIMARY KEY(conversation_id,message_id))").run();
+}
+async function abandonment(db,cid,mid){
+  if(!await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='coast_history_single_abandonments'").first())return null;
+  return db.prepare('SELECT * FROM coast_history_single_abandonments WHERE conversation_id=? AND message_id=?').bind(cid,mid).first();
+}
+function verifyAttempt(row,selection,hash){
+  if(row&&(row.request_sha!==hash||row.token!==selection.token||row.selection_epoch!==selection.selection_epoch))fail('single_reply_identity_conflict','原生成身份或权威已变化。');
+}
+// Explicit retirement is a server-side fence, not merely deletion of a
+// browser journal. It is serialized against the active single-run lease.
+export async function abandonSelectedSingleAttempt(db,{conversationId,messageId,requestHash}){
+  if(!id(conversationId)||!id(messageId)||!/^[a-f0-9]{64}$/.test(requestHash||''))fail('single_reply_invalid','生成身份无效。');
+  const selection=await getWritableHistoryRehearsal(db,conversationId);
+  if(!selection)fail('history_authority_unavailable','分段权威已变化。');
+  await ensureAttempts(db);
+  const prior=await abandonment(db,conversationId,messageId);
+  verifyAttempt(prior,selection,requestHash);
+  if(prior)return {message_id:messageId,request_sha:requestHash,status:'abandoned'};
+  const gate=selectedHeadGate(selection);
+  const result=await db.prepare("INSERT OR IGNORE INTO coast_history_single_abandonments(conversation_id,message_id,request_sha,token,selection_epoch) SELECT ?,?,?,?,? WHERE "+gate.sql+" AND NOT EXISTS(SELECT 1 FROM chat_single_runs WHERE conversation_id=?) AND NOT EXISTS(SELECT 1 FROM coast_history_single_attempts WHERE conversation_id=? AND message_id=? AND (request_sha<>? OR token<>? OR selection_epoch<>? OR committed_revision IS NOT NULL))").bind(conversationId,messageId,requestHash,selection.token,selection.selection_epoch,...gate.args,conversationId,conversationId,messageId,requestHash,selection.token,selection.selection_epoch).run();
+  if(result.meta?.changes!==1){
+    const after=await abandonment(db,conversationId,messageId);
+    verifyAttempt(after,selection,requestHash);
+    if(!after)fail('single_reply_abandon_blocked','原生成仍在执行、已经完成或身份已变化，请先查询状态。');
+  }
+  return {message_id:messageId,request_sha:requestHash,status:'abandoned'};
 }
 // A status read does not reserve a claim, execute a provider, or create a table.
 export async function readSelectedSingleAttempt(db,{conversationId,messageId,requestHash}){
   if(!id(conversationId)||!id(messageId)||!/^[a-f0-9]{64}$/.test(requestHash||''))fail('single_reply_invalid','生成身份无效。');
   const selection=await getWritableHistoryRehearsal(db,conversationId);
   if(!selection)fail('history_authority_unavailable','分段权威已变化，未查询旧生成。');
+  const retired=await abandonment(db,conversationId,messageId);
+  verifyAttempt(retired,selection,requestHash);
   const table=await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='coast_history_single_attempts'").first();
   const row=table?await db.prepare('SELECT * FROM coast_history_single_attempts WHERE conversation_id=? AND message_id=?').bind(conversationId,messageId).first():null;
   if(row&&(row.request_sha!==requestHash||row.token!==selection.token||row.selection_epoch!==selection.selection_epoch))fail('single_reply_identity_conflict','原生成身份或权威已变化。');
   const gate=selectedHeadGate(selection);
   if(!await db.prepare('SELECT 1 WHERE '+gate.sql).bind(...gate.args).first())fail('history_changed','历史已变化，请重新查询。');
-  return {message_id:messageId,request_sha:requestHash,status:!row?'not_claimed':row.committed_revision?'completed':'unconfirmed',...(row?.committed_revision?{history_revision:await selectedHistoryRevision(selection,row.committed_revision)}:{})};
+  return {message_id:messageId,request_sha:requestHash,status:retired?'abandoned':!row?'not_claimed':row.committed_revision?'completed':'unconfirmed',...(row?.committed_revision?{history_revision:await selectedHistoryRevision(selection,row.committed_revision)}:{})};
 }
 export async function executeSelectedSingleTextRehearsal(db,identity,{invoke,signal,recentTurns=8,now=Date.now(),expectedRevision=null,attemptHash=null}={}){
 
@@ -31,6 +60,9 @@ export async function executeSelectedSingleTextRehearsal(db,identity,{invoke,sig
   if(attemptHash!==null){
     if(!/^[a-f0-9]{64}$/.test(attemptHash)||!/^[a-f0-9]{64}$/.test(expectedRevision||''))fail('single_reply_invalid','生成版本或请求身份无效。');
     await ensureAttempts(db);
+    const retired=await abandonment(db,identity.conversationId,identity.messageId);
+    verifyAttempt(retired,selected,attemptHash);
+    if(retired)fail('single_reply_abandoned','原生成已明确放弃，不会再次调用模型。');
     const prior=await db.prepare('SELECT * FROM coast_history_single_attempts WHERE conversation_id=? AND message_id=?').bind(identity.conversationId,identity.messageId).first();
     if(prior){
       if(prior.request_sha!==attemptHash||prior.token!==selected.token||prior.selection_epoch!==selected.selection_epoch||prior.base_revision!==expectedRevision)fail('single_reply_identity_conflict','生成身份已用于其他请求。');
@@ -53,7 +85,7 @@ export async function executeSelectedSingleTextRehearsal(db,identity,{invoke,sig
     if(lease.signal.aborted)return {status:'cancelled'};
     if(await db.prepare('SELECT 1 FROM coast_history_inc_message_ids WHERE conversation_id=? AND message_id=?').bind(selected.target_id,identity.messageId).first())fail('single_reply_identity_conflict','消息身份已经登记或退役。');
     if(attemptHash!==null){
-      const reserved=await db.prepare('INSERT OR IGNORE INTO coast_history_single_attempts(conversation_id,message_id,request_sha,token,selection_epoch,base_revision) SELECT ?,?,?,?,?,? WHERE '+gate.sql+' AND '+claimSql).bind(identity.conversationId,identity.messageId,attemptHash,selected.token,selected.selection_epoch,expectedRevision,...gate.args,...claimArgs).run();
+      const reserved=await db.prepare('INSERT OR IGNORE INTO coast_history_single_attempts(conversation_id,message_id,request_sha,token,selection_epoch,base_revision) SELECT ?,?,?,?,?,? WHERE '+gate.sql+' AND '+claimSql+' AND NOT EXISTS(SELECT 1 FROM coast_history_single_abandonments WHERE conversation_id=? AND message_id=?)').bind(identity.conversationId,identity.messageId,attemptHash,selected.token,selected.selection_epoch,expectedRevision,...gate.args,...claimArgs,identity.conversationId,identity.messageId).run();
       if(reserved.meta?.changes!==1)fail('single_reply_attempt_unconfirmed','生成身份已认领或版本已变化，不会再次调用模型。');
     }
     const messages=canonicalReplyContext(state,identity,recentTurns);

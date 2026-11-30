@@ -615,6 +615,7 @@ try{
   assert.equal(generationPosts,1);assert.equal(generationCalls,1);
   assert.ok(!(await reloadedGeneration.pending()).some(p=>p.kind==='generate'));
 
+  {
   // A provider failure leaves a durable uncertain attempt. Status checks
   // and repeating the original POST must never execute that attempt again.
   const failedTurn=normalizeState({turns:[{id:'http-failed-turn',user:{variants:[{id:'http-failed-u',content:'question retained after failure'}]},assistant:{variantsByUserVariant:{0:[]}}}]}).turns[0];
@@ -640,6 +641,21 @@ try{
   assert.equal(afterFailedState.turns.at(-1).assistant.variantsByUserVariant['0'].length,0);
   assert.equal(await sql('SELECT claim_id FROM chat_single_runs WHERE conversation_id=?',replyCv.id).first(),null);
   assert.equal((await statusQuery({...failedInput,model:'test/wrong'})).status,409);
+
+  const abandonHttp=async(input)=>routeChatApi(new Request('https://coast.test/api/chat/history?'+new URLSearchParams({operation:'single-abandon',conversation_id:input.conversation_id}),{method:'POST',headers:{Origin:'https://coast.test','Content-Type':'application/json'},body:JSON.stringify({message_id:input.message_id,request_sha:await digestBytes(new TextEncoder().encode(JSON.stringify(input)))})}),httpEnv);
+  const activeLease=await acquireSingleChatRun(db,replyCv.id,Date.now(),{selected:afterFailed});
+  assert.ok(activeLease);
+  assert.equal((await abandonHttp(failedInput)).status,409);
+  await sql('DELETE FROM chat_single_runs WHERE conversation_id=? AND claim_id=?',replyCv.id,activeLease.claimId).run();
+  assert.equal((await (await abandonHttp(failedInput)).json()).status,'abandoned');
+  assert.equal((await (await statusQuery(failedInput)).json()).status,'abandoned');
+  assert.equal((await callHttp(failedInput,httpEnv,failedInvoke)).status,409);
+  assert.equal(failedCalls,1);
+  assert.equal((await abandonHttp(httpInput)).status,409);
+  const nextInput={...failedInput,message_id:'http-failed-new-attempt'};
+  const nextReceipt=await (await callHttp(nextInput,httpEnv,async()=>({content:'explicit new response',finish_reason:'stop',model_id:'test/text'}))).json();
+  assert.equal(nextReceipt.status,'completed');
+  }
 
   // Exercise the actual legacy-authority turn operation, not the isolated
   // incremental prototype. Two operations share a revision; only one may win.

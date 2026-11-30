@@ -105,7 +105,7 @@ export function createSelectedHistoryClient(conversationId,{fetcher=(...args)=>f
   }
   async function finishGeneration(operation,value,journal){
     const input=JSON.parse(operation.body);
-    if(value?.ok!==true||value.source!=='d1-segmented-v1'||value.message_id!==input.message_id||value.status!=='completed'||!validHash(value.history_revision))fail('single_reply_unconfirmed','原生成未确认完成，请保留原请求并查询状态。');
+    if(value?.ok!==true||value.source!=='d1-segmented-v1'||value.message_id!==input.message_id||!['completed','abandoned'].includes(value.status)||(value.status==='completed'&&!validHash(value.history_revision)))fail('single_reply_unconfirmed','原生成未确认完成，请保留原请求并查询状态。');
     let recovery_pending=false;
     if(journal)try{
       if(storage.getItem(journal.key)===journal.value)storage.removeItem(journal.key);
@@ -123,6 +123,7 @@ export function createSelectedHistoryClient(conversationId,{fetcher=(...args)=>f
     const r=await fetcher(API.chat,{method:'POST',credentials:'same-origin',cache:'no-store',signal,headers:{Accept:'application/json','Content-Type':'application/json'},body:operation.body});
     const value=await r.json().catch(()=>null);
     if(!r.ok)fail(value?.error?.type||'single_reply_unconfirmed',value?.error?.message||'原生成未确认，请查询状态。',r.status);
+    if(value?.status!=='completed')fail('single_reply_unconfirmed','原生成未确认，请查询状态。');
     return finishGeneration(operation,value,journal);
   }
   async function inspectGeneration(operation,{signal}={}){
@@ -135,9 +136,22 @@ export function createSelectedHistoryClient(conversationId,{fetcher=(...args)=>f
     const r=await fetcher(API.history+'?'+new URLSearchParams({operation:'single-status',conversation_id:conversationId,message_id:input.message_id,request_sha:entry.sha256}),{method:'GET',credentials:'same-origin',cache:'no-store',signal,headers:{Accept:'application/json'}});
     const value=await r.json().catch(()=>null);
     if(!r.ok)fail(value?.error?.type||'single_reply_unconfirmed',value?.error?.message||'生成状态未确认。',r.status);
-    if(value?.ok!==true||value.source!=='d1-segmented-v1'||value.message_id!==input.message_id||value.request_sha!==entry.sha256||!['not_claimed','unconfirmed','completed'].includes(value.status))fail('single_reply_unconfirmed','生成状态回执未确认。');
-    if(value.status==='completed')return finishGeneration(operation,value,{key,value:raw});
+    if(value?.ok!==true||value.source!=='d1-segmented-v1'||value.message_id!==input.message_id||value.request_sha!==entry.sha256||!['not_claimed','unconfirmed','completed','abandoned'].includes(value.status))fail('single_reply_unconfirmed','生成状态回执未确认。');
+    if(['completed','abandoned'].includes(value.status))return finishGeneration(operation,value,{key,value:raw});
     return Object.freeze({...value,recovery_pending:true});
   }
-  return {page:reader.page,turn:reader.turn,prepare,submit,pending,recover,prepareGeneration,submitGeneration,inspectGeneration};
+  async function abandonGeneration(operation,{signal}={}){
+    if(!issued.has(operation)||operation.kind!=='generate'||!storage)fail('single_reply_invalid','生成身份无效。',400);
+    signal?.throwIfAborted();
+    const key=slot(operation.operationId),raw=storage.getItem(key);
+    if(raw===null)journalError();
+    const {entry,input}=await decode(raw,key);
+    if(entry.body!==operation.body)journalError();
+    const r=await fetcher(API.history+'?'+new URLSearchParams({operation:'single-abandon',conversation_id:conversationId}),{method:'POST',credentials:'same-origin',cache:'no-store',signal,headers:{Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify({message_id:input.message_id,request_sha:entry.sha256})});
+    const value=await r.json().catch(()=>null);
+    if(!r.ok)fail(value?.error?.type||'single_reply_unconfirmed',value?.error?.message||'放弃未确认。',r.status);
+    if(value?.status!=='abandoned'||value.request_sha!==entry.sha256)fail('single_reply_unconfirmed','放弃回执未确认。');
+    return finishGeneration(operation,value,{key,value:raw});
+  }
+  return {page:reader.page,turn:reader.turn,prepare,submit,pending,recover,prepareGeneration,submitGeneration,inspectGeneration,abandonGeneration};
 }

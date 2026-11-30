@@ -1,4 +1,4 @@
-import {executeSelectedSingleTextRehearsal,readSelectedSingleAttempt} from './chat-history-single.js';
+import {executeSelectedSingleTextRehearsal,readSelectedSingleAttempt,abandonSelectedSingleAttempt} from './chat-history-single.js';
 import {getWritableHistoryRehearsal,writeSelectedHistoryTurn} from './chat-history-writable.js';
 import {readHistoryTransport} from './chat-history-transport.js';
 import { isChatProjectPath, routeChatProjects } from './chat-projects.js';
@@ -200,6 +200,13 @@ async function attachments(request, env, pathname) {
 
 async function history(request, env) {
   const operationView=new URL(request.url).searchParams.get('operation');
+  if(operationView==='single-abandon'){
+    if(request.method!=='POST')return methodNotAllowed('POST');
+    requireSameOrigin(request);
+    if(env.COAST_HISTORY_REHEARSAL_READ!=='1'||env.COAST_HISTORY_REHEARSAL_WRITE!=='1')throw new ChatStoreError('history_authority_unavailable','分段恢复暂不可写。',409);
+    const q=new URL(request.url).searchParams,input=await body(request);
+    return json({ok:true,source:'d1-segmented-v1',...await abandonSelectedSingleAttempt(env.COAST_CHAT_DB,{conversationId:q.get('conversation_id'),messageId:input.message_id,requestHash:input.request_sha})});
+  }
   if(operationView==='single-status'){
     if(request.method!=='GET')return methodNotAllowed('GET');
     if(env.COAST_HISTORY_REHEARSAL_READ!=='1')throw new ChatStoreError('history_authority_unavailable','分段历史暂不可读。',409);

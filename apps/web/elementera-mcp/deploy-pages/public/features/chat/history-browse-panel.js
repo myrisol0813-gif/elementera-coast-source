@@ -95,9 +95,9 @@ export function createHistoryBrowsePanel({readerFactory=null,clientFactory=creat
               catch(e){if(alive())recoveryStatus.textContent=e.message||'生成状态未确认。';}
               finally{if(alive()){busy=false;sync();}}
               if(!alive()||!result)return;
-              if(result.status==='completed'){
+              if(['completed','abandoned'].includes(result.status)){
                 await load(null);
-                if(alive()){recovery.hidden=false;recoveryStatus.textContent=result.recovery_pending?'生成已保存，本机清理未完成。':'原生成已保存，未再次调用模型。';}
+                if(alive()){recovery.hidden=false;recoveryStatus.textContent=result.status==='abandoned'?'原生成已放弃，用户消息仍保留。':result.recovery_pending?'生成已保存，本机清理未完成。':'原生成已保存，未再次调用模型。';}
               }else recoveryStatus.textContent=result.status==='not_claimed'?'尚未查到生成认领，原请求保留；未重新调用模型。':'原生成已认领，结果尚未确认；未重新调用模型。';
               return;
             }
@@ -114,7 +114,21 @@ export function createHistoryBrowsePanel({readerFactory=null,clientFactory=creat
               recoveryStatus.textContent=receipt.recovery_pending?'服务端已确认，本机清理未完成。':'原保存已确认，未重复新增消息。';
             }
           });
-          retry.dataset.retry=item.kind==='generate'?'false':'true';buttons.append(inspect,retry);body.append(buttons);row.append(body);recoveryRows.append(row);
+          retry.dataset.retry=item.kind==='generate'?'false':'true';buttons.append(inspect,retry);
+          if(item.kind==='generate'&&typeof client.abandonGeneration==='function'){
+            let armed=false;
+            const abandon=button('放弃原生成',async()=>{
+              if(busy||!alive()||page?.write_contract?.version!==1)return;
+              if(!armed){armed=true;abandon.textContent='确认放弃';recoveryStatus.textContent='保留用户消息；仅放弃原生成身份。已经消耗的额度无法退回。再次点击确认。';return;}
+              busy=true;sync();let receipt=null;
+              try{receipt=await client.abandonGeneration(await client.recover(item.operationId),{signal});}
+              catch(e){if(alive())recoveryStatus.textContent=e.message||'放弃未确认。';}
+              finally{if(alive()){busy=false;sync();}}
+              if(alive()&&receipt){await load(null);if(alive()){recovery.hidden=false;recoveryStatus.textContent=receipt.recovery_pending?'原生成已放弃，本机清理未完成。':'原生成已放弃，用户消息保留；可以明确发起新生成。';}}
+            });
+            abandon.dataset.retry='true';buttons.append(abandon);
+          }
+          body.append(buttons);row.append(body);recoveryRows.append(row);
         }
       }catch(e){if(alive()){recovery.hidden=false;recoveryStatus.textContent='本机待确认记录无法校验，未重发：'+(e?.message||'未知错误');}}
     }
