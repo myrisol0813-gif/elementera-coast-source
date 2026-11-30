@@ -24,6 +24,11 @@ async function ledgerRows(db,table,columns,cid,order,where=''){
 async function readArchiveLedger(db,s){
   const identities=await ledgerRows(db,'coast_history_inc_message_ids','message_id,turn_id,role,parent_id',s.target_id,'message_id');
   const retired_turns=await ledgerRows(db,'coast_history_inc_turns','turn_id,position',s.target_id,'turn_id',' AND deleted=1');
+  // Identities retired before cutover may have no segmented tombstone.
+  const knownTurns=new Set((await ledgerRows(db,'coast_history_inc_turns','turn_id',s.target_id,'turn_id')).map(r=>r.turn_id));
+  for(const r of identities)if(!knownTurns.has(r.turn_id)){retired_turns.push({turn_id:r.turn_id,position:null});knownTurns.add(r.turn_id);}
+  retired_turns.sort((a,b)=>a.turn_id<b.turn_id?-1:a.turn_id>b.turn_id?1:0);
+  check(retired_turns.length<=LEDGER_ROWS,'segmented archive retired turn capacity',413);
   const legacy_receipts=await ledgerRows(db,'coast_history_write_receipts','operation_id,request_sha,base_revision,revision',s.conversation_id,'operation_id');
   const published_operations=await ledgerRows(db,'coast_history_inc_ops','op_id,base_revision,kind,turn_id,sha256,published_revision,pruned',s.target_id,'op_id',' AND published_revision IS NOT NULL');
   const generation_attempts=await ledgerRows(db,'coast_history_single_attempts','message_id,request_sha,token,selection_epoch,base_revision,committed_revision',s.conversation_id,'message_id');
@@ -43,14 +48,14 @@ function validateArchiveLedger(v){
     return rows;
   };
   const identities=unique('identities','message_id',r=>identity(r?.message_id)&&identity(r.turn_id)&&['user','assistant'].includes(r.role)&&typeof r.parent_id==='string'&&(r.parent_id===''||identity(r.parent_id))&&(r.role!=='user'||r.parent_id===''));
-  const retired=unique('retired_turns','turn_id',r=>identity(r?.turn_id)&&Number.isSafeInteger(r.position)&&r.position>=0);
+  const retired=unique('retired_turns','turn_id',r=>identity(r?.turn_id)&&(r.position===null||Number.isSafeInteger(r.position)&&r.position>=0));
   const active=new Set(v.turns.map(t=>t.turn_id)),all=new Set([...active,...retired.map(t=>t.turn_id)]);
   check(retired.every(r=>!active.has(r.turn_id))&&identities.every(r=>all.has(r.turn_id)),'segmented ledger turn identity mismatch');
   const byId=new Map(identities.map(r=>[r.message_id,r]));
   check(identities.every(r=>!r.parent_id||(byId.get(r.parent_id)?.role==='user'&&byId.get(r.parent_id)?.turn_id===r.turn_id)),'segmented ledger parent identity mismatch');
   unique('legacy_receipts','operation_id',r=>identity(r?.operation_id)&&hash(r.request_sha)&&hash(r.base_revision)&&hash(r.revision));
   unique('published_operations','op_id',r=>identity(r?.op_id)&&identity(r.base_revision)&&identity(r.published_revision)&&['append','replace','delete'].includes(r.kind)&&identity(r.turn_id)&&hash(r.sha256)&&[0,1].includes(r.pruned));
-  const generation=r=>identity(r?.message_id)&&hash(r.request_sha)&&Number.isSafeInteger(r.selection_epoch)&&r.selection_epoch>=0;
+  const generation=r=>identity(r?.message_id)&&hash(r.request_sha)&&identity(r.selection_epoch);
   unique('generation_attempts','message_id',r=>generation(r)&&hash(r.base_revision)&&(r.committed_revision===null||identity(r.committed_revision)));
   unique('generation_abandonments','message_id',generation);
   return l;
@@ -100,7 +105,7 @@ async function readRoot(db,sessionId,manifest,cid){
   validateArchiveLedger(v);
   return {root,v,objects};
 }
-async function verifyTurn(db,sessionId,objects,t){
+async function verifyTurn(db,sessionId,objects,t,ledger){
     const d=objects.get(t.object_sha256);check(d?.size===t.byte_length,'segmented turn length mismatch');
     const data=await readObject(db,sessionId,d,MAX_TURN);
     check(await digestBytes(data)===t.sha256,'segmented turn digest mismatch');
@@ -108,6 +113,11 @@ async function verifyTurn(db,sessionId,objects,t){
     check(turn.id===t.turn_id,'segmented turn identity mismatch');
     const validated=await describeIncrementalOperation({operationId:'archive-check',baseRevision:'archive-check',kind:'append',turnId:t.turn_id,turn});
     check(validated.sha256===t.sha256,'segmented turn representation mismatch');
+  const archived=new Map(ledger.identities.map(r=>[r.message_id,r]));
+  for(const item of validated.messageIds){
+    const prior=archived.get(item.id);
+    check(prior&&prior.turn_id===t.turn_id&&prior.role===item.role&&prior.parent_id===item.parent_id,'segmented ledger does not match active message');
+  }
   return {ids:validated.messageIds.map(item=>item.id),bytes:data.length,turn};
 }
 const report=(cid,turns,messages,bytes)=>({conversation_id:cid,turns,messages,bytes,content_verified:true,can_commit:false,scope:'segmented_content_only',reason:'live_restore_and_operational_ledgers_not_supported'});
@@ -116,7 +126,7 @@ export async function verifySegmentedArchiveContent(db,sessionId,manifest,cid){
   check(v.total_turns<=512&&root.media_objects.reduce((n,h)=>n+(objects.get(h)?.size??Infinity),0)<=64*1024*1024,'single content preflight exceeds 512 turns or 64 MiB; use step verification',413);
   const mids=new Set();let bytes=0;
   for(const t of v.turns){
-    const result=await verifyTurn(db,sessionId,objects,t);
+    const result=await verifyTurn(db,sessionId,objects,t,v.ledger);
     for(const mid of result.ids){check(!mids.has(mid),'duplicate archived message identity');mids.add(mid);}
     bytes+=result.bytes;
   }
@@ -135,7 +145,7 @@ export async function stepSegmentedArchiveVerification(db,sessionId,manifest,cid
   let row=await load();
   check(row&&row.manifest_sha===fingerprint&&row.root_hash===root.record_object,'segmented verification session or manifest changed');
   if(row.next_position<v.total_turns){
-    const position=row.next_position,verified=await verifyTurn(db,sessionId,objects,v.turns[position]);
+    const position=row.next_position,verified=await verifyTurn(db,sessionId,objects,v.turns[position],v.ledger);
     const guard='session_id=? AND conversation_id=? AND manifest_sha=? AND root_hash=? AND next_position=? AND '+live;
     const args=[sessionId,cid,fingerprint,root.record_object,position,sessionId,Date.now()];
     try{
@@ -175,7 +185,7 @@ export async function stepSegmentedArchiveRestore(db,sessionId,manifest,cid){
   let head=await beginIncrementalRehearsal(db,row.target_id,{archiveSessionId:sessionId});
   check(head.next_position===row.verified_positions&&head.next_position<=v.total_turns,'isolated target cursor changed');
   if(head.next_position<v.total_turns){
-    const position=head.next_position,t=v.turns[position],verified=await verifyTurn(db,sessionId,objects,t);
+    const position=head.next_position,t=v.turns[position],verified=await verifyTurn(db,sessionId,objects,t,v.ledger);
     const operationId='restore-'+position;
     const op=await describeIncrementalOperation({operationId,baseRevision:head.revision,kind:'append',turnId:t.turn_id,turn:verified.turn});
     const bytes=enc.encode(JSON.stringify(verified.turn));

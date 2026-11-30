@@ -724,7 +724,7 @@ try{
     assert.equal(rebuilt.identity_ledger_verified,true);
     assert.ok(header.ledger.identities.some(x=>x.message_id==='client-u'));
     assert.ok(header.ledger.retired_turns.some(x=>x.turn_id==='client-turn'));
-    assert.ok(header.ledger.generation_abandonments.some(x=>x.message_id==='http-failed-a'));
+    assert.ok(header.ledger.generation_abandonments.some(x=>x.message_id==='http-failed-a'&&typeof x.selection_epoch==='string'&&!Object.hasOwn(x,'token')));
     assert.ok(header.ledger.published_operations.some(x=>x.kind==='delete'&&x.turn_id==='client-turn'));
     const retiredIdentity=await sql('SELECT turn_id,role FROM coast_history_inc_message_ids WHERE conversation_id=? AND message_id=?',rebuilt.target_id,'client-u').first();
     assert.deepEqual(retiredIdentity,{turn_id:'client-turn',role:'user'});
