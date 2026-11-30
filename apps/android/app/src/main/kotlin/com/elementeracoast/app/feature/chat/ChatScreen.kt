@@ -282,6 +282,9 @@ fun ChatWindow(
             if (state.backgroundGeneration) {
                 androidx.compose.material3.Text("另一个窗口正在生成或整理；可以先写草稿。", style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
             }
+            if(!state.localMode && state.activeConversationId.isNotBlank()) state.onlineHistoryWarning?.let { warning ->
+                androidx.compose.material3.Text(warning, style=androidx.compose.material3.MaterialTheme.typography.bodySmall, modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
+            }
             state.historyRecovery?.let{notice->
                 androidx.compose.material3.Surface(
                     color=androidx.compose.material3.MaterialTheme.colorScheme.surfaceVariant,

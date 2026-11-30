@@ -87,6 +87,8 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
             if(!allowed||busy||incoming!=null||legacyUri!=null)return@WolfRow
             busy=true;open.launch(arrayOf("application/zip","application/json","text/plain","application/octet-stream"))
         }
+        Text(if(localMode)"本机不受云端单窗口 D1 容量限制；旧恢复副本可能仍留在应用私有目录，暂不自动清理。外部导出文件请自行管理。" else "在线恢复：单条记录最多 1,800,000 字节；每聊天组最多 80 项、16 MiB；暂存 24 小时。超限保留原包。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("在线请求等待：普通空闲60秒/总120秒；长操作空闲300秒/总600秒；流式空闲300秒、无固定总时长。超时不代表服务端未写入，请核对后再操作。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         if(busy)Text(status.ifBlank { "处理中…" },style=MaterialTheme.typography.bodySmall)
         Text("归档范围以清单为准；尚未接通的模块不会恢复。HTML 仅用于阅读。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }

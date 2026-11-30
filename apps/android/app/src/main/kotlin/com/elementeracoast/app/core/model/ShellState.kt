@@ -11,6 +11,7 @@ data class CoastShellState(
     val backendOffline: Boolean = false,
     val historyLoading: Boolean = false,
     val historyRecovery: String? = null,
+    val onlineHistoryWarning: String? = null,
     val historyRecoveryExported: Boolean = false,
     val password: String = "",
     val theme: CoastThemePreset = CoastThemePreset.CoastDefault,
