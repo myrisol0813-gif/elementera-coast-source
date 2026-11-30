@@ -822,7 +822,8 @@ try{
     const privateBase={owner:'owner',visibility:'private_to_owner_and_model_partner',room_scope:'conversation',scope_key:'conversation:'+replyCv.id,conversation_id:replyCv.id,body:'private archived text',true_core:'core',self_note:'note',model_partner_hint:'hint',not_to_misunderstand:'not instruction',weather:'sun',read_mode:'keep_private',readable_by_model_partner:1,auto_recall:0,memory_weight:'low',not_instruction:1,not_preference:1,not_memory_seed:1,not_pocket:1,created_at:1};
     const privateParent={...privateBase,id:'archive-fixture-private',type:'owner_mystic_dogtalk',status:'saved',source:'fixture',updated_at:1,archived_at:null,last_read_at:null};
     const privateSnapshot={...privateBase,id:'archive-fixture-snapshot',dogtalk_id:privateParent.id,source_type:'turn',source_id:linkedTurn.id};
-    const relatedFixtures=[['thinking_soil_history',historySoil],['dogtalk_records',privateParent],['dogtalk_snapshots',privateSnapshot]];
+    const currentSoil={conversation_id:replyCv.id,current_text:'archived current soil, do not inject',hand_seeds_json:'[]',do_not_repeat:'',pocket_candidates_json:'[]',afterthoughts_json:'[]',memory_candidates_json:'[]',seed_candidates_json:'[]',user_portrait_candidate_json:'null',self_portrait_candidate_json:'null',manual_locked:0,auto_refresh_enabled:1,organized_through_turn_id:linkedTurn.id,source_assistant_id:voiceMeta.message_id,tool_call_ids_json:'[]',revision:2,created_at:1,updated_at:2,actor:'owner',surface:'fixture',model_label:null,model_nickname:null,symbol:'',display_author:'fixture',source_conversation_id:replyCv.id,source_turn_id:linkedTurn.id,tool_call_id:null};
+    const relatedFixtures=[['thinking_soil',currentSoil],['thinking_soil_history',historySoil],['dogtalk_records',privateParent],['dogtalk_snapshots',privateSnapshot]];
     const relatedObjects=[];
     for(const [module,data] of relatedFixtures){
       const recordId=await relatedRecordId(module,replyCv.id,data);
@@ -839,7 +840,7 @@ try{
     const linkedStep=(sid,manifest,cid,action,confirm=false)=>routeArchiveV2(new Request('https://coast.test/api/archive/v2/sessions/'+sid+'/'+action+'/'+cid,{method:'POST',headers:{Origin:'https://coast.test','Content-Type':'application/json'},body:JSON.stringify({manifest,step:true,confirm})}),publicationEnv,{owner:true});
     const checkedLinked=await linkedStep(linkedSession.id,linkedManifest,replyCv.id,'segmented-verify');assert.equal(checkedLinked.status,200,await checkedLinked.clone().text());
     const builtLinked=await linkedStep(linkedSession.id,linkedManifest,replyCv.id,'segmented-rebuild');assert.equal(builtLinked.status,200,await builtLinked.clone().text());assert.equal((await builtLinked.json()).isolated_restored,true);
-    const previewLinked=await linkedStep(linkedSession.id,linkedManifest,replyCv.id,'segmented-publish');assert.equal(previewLinked.status,200,await previewLinked.clone().text());const previewMedia=await previewLinked.json();assert.equal(previewMedia.attachments,1);assert.equal(previewMedia.voices,1);assert.equal(previewMedia.related,3);
+    const previewLinked=await linkedStep(linkedSession.id,linkedManifest,replyCv.id,'segmented-publish');assert.equal(previewLinked.status,200,await previewLinked.clone().text());const previewMedia=await previewLinked.json();assert.equal(previewMedia.attachments,1);assert.equal(previewMedia.voices,1);assert.equal(previewMedia.related,4);
     const beforeLinked=(await listConversations(db)).length;
     await db.prepare("CREATE TRIGGER coast_runtime_archive_attachment_fault BEFORE INSERT ON coast_history_archive_attachment_chunks BEGIN SELECT RAISE(ABORT,'runtime_attachment_publication_fault'); END").run();
     try{
@@ -874,14 +875,17 @@ try{
     assert.equal(sameOriginal.length,2);assert.equal(new Set(sameOriginal.map(r=>r.id)).size,2);
     const linkedHeader=(await readHeader(attachmentWindow)).segmented;
     assert.equal(linkedHeader.archive_attachment_records.length,1);assert.equal(linkedHeader.archive_voice_records.length,1);
-    assert.equal(linkedHeader.archive_related_records.length,3);
+    assert.equal(linkedHeader.archive_related_records.length,4);
     const restoredRelated=await archivedRelatedDirectory(db,attachmentWindow);assert.deepEqual(restoredRelated,linkedHeader.archive_related_records);
     const relatedKey=restoredRelated.find(k=>k.startsWith('thinking_soil_history/')),relatedId=relatedKey.split('/')[1];
     const readRelated=await readArchivedRelated(db,attachmentWindow,'thinking_soil_history',relatedId);
     assert.equal(readRelated.data.current_text,historySoil.current_text);assert.equal(readRelated.data.assistant_message_id,voiceMeta.message_id);
     const relatedPath='/api/archive/v2/records/chat/'+attachmentWindow+'/related';
     const directoryResponse=await archiveFetch(relatedPath);assert.equal(directoryResponse.status,200,await directoryResponse.clone().text());assert.deepEqual((await directoryResponse.json()).records,restoredRelated);
-    const relatedResponse=await archiveFetch(relatedPath+'/'+relatedKey);assert.equal(relatedResponse.status,200,await relatedResponse.clone().text());assert.deepEqual((await relatedResponse.json()).data,readRelated.data);
+    const relatedResponse=await archiveFetch(relatedPath+'/thinking_soil_history/'+encodeURIComponent(relatedId));assert.equal(relatedResponse.status,200,await relatedResponse.clone().text());assert.deepEqual((await relatedResponse.json()).data,readRelated.data);
+    const currentKey=restoredRelated.find(k=>k.startsWith('thinking_soil/'));
+    const restoredCurrent=await readArchivedRelated(db,attachmentWindow,'thinking_soil',currentKey.split('/')[1]);
+    assert.equal(restoredCurrent.data.current_text,currentSoil.current_text);assert.equal(restoredCurrent.data.auto_refresh_enabled,1);assert.equal(restoredCurrent.data.source_conversation_id,replyCv.id);
     const deniedRelated=await routeArchiveV2(new Request('https://coast.test'+relatedPath),archiveEnv,null);assert.equal(deniedRelated.status,401);
     await assert.rejects(()=>readArchivedRelated(db,replyCv.id,'thinking_soil_history',relatedId));
     await assert.rejects(()=>readSoil(db,attachmentWindow),e=>e.type==='archive_window_read_only');
@@ -926,7 +930,7 @@ try{
     }
     const linkedAgain=await linkedStep(linkedAgainSession.id,linkedExport,attachmentWindow,'segmented-publish',true);assert.equal(linkedAgain.status,200,await linkedAgain.clone().text());
     const linkedAgainId=(await linkedAgain.json()).conversation_id;assert.notEqual(linkedAgainId,attachmentWindow);
-    const relatedAgain=await archivedRelatedDirectory(db,linkedAgainId);assert.equal(relatedAgain.length,3);assert.notDeepEqual(relatedAgain,restoredRelated);
+    const relatedAgain=await archivedRelatedDirectory(db,linkedAgainId);assert.equal(relatedAgain.length,4);assert.notDeepEqual(relatedAgain,restoredRelated);
     const snapshotKey=relatedAgain.find(k=>k.startsWith('dogtalk_snapshots/'));
     const snapshot=await readArchivedRelated(db,linkedAgainId,'dogtalk_snapshots',snapshotKey.split('/')[1]);
     assert.equal(snapshot.data.id,privateSnapshot.id);assert.equal(snapshot.data.dogtalk_id,privateParent.id);assert.equal(snapshot.data.source_id,linkedTurn.id);
