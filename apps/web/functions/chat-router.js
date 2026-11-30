@@ -207,7 +207,7 @@ async function history(request, env) {
   }
   if(new URL(request.url).searchParams.has('view')){
     if(request.method!=='GET')return methodNotAllowed('GET');
-    return readHistoryTransport(request,env.COAST_CHAT_DB);
+    return readHistoryTransport(request,env.COAST_CHAT_DB,{rehearsalRead:env.COAST_HISTORY_REHEARSAL_READ==='1'});
   }
   const conversationId = sanitizeId(new URL(request.url).searchParams.get('conversation_id') || '', 'conversation');
   if (request.method === 'GET') {

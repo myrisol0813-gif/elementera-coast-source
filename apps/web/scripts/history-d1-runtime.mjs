@@ -1,3 +1,4 @@
+import {routeChatApi} from '../functions/chat-router.js';
 // Independent workerd/Miniflare D1 integration. No production credentials.
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
@@ -46,10 +47,38 @@ try{
   assert.deepEqual(newPage.turns,oldPage.turns);assert.equal(newPage.next_before,oldPage.next_before);
   assert.deepEqual((await readFrozenHistoryTurn(db,view,'t-1')).turn,oldTurn.turn);
   await assert.rejects(()=>readFrozenHistoryPage(db,old),/cutover_selection_changed/);
+
+  // Exercise the actual authenticated history transport handler using the
+  // disposable selection, not an independent read-only helper.
+  const requestView=async(query,enabled=true)=>routeChatApi(new Request('https://coast.test/api/chat/history?'+new URLSearchParams({conversation_id:cv.id,...query})),{COAST_CHAT_DB:db,COAST_HISTORY_REHEARSAL_READ:enabled?'1':'0'});
+  const selectedPageResponse=await requestView({view:'page',limit:'2'});
+  assert.equal(selectedPageResponse.status,200);
+  const selectedPage=await selectedPageResponse.json();
+  assert.equal(selectedPage.source,'d1-segmented-v1');assert.notEqual(selectedPage.history_revision,source.revision);
+  assert.deepEqual(selectedPage.turns,newPage.turns);
+  assert.equal(selectedPage.next_before,newPage.next_before);
+  const selectedQuery={revision:selectedPage.history_revision,turn_id:'t-1'};
+  const selectedManifestResponse=await requestView({...selectedQuery,view:'manifest'});
+  assert.equal(selectedManifestResponse.status,200);
+  const selectedManifest=await selectedManifestResponse.json();
+  const selectedPart=await requestView({...selectedQuery,view:'part',part_index:'0'});
+  assert.equal(selectedPart.status,200);
+  assert.equal(selectedPart.headers.get('X-Coast-History-Revision'),selectedPage.history_revision);
+  assert.equal(await digestBytes(new Uint8Array(await selectedPart.arrayBuffer())),selectedManifest.part_hashes[0]);
+  const legacyRoute=await (await requestView({view:'page',limit:'2'},false)).json();
+  assert.equal(legacyRoute.source,'d1-json-v4');assert.equal(legacyRoute.history_revision,source.revision);
+
   const back=await selectFrozenHistoryReadSide(db,view,'legacy');
+  assert.equal((await requestView({view:'manifest',...selectedQuery})).status,409);
+  const selectedAgain=await selectFrozenHistoryReadSide(db,{...old,selectionEpoch:back.selection_epoch},'incremental');
+  const againPage=await (await requestView({view:'page',limit:'2'})).json();
+  assert.notEqual(againPage.history_revision,selectedPage.history_revision);
+  assert.equal((await requestView({view:'manifest',...selectedQuery})).status,409);
+  const finalBack=await selectFrozenHistoryReadSide(db,{...old,selectionEpoch:selectedAgain.selection_epoch},'legacy');
+
   await releaseHistoryFreezeRehearsal(db,cv.id,freeze.token);
   assert.equal((await sql('SELECT state_json FROM conversation_states WHERE conversation_id=?',cv.id).first()).state_json,source.raw);
-  await assert.rejects(()=>readFrozenHistoryPage(db,{...old,selectionEpoch:back.selection_epoch}),/cutover_selection_changed/);
+  await assert.rejects(()=>readFrozenHistoryPage(db,{...old,selectionEpoch:finalBack.selection_epoch}),/cutover_selection_changed/);
 
   // Exercise the actual legacy-authority turn operation, not the isolated
   // incremental prototype. Two operations share a revision; only one may win.

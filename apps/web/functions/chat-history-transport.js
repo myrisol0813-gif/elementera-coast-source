@@ -3,6 +3,8 @@
 import {ChatStoreError,ensureChatSchema} from './chat-store.js';
 import {digestBytes} from './coast-archive-v2-chunks.js';
 import {HISTORY_SEGMENT_BYTES,planHistorySegments} from './chat-history-shadow.js';
+import {readIncrementalPage,readIncrementalManifest,readIncrementalPart} from './chat-history-incremental.js';
+import {readVerifiedHistoryMigrationRehearsal} from './chat-history-migration.js';
 import {json,securityHeaders} from './http.js';
 const enc=new TextEncoder();
 const fail=(type,message,status=400)=>{throw new ChatStoreError(type,message,status);};
@@ -12,12 +14,65 @@ function number(query,key,fallback){
   if(!/^(0|[1-9][0-9]*)$/.test(value)||!Number.isSafeInteger(Number(value)))fail('invalid_history_view','历史分页参数无效。');
   return Number(value);
 }
-export async function readHistoryTransport(request,db){
+
+ // Explicit server-side rehearsal opt-in; never accepts a target, token or
+ // migration ID from HTTP. A selected target must belong to the owner window.
+async function selectedSegmentedRead(db,id){
+  const exists=await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='coast_history_freeze_rehearsal'").first();
+  if(!exists)return null;
+  return db.prepare(`SELECT f.* FROM coast_history_freeze_rehearsal f JOIN conversations c ON c.id=f.conversation_id
+    WHERE f.conversation_id=? AND f.read_side='incremental' AND c.user_id='owner' AND c.deleted_at IS NULL`).bind(id).first();
+}
+async function readSelectedSegmentedTransport(db,query,id,view,revision,selected){
+  // The public revision also binds the selection epoch, so switching away and
+  // back never makes an old cursor valid even for identical source bytes.
+  const current=await digestBytes(enc.encode(JSON.stringify([selected.conversation_id,selected.selection_epoch,selected.target_revision])));
+  if(revision!==null&&revision!==current)fail('history_changed','历史读取版本已变化，请重新读取目录。',409);
+  const shared={ok:true,contract_version:1,read_only:true,complete:false,source:'d1-segmented-v1',history_revision:current,conversation_id:id,part_bytes:HISTORY_SEGMENT_BYTES};
+  let result;
+  try{
+    const verified=await readVerifiedHistoryMigrationRehearsal(db,selected.migration_id);
+    if(verified.target_id!==selected.target_id||verified.target_revision!==selected.target_revision||verified.source_revision!==selected.source_revision)
+      throw Error('cutover_candidate_changed');
+    if(view==='page'){
+      const before=number(query,'before',null),limit=number(query,'limit',50);
+      if(limit<1||limit>100||before!==null&&before>verified.total_turns)fail('invalid_history_view','历史分页参数无效。');
+      const page=await readIncrementalPage(db,selected.target_id,{revision:selected.target_revision,before,limit});
+      // This version of the client expects dense positions. Frozen migrations
+      // have no tombstones; reject any inconsistent directory instead of lying.
+      const end=before??page.total_turns,start=Math.max(0,end-limit);
+      if(page.total_turns!==verified.total_turns||page.turns.length!==end-start||page.turns.some((t,i)=>t.position!==start+i)||page.next_before!==(start>0?start:null))throw Error('cutover_page_mismatch');
+      result=json({...shared,total_turns:page.total_turns,next_before:page.next_before,header:verified.header,turns:page.turns});
+    }else{
+      const turnId=query.get('turn_id');
+      if(!turnId||turnId.length>200)fail('invalid_history_view','轮次标识无效。');
+      const m=await readIncrementalManifest(db,selected.target_id,selected.target_revision,turnId);
+      if(view==='manifest')result=json({...shared,turn_id:turnId,byte_length:m.byte_length,sha256:m.sha256,part_hashes:m.part_hashes});
+      else{
+        const index=number(query,'part_index',-1);
+        if(index<0||index>=m.part_hashes.length)fail('invalid_history_view','分片序号无效。');
+        const part=await readIncrementalPart(db,selected.target_id,selected.target_revision,turnId,index);
+        result=new Response(part.data,{headers:securityHeaders({'Content-Type':'application/octet-stream','Content-Length':String(part.data.length),'X-Coast-History-Revision':current,'X-Coast-Part-Sha256':part.sha256,'X-Coast-Part-Index':String(index)})});
+      }
+    }
+  }catch(error){
+    if(error instanceof ChatStoreError)throw error;
+    if(error?.message==='incremental_turn_missing')fail('history_turn_not_found','轮次不存在。',404);
+    fail('history_view_unavailable','分段历史无法安全读取；未修改原记录。',409);
+  }
+  const after=await selectedSegmentedRead(db,id);
+  if(!after||after.selection_epoch!==selected.selection_epoch||after.token!==selected.token||after.target_id!==selected.target_id||after.target_revision!==selected.target_revision)
+    fail('history_changed','历史读取版本已变化，请重新读取目录。',409);
+  return result;
+}
+
+export async function readHistoryTransport(request,db,{rehearsalRead=false}={}){
   const query=new URL(request.url).searchParams,view=query.get('view'),id=query.get('conversation_id');
   if(!['page','manifest','part'].includes(view)||!id||!/^[A-Za-z0-9_.:-]{1,160}$/.test(id))fail('invalid_history_view','历史读取参数无效。');
   const revision=query.get('revision');
   if((view!=='page'||query.has('before')||revision!==null)&&!(/^[a-f0-9]{64}$/.test(revision||'')))fail('invalid_history_revision','请提供有效的历史版本。');
   await ensureChatSchema(db);
+  if(rehearsalRead){const selected=await selectedSegmentedRead(db,id);if(selected)return readSelectedSegmentedTransport(db,query,id,view,revision,selected);}
   const read=()=>db.prepare("SELECT s.state_json FROM conversations c JOIN conversation_states s ON s.conversation_id=c.id WHERE c.id=? AND c.user_id='owner' AND c.deleted_at IS NULL").bind(id).first();
   const row=await read();
   if(typeof row?.state_json!=='string')fail('conversation_not_found','聊天窗口或历史不存在。',404);
