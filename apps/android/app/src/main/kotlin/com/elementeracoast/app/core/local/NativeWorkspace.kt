@@ -57,6 +57,10 @@ class FileLocalPersistence(private val root: File, private val allowTransactions
         if(key!=LocalMemoryStore.KEY)return
         if(allowTransactions)semanticIndex?.requestRefresh() else memoryTouched=true
     }
+    private companion object {
+        val rootLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    }
+    private val rootLock = if(allowTransactions) rootLocks.computeIfAbsent(root.canonicalPath){Any()} else Any()
     private val generationName = Regex("generation-[0-9a-f-]{36}")
     private val keyName = Regex("[0-9a-f]{64}")
     private fun ensureRoot() { check(root.isDirectory || root.mkdirs()) { "无法创建本机存储目录" } }
@@ -79,19 +83,25 @@ class FileLocalPersistence(private val root: File, private val allowTransactions
         catch (error: Exception) { target.failWrite(stream); throw error }
         check(target.readFully().contentEquals(bytes)) { "本机写入校验失败。" }
     }
-    @Synchronized override fun get(key: String, default: String): String =
+    override fun get(key: String, default: String): String = synchronized(rootLock) {
         try { file(key).readFully().toString(Charsets.UTF_8) }
         catch (_: FileNotFoundException) { default }
-    @Synchronized override fun put(key: String, value: String) {
+    }
+    override fun put(key: String, value: String) = synchronized(rootLock) {
         writeAtomic(file(key), value.toByteArray(Charsets.UTF_8))
         memoryChanged(key)
     }
-    @Synchronized override fun remove(key: String) { file(key).delete();memoryChanged(key) }
-    @Synchronized override fun getBinary(key:String):ByteArray?=try{file(key).readFully()}catch(_:FileNotFoundException){null}
-    @Synchronized override fun putBinary(key:String,value:ByteArray){writeAtomic(file(key),value);memoryChanged(key)}
-    @Synchronized override fun <T> readConsistent(block: (LocalPersistence) -> T): T = block(this)
+    override fun remove(key: String) = synchronized(rootLock) {
+        val target=file(key)
+        target.delete()
+        check(!target.baseFile.exists()&&!File(target.baseFile.path+".bak").exists()&&!File(target.baseFile.path+".new").exists()) { "本机删除尚未确认。" }
+        memoryChanged(key)
+    }
+    override fun getBinary(key:String):ByteArray?=synchronized(rootLock){try{file(key).readFully()}catch(_:FileNotFoundException){null}}
+    override fun putBinary(key:String,value:ByteArray)=synchronized(rootLock){writeAtomic(file(key),value);memoryChanged(key)}
+    override fun <T> readConsistent(block: (LocalPersistence) -> T): T = synchronized(rootLock){block(this)}
 
-    @Synchronized override fun <T> atomic(block: (LocalPersistence) -> T): T {
+    override fun <T> atomic(block: (LocalPersistence) -> T): T = synchronized(rootLock) {
         check(allowTransactions) { "不允许嵌套恢复事务。" }
         val old = activeRoot()
         val stage = File(root, "generation-" + java.util.UUID.randomUUID())
@@ -102,9 +112,18 @@ class FileLocalPersistence(private val root: File, private val allowTransactions
                 .filter(keyName::matches).distinct()
             for (name in names) {
                 val original = AtomicFile(File(old, name))
-                val value = try { original.readFully() }
+                val input = try { original.openRead() }
                 catch (_: FileNotFoundException) { continue }
-                writeAtomic(AtomicFile(File(stage, name)), value)
+                val destination = AtomicFile(File(stage, name))
+                val digest=input.use {
+                    val output=destination.startWrite()
+                    try {
+                        val expected=LocalGenerationFiles.copyDigest(it,output)
+                        destination.finishWrite(output)
+                        expected
+                    } catch(error:Exception){destination.failWrite(output);throw error}
+                }
+                check(destination.openRead().use { LocalGenerationFiles.copyDigest(it) }.contentEquals(digest)) { "本机暂存复制校验失败。" }
             }
             val stagedStore = FileLocalPersistence(stage, allowTransactions = false)
             val result = block(stagedStore)
@@ -114,7 +133,7 @@ class FileLocalPersistence(private val root: File, private val allowTransactions
             root.listFiles()?.filter { it.isDirectory && generationName.matches(it.name) && it != old && it != stage }
                 ?.forEach { runCatching { it.deleteRecursively() } }
             if(stagedStore.memoryTouched)semanticIndex?.requestRefresh()
-            return result
+            result
         } catch (error: Exception) {
             // Never remove a stage if pointer publication may have succeeded.
             if (runCatching { activeRoot() != stage }.getOrDefault(false)) runCatching { stage.deleteRecursively() }

@@ -361,4 +361,70 @@ class LocalCoastTransportTest {
         assertEquals(listOf(entry),reopened.list(cid))
         assertEquals(saved,repo.loadHistory(cid))
     }
+
+    @Test fun sharedHistoryContractV1RetainsBranchesAndRejectsStaleWrites(){
+        val fixture=javaClass.getResourceAsStream("/history-contract-v1.json")!!.bufferedReader(Charsets.UTF_8).use{json.parseToJsonElement(it.readText()).jsonObject}
+        assertEquals(1,fixture.getValue("contract_version").jsonPrimitive.int)
+        val expected=fixture.getValue("expected").jsonObject
+        val count=fixture.getValue("turn_count").jsonPrimitive.int
+        val users=fixture.getValue("user_variants").jsonArray.map{it.jsonPrimitive.content}
+        val assistants=fixture.getValue("assistant_variants").jsonArray.map{it.jsonPrimitive.content}
+        val time=fixture.getValue("updated_at").jsonPrimitive.content
+        val activeUser=expected.getValue("active_user").jsonPrimitive.int
+        val activeAssistant=expected.getValue("active_assistant").jsonPrimitive.int
+        val store=MemoryLocalPersistence();val a=client(store);val b=client(store)
+        val cid=call(a,"/api/chat/conversations","POST").second.getValue("conversation").jsonObject.getValue("id").jsonPrimitive.content
+        val path="/api/chat/history?conversation_id="+cid
+        fun current(c:OkHttpClient)=call(c,path).second.getValue("history").jsonObject
+        fun revision(h:JsonObject)=h.getValue("history_revision").jsonPrimitive.content
+        val old=revision(current(a))
+        val body=buildJsonObject{
+            put("version",fixture.getValue("history_version"));put("updated_at",time)
+            putJsonArray("turns"){
+                repeat(count){i->add(buildJsonObject{
+                    put("id","fixture-turn-"+i)
+                    putJsonObject("user"){
+                        put("active",activeUser)
+                        putJsonArray("variants"){users.forEachIndexed{j,content->add(buildJsonObject{
+                            put("id","fixture-u-"+i+"-"+j);put("content",content);put("created_at",time)
+                        })}}
+                    }
+                    putJsonObject("assistant"){
+                        putJsonObject("activeByUserVariant"){put("0",0);put("1",activeAssistant)}
+                        putJsonObject("variantsByUserVariant"){assistants.forEachIndexed{j,content->putJsonArray(j.toString()){add(buildJsonObject{
+                            put("id","fixture-a-"+i+"-"+j);put("content",content);put("created_at",time)
+                        })}}}
+                    }
+                })}
+            }
+        }.toString()
+        fun put(c:OkHttpClient,base:String,payload:String):Int{
+            val request=Request.Builder().url("https://"+LocalCoastTransport.HOST+path).header("X-Coast-Base-Revision",base).put(payload.toRequestBody(mime)).build()
+            return c.newCall(request).execute().use{it.code}
+        }
+        assertEquals(200,put(a,old,body))
+        val saved=current(b);val fresh=revision(saved);assertNotEquals(old,fresh)
+        val turns=saved.getValue("turns").jsonArray
+        assertEquals(count,turns.size)
+        assertEquals(expected.getValue("first_turn").jsonPrimitive.content,turns.first().jsonObject.getValue("id").jsonPrimitive.content)
+        assertEquals(expected.getValue("last_turn").jsonPrimitive.content,turns.last().jsonObject.getValue("id").jsonPrimitive.content)
+        var messages=0
+        turns.forEachIndexed{i,element->
+            val t=element.jsonObject;val u=t.getValue("user").jsonObject;val assistant=t.getValue("assistant").jsonObject
+            assertEquals("fixture-turn-"+i,t.getValue("id").jsonPrimitive.content)
+            assertEquals(activeUser,u.getValue("active").jsonPrimitive.int)
+            val variants=u.getValue("variants").jsonArray
+            assertEquals(users,variants.map{it.jsonObject.getValue("content").jsonPrimitive.content})
+            val branches=assistant.getValue("variantsByUserVariant").jsonObject
+            assistants.forEachIndexed{j,content->
+                val variant=branches.getValue(j.toString()).jsonArray.single().jsonObject
+                assertEquals("fixture-a-"+i+"-"+j,variant.getValue("id").jsonPrimitive.content)
+                assertEquals(content,variant.getValue("content").jsonPrimitive.content)
+            }
+            messages+=variants.size+branches.values.sumOf{it.jsonArray.size}
+        }
+        assertEquals(expected.getValue("message_count").jsonPrimitive.int,messages)
+        assertEquals(expected.getValue("stale_write_status").jsonPrimitive.int,put(b,old,"""{"turns":[]}"""))
+        assertEquals(saved,current(client(store)))
+    }
 }
