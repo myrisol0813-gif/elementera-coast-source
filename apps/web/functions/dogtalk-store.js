@@ -1,3 +1,4 @@
+import {isArchivedWindow} from './chat-history-archive-attachments.js';
 import { getConversation, sanitizeId } from './chat-store.js';
 import { ensureMemorySchema } from './memory-store.js';
 
@@ -160,6 +161,7 @@ export async function dogtalkScope(db, value = {}) {
   if (roomScope === 'conversation') {
     const conversationId = sanitizeId(value.conversation_id || '', 'conversation');
     await getConversation(db, conversationId);
+    if(await isArchivedWindow(db,conversationId))throw new DogtalkStoreError('archive_window_read_only','归档私密记录只能通过历史浏览读取。',409);
     return {
       room_scope: roomScope,
       scope_key: `conversation:${conversationId}`,
