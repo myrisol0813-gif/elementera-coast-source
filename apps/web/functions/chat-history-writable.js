@@ -54,16 +54,22 @@ export async function writeSelectedHistoryTurn(db,selected,input){
 export function selectedHeadGate(s){
   return {sql:"EXISTS(SELECT 1 FROM coast_history_freeze_rehearsal f JOIN coast_history_inc_heads h ON h.conversation_id=f.target_id AND h.revision=f.target_revision WHERE f.conversation_id=? AND f.token=? AND f.selection_epoch=? AND f.read_side='incremental_write' AND f.target_revision=?)",args:[s.conversation_id,s.token,s.selection_epoch,s.target_revision]};
 }
-export async function readSelectedProducerState(db,s){
+export async function readSelectedProducerState(db,s,{maxBytes=Infinity,maxTurns=Infinity}={}){
   const header=await db.prepare("SELECT header_json,header_sha256 FROM coast_history_migration_runs WHERE migration_id=? AND target_id=? AND source_revision=? AND complete=1 AND cancelled=0").bind(s.migration_id,s.target_id,s.source_revision).first();
   if(!header||await digestBytes(enc.encode(header.header_json))!==header.header_sha256)fail('history_changed','分段头部未确认。');
-  const turns=[];let before=null,total=null;
+  const turns=[];let before=null,total=null,bytes=enc.encode(header.header_json).length;
+  if(bytes>maxBytes)fail('history_read_capacity','完整历史超过当前读取容量，未裁剪。',413);
   do{
     const page=await readIncrementalOrdinalPage(db,s.target_id,{revision:s.target_revision,before,limit:100});
     total??=page.total_turns;
     if(total!==page.total_turns)fail('history_changed','分段目录已变化。');
     const part=[];
-    for(const m of page.turns)part.push((await readIncrementalTurn(db,s.target_id,s.target_revision,m.turn_id)).turn);
+    if(total>maxTurns)fail('history_read_capacity','完整历史超过当前轮次数量限制，未裁剪。',413);
+    for(const m of page.turns){
+      bytes+=m.byte_length+1;
+      if(bytes>maxBytes)fail('history_read_capacity','完整历史超过当前读取容量，未裁剪。',413);
+      part.push((await readIncrementalTurn(db,s.target_id,s.target_revision,m.turn_id)).turn);
+    }
     turns.unshift(...part);before=page.next_before;
   }while(before!==null);
   const gate=selectedHeadGate(s);

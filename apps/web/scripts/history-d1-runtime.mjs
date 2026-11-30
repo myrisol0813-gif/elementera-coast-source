@@ -1,3 +1,6 @@
+import {readArchiveChat} from '../functions/coast-archive-v2-records.js';
+import {listMediaLibrary} from '../functions/coast-vault-media.js';
+import {ensureChatAttachmentSchema} from '../functions/chat-attachments.js';
 import {searchChatMessages} from '../functions/chat-search.js';
 import {createSelectedHistoryClient} from '../elementera-mcp/deploy-pages/public/features/chat/history-selected-client.js';
 import {executeSelectedSingleTextRehearsal} from '../functions/chat-history-single.js';
@@ -478,6 +481,27 @@ try{
   await writeSelectedHistoryTurn(db,currentSearch,{operation_id:'search-delete-client',base_revision:await selectedHistoryRevision(currentSearch),kind:'delete',turn_id:'client-turn'});
   const searchDeleted=await searchChatMessages(db,{q:'client original'});
   assert.ok(!searchDeleted.results.some(x=>x.conversation_id===replyCv.id&&x.message_id==='client-u'));
+
+  // Actual archive export must see the current head, not frozen source bytes.
+  const archiveSelection=await getWritableHistoryRehearsal(db,replyCv.id);
+  const archive=await readArchiveChat(db,replyCv.id);
+  const archiveState=JSON.parse(archive.history_json);
+  assert.deepEqual(archiveState,await readSelectedProducerState(db,archiveSelection));
+  assert.equal(archive.history_updated_at,archiveSelection.history_updated_at);
+  assert.ok(archiveState.turns.some(t=>t.id==='single-turn'));
+  assert.ok(!archiveState.turns.some(t=>t.id==='client-turn'));
+  assert.notEqual(archive.history_json,replySource.raw);
+  await assert.rejects(()=>readSelectedProducerState(db,archiveSelection,{maxBytes:1}),e=>e.type==='history_read_capacity');
+  const archiveLease=await acquireSingleChatRun(db,replyCv.id,Date.now(),{selected:archiveSelection});
+  assert.ok(archiveLease);
+  await assert.rejects(()=>readArchiveChat(db,replyCv.id),e=>e.type==='archive_history_changed');
+  await sql('DELETE FROM chat_single_runs WHERE conversation_id=? AND claim_id=?',replyCv.id,archiveLease.claimId).run();
+  // An existing original with a now-deleted turn must not appear linked.
+  await ensureChatAttachmentSchema(db);
+  await sql('INSERT INTO chat_attachments(id,conversation_id,turn_id,kind,name,mime,size,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)','runtime-media-deleted',replyCv.id,'client-turn','file','runtime-source.txt','text/plain',1,new Uint8Array([65]),Date.now(),Date.now()).run();
+  const mediaResult=await listMediaLibrary(db,{kind:'file',q:'runtime-source.txt'});
+  const mediaItem=mediaResult.items.find(x=>x.id==='runtime-media-deleted');
+  assert.equal(mediaItem.origin_status,'missing');assert.equal(mediaItem.message_id,null);
 
   // Exercise the actual legacy-authority turn operation, not the isolated
   // incremental prototype. Two operations share a revision; only one may win.

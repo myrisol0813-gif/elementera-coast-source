@@ -1,3 +1,5 @@
+import {getWritableHistoryRehearsal,selectedHeadGate} from './chat-history-writable.js';
+import {readIncrementalTurn} from './chat-history-incremental.js';
 import { attachmentOrigin } from './attachment-origin.js';
 import { ensureChatAttachmentSchema } from './chat-attachments.js';
 import { ensureVoiceSchema } from './voice-clips.js';
@@ -81,8 +83,23 @@ export async function listMediaLibrary(db, { kind = 'all', q = '', cursor = 0 } 
   const rows = result?.results || [];
   const indexed = rows.slice(0, MEDIA_LIBRARY_LIMITS.results_per_page);
   const stateCache = new Map();
+  const selections=new Map(),verifiedTurns=new Map();
   for (const row of indexed) {
     if (row.kind === 'audio' || !row.turn_id) continue;
+    if(!selections.has(row.conversation_id))selections.set(row.conversation_id,await getWritableHistoryRehearsal(db,row.conversation_id));
+    const selected=selections.get(row.conversation_id);
+    if(selected){
+      const key=JSON.stringify([row.conversation_id,row.turn_id]);
+      if(!verifiedTurns.has(key)){
+        const exists=await db.prepare("SELECT 1 FROM coast_history_inc_turns WHERE conversation_id=? AND turn_id=? AND deleted=0").bind(selected.target_id,row.turn_id).first();
+        let turn=null;
+        if(exists)try{turn=(await readIncrementalTurn(db,selected.target_id,selected.target_revision,row.turn_id)).turn;}catch{throw new MediaLibraryError('history_changed','媒体来源无法确认，请重新读取。',409);}
+        verifiedTurns.set(key,turn);
+      }
+      const origin=attachmentOrigin({turns:verifiedTurns.get(key)?[verifiedTurns.get(key)]:[]},row);
+      row.message_id=origin.messageId;row.role=origin.role;row.origin_status=origin.status;
+      continue;
+    }
     if (!stateCache.has(row.conversation_id)) {
       const state = await db.prepare('SELECT state_json FROM conversation_states WHERE conversation_id = ?')
         .bind(row.conversation_id).first();
@@ -94,6 +111,10 @@ export async function listMediaLibrary(db, { kind = 'all', q = '', cursor = 0 } 
     row.message_id=origin.messageId;
     row.role=origin.role;
     row.origin_status=origin.status;
+  }
+  for(const [cid,selection] of selections){
+    if(selection){const gate=selectedHeadGate(selection);if(!await db.prepare('SELECT 1 WHERE '+gate.sql).bind(...gate.args).first())throw new MediaLibraryError('history_changed','媒体来源版本已变化，请重新读取。',409);}
+    else if(await getWritableHistoryRehearsal(db,cid))throw new MediaLibraryError('history_changed','媒体来源权威已变化，请重新读取。',409);
   }
   return {
     items: indexed.map(source),

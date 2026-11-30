@@ -1,3 +1,4 @@
+import {getWritableHistoryRehearsal,readSelectedProducerState,selectedHeadGate} from './chat-history-writable.js';
 import {readDreamArchive,validateDreamMediaOrigin,validateDreamCandidateOrigin} from './dream-tide-archive.js';
 import { safeToolPage } from './coast-archive-v2-tool-audit.js';
 import { ensureChatSchema } from './chat-store.js';
@@ -46,6 +47,21 @@ export async function readArchiveChat(db,conversationId){
   check(id.test(conversationId),'invalid conversation id');await ensureChatSchema(db);
   const conversation=await db.prepare(modules.chat.sql+' AND id=?').bind(conversationId).first();
   if(!conversation)throw Object.assign(Error('conversation not found'),{status:404});
+  const selected=await getWritableHistoryRehearsal(db,conversationId);
+  if(selected){
+    // Compatibility export remains bounded by the existing restore capacity.
+    // Never use the frozen original as if it represented the current head.
+    const limit=1500000,gate=selectedHeadGate(selected);
+    const idle=async()=>Boolean(await db.prepare("SELECT 1 WHERE "+gate.sql+" AND NOT EXISTS(SELECT 1 FROM chat_single_runs WHERE conversation_id=?) AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running') AND NOT EXISTS(SELECT 1 FROM dream_tide_runs WHERE conversation_id=? AND status='running')").bind(...gate.args,conversationId,conversationId,conversationId).first());
+    if(!await idle())throw Object.assign(Error('分段历史正在变化或生成中，请结束任务后重新导出。'),{status:409,type:'archive_history_changed'});
+    const dream_tide=await readDreamArchive(db,conversationId);
+    const state=await readSelectedProducerState(db,selected,{maxBytes:limit,maxTurns:10000});
+    const raw=JSON.stringify(state);
+    if(new TextEncoder().encode(raw).length>limit)throw Object.assign(Error('分段历史超过旧版完整归档容量1500000字节，未裁剪。'),{status:413,type:'archive_history_capacity'});
+    const lastDream=await readDreamArchive(db,conversationId);
+    if(JSON.stringify(lastDream)!==JSON.stringify(dream_tide)||!await idle())throw Object.assign(Error('归档期间历史或自主活动已变化，请重新导出。'),{status:409,type:'archive_history_changed'});
+    return {conversation:{...conversation,updated_at:selected.history_updated_at},history_json:raw,history_updated_at:selected.history_updated_at,...(dream_tide?{dream_tide}:{})};
+  }
   await recoverStaleReplyRuns(db,Date.now(),conversationId);
   if(conversation.source==='rikkahub')await (await import('./rikkahub-import-store.js')).migrateLegacyRikkaAttachments(db,conversationId);
   // Check the ledger in the same SQL snapshot as the history. Never archive
