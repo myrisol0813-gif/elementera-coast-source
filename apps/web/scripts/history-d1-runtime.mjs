@@ -1,5 +1,5 @@
-import {executeDurableReplyRun} from '../functions/chat-reply-run.js';
-import {getWritableHistoryRehearsal,readSelectedProducerState} from '../functions/chat-history-writable.js';
+import {executeDurableReplyRun,acquireReplyRun,reserveReplyStep,claimReplyStep,commitReplyStep,recoverStaleReplyRuns} from '../functions/chat-reply-run.js';
+import {getWritableHistoryRehearsal,readSelectedProducerState,writeSelectedHistoryTurn,selectedHistoryRevision} from '../functions/chat-history-writable.js';
 import {restoreLegacyHistoryRehearsal} from '../functions/chat-history-rollback.js';
 import {routeChatApi} from '../functions/chat-router.js';
 // Independent workerd/Miniflare D1 integration. No production credentials.
@@ -207,6 +207,62 @@ try{
   assert.deepEqual(latest.turns[0].assistant.variantsByUserVariant['0'].map(v=>v.id),['seg-reply-1','seg-reply-2']);
   assert.equal(JSON.parse((await sql('SELECT receipts_json FROM chat_reply_runs WHERE sequence_id=?',ri.sequenceId).first()).receipts_json).length,2);
   assert.equal((await sql('SELECT state_json FROM conversation_states WHERE conversation_id=?',replyCv.id).first()).state_json,replySource.raw);
+
+
+  // Fault injection in the actual producer's final pointer update: neither
+  // the reply nor its execution receipt may survive a failed publication.
+  const failedRi={...ri,sequenceId:'seg-reply-failure'};
+  let failedCalls=0;
+  const beforeFault=await getWritableHistoryRehearsal(db,replyCv.id);
+  await db.prepare("CREATE TRIGGER coast_runtime_reply_fail BEFORE UPDATE OF target_revision ON coast_history_freeze_rehearsal WHEN NEW.conversation_id='"+replyCv.id+"' BEGIN SELECT RAISE(ABORT,'runtime_reply_rollback'); END").run();
+  try{
+    const failed=await executeDurableReplyRun(db,failedRi,{maxMessages:2,toolBudget:0,tokenBudget:200},{
+      newMessageId:()=> 'seg-reply-failed',
+      invoke:async({messageId})=>{
+        failedCalls++;
+        return {variant:{id:messageId,content:'uncommitted',created_at:new Date().toISOString(),finish_reason:'stop'},receipt:{tool_calls:0,total_tokens:10,continue_requested:true}};
+      }
+    });
+    assert.equal(failed.status,'failed');assert.equal(failed.saved,0);assert.equal(failedCalls,1);
+    assert.equal((await getWritableHistoryRehearsal(db,replyCv.id)).target_revision,beforeFault.target_revision);
+    assert.deepEqual(await readSelectedProducerState(db,beforeFault),latest);
+    const failedLedger=await sql('SELECT status,receipts_json FROM chat_reply_runs WHERE sequence_id=?',failedRi.sequenceId).first();
+    assert.equal(failedLedger.status,'failed');assert.equal(failedLedger.receipts_json,'[]');
+    assert.equal((await sql("SELECT COUNT(*) AS n FROM coast_history_inc_message_ids WHERE conversation_id=? AND message_id='seg-reply-failed'",beforeFault.target_id).first()).n,0);
+    assert.equal((await sql("SELECT COUNT(*) AS n FROM coast_history_inc_ops WHERE conversation_id=? AND base_revision=? AND published_revision IS NOT NULL",beforeFault.target_id,beforeFault.target_revision).first()).n,0);
+  }finally{await db.prepare('DROP TRIGGER coast_runtime_reply_fail').run();}
+  // A live claimed run excludes owner edits, rollback, and a second group.
+  // Cancelling immediately after a confirmed step preserves that one step.
+  const cancelRi={...ri,sequenceId:'seg-reply-cancel'},aborter=new AbortController();
+  let cancelCalls=0;
+  const cancelled=await executeDurableReplyRun(db,cancelRi,{maxMessages:2,toolBudget:0,tokenBudget:200},{
+    signal:aborter.signal,newMessageId:()=> 'seg-reply-cancelled',
+    invoke:async({messageId})=>{
+      cancelCalls++;
+      const active=await getWritableHistoryRehearsal(db,replyCv.id);
+      assert.equal(await acquireReplyRun(db,{...ri,sequenceId:'seg-reply-competitor'},{maxMessages:2,toolBudget:0,tokenBudget:200}),false);
+      const activeRevision=await selectedHistoryRevision(active);
+      await assert.rejects(()=>writeSelectedHistoryTurn(db,active,{operation_id:'owner-during-reply',base_revision:activeRevision,kind:'append',turn_id:'owner-race',turn:normalizeState({turns:[{id:'owner-race',user:{variants:[{id:'owner-race-u',content:'race'}]},assistant:{variantsByUserVariant:{0:[]}}}]}).turns[0]}),e=>e.type==='history_changed');
+      await assert.rejects(()=>restoreLegacyHistoryRehearsal(db,{conversationId:replyCv.id,token:active.token,selectionEpoch:active.selection_epoch,expectedTargetRevision:active.target_revision}),/rollback_admission_conflict/);
+      return {variant:{id:messageId,content:'confirmed before cancel',created_at:new Date().toISOString(),finish_reason:'stop'},receipt:{tool_calls:0,total_tokens:10,continue_requested:true}};
+    },
+    emit:event=>{if(event==='reply_committed')aborter.abort();}
+  });
+  assert.equal(cancelled.status,'cancelled');assert.equal(cancelled.saved,1);assert.equal(cancelCalls,1);
+  const afterCancel=await getWritableHistoryRehearsal(db,replyCv.id);
+  const cancelState=await readSelectedProducerState(db,afterCancel);
+  assert.deepEqual(cancelState.turns[0].assistant.variantsByUserVariant['0'].map(v=>v.id),['seg-reply-1','seg-reply-2','seg-reply-cancelled']);
+  assert.equal(JSON.parse((await sql('SELECT receipts_json FROM chat_reply_runs WHERE sequence_id=?',cancelRi.sequenceId).first()).receipts_json).length,1);
+  // The expired claimed provider request is settled without replaying it.
+  const expiredRi={...ri,sequenceId:'seg-reply-expired'};
+  assert.equal(await acquireReplyRun(db,expiredRi,{maxMessages:2,toolBudget:0,tokenBudget:200}),true);
+  assert.equal(await reserveReplyStep(db,expiredRi,'seg-reply-expired-msg',0),true);
+  assert.ok(await claimReplyStep(db,expiredRi,'seg-reply-expired-msg'));
+  await sql('UPDATE chat_reply_runs SET updated_at=? WHERE sequence_id=?',1,expiredRi.sequenceId).run();
+  await recoverStaleReplyRuns(db,Date.now(),replyCv.id);
+  assert.equal((await sql('SELECT status FROM chat_reply_runs WHERE sequence_id=?',expiredRi.sequenceId).first()).status,'interrupted');
+  assert.equal(await commitReplyStep(db,expiredRi,'seg-reply-expired-msg',{id:'seg-reply-expired-msg',content:'late reply',finish_reason:'stop'},{tool_calls:0,total_tokens:10,continue_requested:false}),null);
+  assert.equal((await getWritableHistoryRehearsal(db,replyCv.id)).target_revision,afterCancel.target_revision);
 
   // Exercise the actual legacy-authority turn operation, not the isolated
   // incremental prototype. Two operations share a revision; only one may win.

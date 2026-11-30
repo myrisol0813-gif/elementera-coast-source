@@ -168,8 +168,9 @@ export async function commitReplyStep(db,identity,messageId,variant,receipt){
     const admission="EXISTS(SELECT 1 FROM chat_reply_runs WHERE sequence_id=? AND conversation_id=? AND status='running' AND pending_id=? AND pending_state='claimed' AND receipts_json=? AND native_plan_calls_json=?)";
     const args=[identity.sequenceId,identity.conversationId,messageId,row.receipts_json,row.native_plan_calls_json];
     const operationId='reply-'+await digestBytes(new TextEncoder().encode(JSON.stringify([identity.sequenceId,messageId])));
-    await publishSelectedProducerTurn(db,selected,{operationId,turn:normalizedTurn,admissionSql:admission,admissionArgs:args,
+    const publication=await publishSelectedProducerTurn(db,selected,{operationId,turn:normalizedTurn,admissionSql:admission,admissionArgs:args,
       effects:({gateSql,gateArgs})=>[{statement:stmt(db,"UPDATE chat_reply_runs SET pending_id=NULL,pending_state=NULL,receipts_json=?,updated_at=? WHERE sequence_id=? AND conversation_id=? AND status='running' AND pending_id=? AND pending_state='claimed' AND receipts_json=? AND native_plan_calls_json=? AND "+gateSql,newReceipts,stamp,...args,...gateArgs),expectedChanges:1}]});
+    if(publication.replayed)return null;
     return {id:messageId,content:variant.content,receipt:record};
   }
   // Both writes run in one D1 transaction. The ledger advance requires the
