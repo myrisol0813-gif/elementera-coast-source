@@ -13,7 +13,9 @@ import {readSoil,writeSoil} from '../functions/memory-store/memory-soil-store.js
 import {listSoilSnapshots} from '../functions/memory-store/memory-soil-history.js';
 import {getConversation,listConversations} from '../functions/chat-store.js';
 import {saveTreasure,resolveTreasureSource} from '../functions/coast-vault-treasures.js';
-import {readArchiveChat} from '../functions/coast-archive-v2-records.js';
+import {readArchiveChat,readArchiveVoice,archiveRecordPage} from '../functions/coast-archive-v2-records.js';
+import {ensureVoiceSchema,voiceClipAudio,listVoiceClips} from '../functions/voice-clips.js';
+import {routeVoiceApi} from '../functions/voice-api.js';
 import {listMediaLibrary} from '../functions/coast-vault-media.js';
 import {ensureChatAttachmentSchema,getChatAttachmentRecord,deleteChatAttachment} from '../functions/chat-attachments.js';
 import {listArchiveAttachments,readArchiveAttachment} from '../functions/coast-archive-v2-media.js';
@@ -801,21 +803,33 @@ try{
     // the other; the original message and its history digest stay intact.
     await ensureChatAttachmentSchema(db);
     await sql('INSERT INTO chat_attachments(id,conversation_id,turn_id,kind,name,mime,size,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',linkedMeta.id,replyCv.id,null,'file','live-original.txt','text/plain',1,new Uint8Array([65]),1,1).run();
+    // Ordinary manually saved speech keeps its original source assistant ID
+    // but gets a separate immutable playback key in each restored window.
+    await ensureVoiceSchema(db);
+    const voiceOriginal=await encodeRecordObject({fixture:'archived voice bytes'});
+    const voiceMeta={id:'voice-runtime-archive-collision',conversation_id:replyCv.id,turn_id:linkedTurn.id,message_id:linkedTurn.assistant.variantsByUserVariant['0'][0].id,source:'manual',model_label:null,voice_id:'fixture-voice',text:'archived voice text',audio_bytes:voiceOriginal.descriptor.size,created_at:1};
+    const voiceRecord=await encodeRecordObject({kind:'voice',data:voiceMeta});
+    await sql('INSERT INTO coast_voice_clips(id,conversation_id,turn_id,message_id,source,model_label,voice_id,text,audio_bytes,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',voiceMeta.id,replyCv.id,voiceMeta.turn_id,voiceMeta.message_id,'manual',null,'fixture-voice','live voice text',1,1).run();
+    await sql('INSERT INTO coast_voice_chunks(clip_id,chunk_index,body_b64) VALUES(?,?,?)',voiceMeta.id,0,'QQ==').run();
+    linkedManifest.records.push({module:'voice',id:voiceMeta.id,record_object:voiceRecord.descriptor.object_sha256,media_objects:[voiceOriginal.descriptor.object_sha256],dependencies:['chat/'+replyCv.id]});
+    linkedManifest.objects.push(voiceRecord.descriptor,voiceOriginal.descriptor);
+    linkedManifest.modules.find(m=>m.module==='voice').count=1;
     const linkedSession=await createArchiveSession(db);
-    for(const o of [linkedObject,linkedRoot,linkedRecord,media]){
+    for(const o of [linkedObject,linkedRoot,linkedRecord,media,voiceRecord,voiceOriginal]){
       await registerArchiveObject(db,linkedSession.id,o.descriptor);
       for(const [i,chunk] of o.chunks.entries())await putArchiveChunk(db,linkedSession.id,o.descriptor.object_sha256,i,chunk);
     }
     const linkedStep=(sid,manifest,cid,action,confirm=false)=>routeArchiveV2(new Request('https://coast.test/api/archive/v2/sessions/'+sid+'/'+action+'/'+cid,{method:'POST',headers:{Origin:'https://coast.test','Content-Type':'application/json'},body:JSON.stringify({manifest,step:true,confirm})}),publicationEnv,{owner:true});
     const checkedLinked=await linkedStep(linkedSession.id,linkedManifest,replyCv.id,'segmented-verify');assert.equal(checkedLinked.status,200,await checkedLinked.clone().text());
     const builtLinked=await linkedStep(linkedSession.id,linkedManifest,replyCv.id,'segmented-rebuild');assert.equal(builtLinked.status,200,await builtLinked.clone().text());assert.equal((await builtLinked.json()).isolated_restored,true);
-    const previewLinked=await linkedStep(linkedSession.id,linkedManifest,replyCv.id,'segmented-publish');assert.equal(previewLinked.status,200,await previewLinked.clone().text());assert.equal((await previewLinked.json()).attachments,1);
+    const previewLinked=await linkedStep(linkedSession.id,linkedManifest,replyCv.id,'segmented-publish');assert.equal(previewLinked.status,200,await previewLinked.clone().text());const previewMedia=await previewLinked.json();assert.equal(previewMedia.attachments,1);assert.equal(previewMedia.voices,1);
     const beforeLinked=(await listConversations(db)).length;
     await db.prepare("CREATE TRIGGER coast_runtime_archive_attachment_fault BEFORE INSERT ON coast_history_archive_attachment_chunks BEGIN SELECT RAISE(ABORT,'runtime_attachment_publication_fault'); END").run();
     try{
       assert.notEqual((await linkedStep(linkedSession.id,linkedManifest,replyCv.id,'segmented-publish',true)).status,200);
       assert.equal((await listConversations(db)).length,beforeLinked);
       assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_archive_attachments').first()).n,0);
+      assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_archive_voices').first()).n,0);
     }finally{await db.prepare('DROP TRIGGER coast_runtime_archive_attachment_fault').run();}
     const committedLinked=await linkedStep(linkedSession.id,linkedManifest,replyCv.id,'segmented-publish',true);assert.equal(committedLinked.status,200,await committedLinked.clone().text());
     const attachmentWindow=(await committedLinked.json()).conversation_id;
@@ -836,24 +850,35 @@ try{
     const sameOriginal=inventory.items.filter(r=>r.id===linkedMeta.id||r.original_id===linkedMeta.id);
     assert.equal(sameOriginal.length,2);assert.equal(new Set(sameOriginal.map(r=>r.id)).size,2);
     const linkedHeader=(await readHeader(attachmentWindow)).segmented;
-    assert.equal(linkedHeader.archive_attachment_records.length,1);
+    assert.equal(linkedHeader.archive_attachment_records.length,1);assert.equal(linkedHeader.archive_voice_records.length,1);
+    const voiceList=await listVoiceClips(db,attachmentWindow);assert.equal(voiceList.length,1);
+    const voiceAlias=voiceList[0].id;assert.notEqual(voiceAlias,voiceMeta.id);assert.equal(voiceList[0].original_id,voiceMeta.id);assert.equal(voiceList[0].message_id,voiceMeta.message_id);
+    const expectedVoice=new Uint8Array(await new Blob(voiceOriginal.chunks).arrayBuffer());
+    assert.deepEqual(await voiceClipAudio(db,voiceAlias),expectedVoice);assert.deepEqual(await voiceClipAudio(db,voiceMeta.id),new Uint8Array([65]));
+    const voicePlayback=await routeVoiceApi(new Request('https://coast.test/api/voice/clips/'+voiceAlias+'/audio'),archiveEnv,{owner:true});assert.equal(voicePlayback.status,200,await voicePlayback.clone().text());assert.deepEqual(new Uint8Array(await voicePlayback.arrayBuffer()),expectedVoice);
+    await assert.rejects(()=>sql('UPDATE coast_history_archive_voice_chunks SET data=? WHERE conversation_id=?',new Uint8Array([0]),attachmentWindow).run(),/archive_window_read_only/);
+    const voiceInventory=(await archiveRecordPage(db,'voice',{limit:100})).items;
+    assert.ok(voiceInventory.some(r=>r.id===voiceMeta.id&&r.conversation_id===replyCv.id));assert.ok(voiceInventory.some(r=>r.id===voiceAlias&&r.conversation_id===attachmentWindow));
     const linkedZipParts=[],linkedSink={write:async b=>linkedZipParts.push(b.slice()),close:async()=>{},abort:async()=>{linkedZipParts.length=0;}};
     const attachmentTransport={
-      capabilities:async()=>({manifest_modules:MODULES,record_modules:['chat'],detail_modules:{},segmented_archive_rehearsal:true}),
-      recordPage:async()=>({items:[{id:attachmentWindow}],next_cursor:null}),segmentedChat:readHeader,
+      capabilities:async()=>({manifest_modules:MODULES,record_modules:['chat','voice'],detail_modules:{},segmented_archive_rehearsal:true}),
+      recordPage:async module=>({items:module==='voice'?voiceInventory.filter(r=>r.conversation_id===attachmentWindow):[{id:attachmentWindow}],next_cursor:null}),segmentedChat:readHeader,
       segmentedReader:cid=>createSegmentedHistoryReader(cid,{fetcher:(path,opts)=>routeChatApi(new Request(new URL(path,'https://coast.test'),opts),archiveEnv)}),
       chat:async()=>{throw Error('must not use legacy chat');},
       attachmentPage:async()=>({items:sameOriginal.filter(r=>r.conversation_id===attachmentWindow),next_cursor:null}),
       attachment:async(cid,id)=>readArchiveAttachment(db,cid,id),attachmentChunk:async(cid,id,d,i)=>(await readArchiveAttachment(db,cid,id)).chunks[i],
+      voice:id=>readArchiveVoice(db,id),voiceChunk:async(id,d,i)=>(await readArchiveVoice(db,id)).chunks[i],
       dogtalkPage:empty,validateManifest:validateArchiveManifest
     };
     const missingSink={write:async()=>{},close:async()=>{},abort:async()=>{}};
     await assert.rejects(()=>collectArchiveV2({sink:missingSink,applicationId:archived.application_id,transport:{...attachmentTransport,attachmentPage:empty}}),/attachment directory incomplete/);
+    await assert.rejects(()=>collectArchiveV2({sink:missingSink,applicationId:archived.application_id,transport:{...attachmentTransport,recordPage:async module=>module==='voice'?empty():attachmentTransport.recordPage(module)}}),/voice directory incomplete/);
     const linkedExport=await collectArchiveV2({sink:linkedSink,applicationId:archived.application_id,transport:attachmentTransport});
     const linkedZip=await openArchiveV2(new Blob(linkedZipParts),validateArchiveManifest);
     assert.deepEqual(linkedZip.manifest,linkedExport);
     assert.equal(linkedExport.records.find(r=>r.module==='attachments').id,linkedHeader.archive_attachment_records[0]);
     assert.equal(linkedExport.records.find(r=>r.module==='attachments').media_objects[0],media.descriptor.object_sha256);
+    assert.equal(linkedExport.records.find(r=>r.module==='voice').id,voiceAlias);assert.equal(linkedExport.records.find(r=>r.module==='voice').media_objects[0],voiceOriginal.descriptor.object_sha256);
     const linkedAgainSession=await createArchiveSession(db);
     for(const d of linkedExport.objects){await registerArchiveObject(db,linkedAgainSession.id,d);let i=0;for await(const chunk of linkedZip.objectChunks(d))await putArchiveChunk(db,linkedAgainSession.id,d.object_sha256,i++,chunk);}
     for(const action of ['segmented-verify','segmented-rebuild']){
@@ -864,6 +889,7 @@ try{
     await cancelArchiveSession(db,linkedAgainSession.id);
     const linkedAgainFile=await readAttachment(linkedAgainId,linkedMeta.id);assert.equal(linkedAgainFile.status,200,await linkedAgainFile.clone().text());assert.deepEqual(new Uint8Array(await linkedAgainFile.arrayBuffer()),expectedOriginal);
     assert.notDeepEqual((await readHeader(linkedAgainId)).segmented.archive_attachment_records,linkedHeader.archive_attachment_records);
+    const againVoices=await listVoiceClips(db,linkedAgainId);assert.equal(againVoices.length,1);assert.notEqual(againVoices[0].id,voiceAlias);assert.equal(againVoices[0].original_id,voiceMeta.id);assert.deepEqual(await voiceClipAudio(db,againVoices[0].id),expectedVoice);
     assert.equal((await getChatAttachmentRecord(db,replyCv.id,linkedMeta.id)).name,'live-original.txt');
     // Separate, deliberately plain synthetic archive derived from the real
     // long-turn object. No original window or user record is modified.
@@ -895,7 +921,8 @@ try{
       assert.equal(await sql('SELECT publication_id FROM coast_history_archive_publications WHERE session_id=?',plainSession.id).first(),null);
     }finally{await db.prepare('DROP TRIGGER coast_runtime_archive_publish_fail').run();}
     // Direct invocation in disposable D1 exposes the actual SQL error, without changing production error redaction.
-    const publishedInfo=await publishSegmentedArchiveWindow(db,plainSession.id,plainManifest,replyCv.id,true),publishedId=publishedInfo.conversation_id;assert.notEqual(publishedId,replyCv.id);
+    const publishedInfo=await publishSegmentedArchiveWindow(db,plainSession.id,plainManifest,replyCv.id,true),publishedId=publishedInfo.conversation_id;
+    assert.notEqual(publishedId,attachmentWindow);assert.equal((await getConversation(db,publishedId)).source_window_id,replyCv.id);assert.equal((await getConversation(db,attachmentWindow)).source_window_id,replyCv.id);assert.notEqual(publishedId,replyCv.id);
     assert.equal((await (await publish(plainSession.id,plainManifest,true)).json()).conversation_id,publishedId);
     await cancelArchiveSession(db,plainSession.id);
     assert.ok((await listConversations(db)).some(c=>c.id===publishedId));
