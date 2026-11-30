@@ -8,6 +8,7 @@ import { ensureMemorySchema } from './memory-store/memory-schema.js';
 import { MEMORY_OWNER_ID } from './memory-store/memory-normalize.js';
 import { ensureCalendarSchema } from './calendar-store.js';
 import { ensureVoiceSchema, voiceClipAudio, VOICE_LIMITS } from './voice-clips.js';
+import {hasArchivedVoiceSchema,readArchivedVoice} from './chat-history-archive-attachments.js';
 import { ARCHIVE_CHUNK_BYTES, digestBytes, describeObject } from './coast-archive-v2-chunks.js';
 const id=/^[A-Za-z0-9_.:-]{1,160}$/;
 const check=(ok,msg)=>{if(!ok)throw Object.assign(Error(msg),{status:400});};
@@ -32,7 +33,12 @@ export async function archiveRecordPage(db,module,{cursor='',limit=20}={}){
   check(Number.isInteger(limit)&&limit>=1&&limit<=100,'invalid archive page size');
   const m=modules[module];await m.ensure(db);
   // Chat list is metadata only: history is fetched individually, never truncated to a UI preview.
-  const rows=(await db.prepare(m.sql+' AND '+(m.key||'id')+'>? ORDER BY '+(m.key||'id')+' LIMIT ?').bind(...(m.params||[]),cursor,limit+1).all()).results||[];
+  let rows;
+  if(module==='voice'&&await hasArchivedVoiceSchema(db)){
+    const live=m.sql;
+    const archived="SELECT a.record_id AS id,a.conversation_id,json_extract(a.metadata_json,'$.turn_id') AS turn_id,json_extract(a.metadata_json,'$.message_id') AS message_id,json_extract(a.metadata_json,'$.source') AS source,json_extract(a.metadata_json,'$.model_label') AS model_label,json_extract(a.metadata_json,'$.voice_id') AS voice_id,json_extract(a.metadata_json,'$.text') AS text,json_extract(a.metadata_json,'$.audio_bytes') AS audio_bytes,json_extract(a.metadata_json,'$.created_at') AS created_at FROM coast_history_archive_voices a WHERE a.conversation_id IN ("+active+")";
+    rows=(await db.prepare("SELECT * FROM ("+live+" UNION ALL "+archived+") WHERE id>? ORDER BY id LIMIT ?").bind(cursor,limit+1).all()).results||[];
+  }else rows=(await db.prepare(m.sql+' AND '+(m.key||'id')+'>? ORDER BY '+(m.key||'id')+' LIMIT ?').bind(...(m.params||[]),cursor,limit+1).all()).results||[];
   const items=rows.slice(0,limit);
   if(module==='memory_pockets'){
     const histories=new Map();
@@ -81,6 +87,7 @@ export async function readArchiveChat(db,conversationId){
 }
 export async function readArchiveVoice(db,clipId){
   check(id.test(clipId),'invalid voice clip id');await ensureVoiceSchema(db);
+  const archived=await readArchivedVoice(db,clipId);if(archived)return archived;
   const metadata=await db.prepare(modules.voice.sql+' AND id=?').bind(clipId).first();
   if(!metadata)throw Object.assign(Error('voice clip not found'),{status:404});
   if(metadata.source==='dream_tide'||clipId.startsWith('voice_dream_'))validateDreamMediaOrigin(await readDreamArchive(db,metadata.conversation_id),metadata,'voice');
