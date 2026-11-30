@@ -160,8 +160,13 @@ fun ChatWindow(
 
     fun acceptPickedUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
+        val remaining = (12 - state.pendingAttachments.size).coerceAtLeast(0)
+        if (uris.size > remaining) {
+            onPlaceholder("每轮最多 12 个附件，当前还可添加 ${remaining} 个；本次未添加，请重新选择。单个文件最多 8 MiB。")
+            return
+        }
         attachmentScope.launch {
-            uris.take(12).forEach { uri ->
+            uris.forEach { uri ->
                 when (val picked = readPickedAttachment(context, uri)) {
                     is PickedAttachmentResult.Ready -> onUploadAttachment(
                         picked.name,
@@ -313,6 +318,9 @@ fun ChatWindow(
                     confirmButton={androidx.compose.material3.TextButton(onClick={confirmRecovery=false;onResumeRecovery(state.activeConversationId)}){androidx.compose.material3.Text("返回已保存的聊天")}},
                     dismissButton={androidx.compose.material3.TextButton(onClick={confirmRecovery=false}){androidx.compose.material3.Text("暂不返回")}}
                 )
+            }
+            if (state.pendingAttachments.isNotEmpty()) {
+                androidx.compose.material3.Text("每轮最多 12 个附件 · 单个 8 MiB"+if(state.localMode)"" else " · 在线单次请求 10 MiB（含编码与协议开销）", style=androidx.compose.material3.MaterialTheme.typography.labelSmall, color=androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant, modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
             }
             HorizontalDivider(color = androidx.compose.material3.MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f))
             CoastComposer(
@@ -466,13 +474,13 @@ private suspend fun readPickedAttachment(
             }
         }
         if (declaredSize > 8L * 1024L * 1024L) {
-            return@withContext PickedAttachmentResult.Failed("${name} 超过当前 8 MB 上传上限。")
+            return@withContext PickedAttachmentResult.Failed("${name} 超过当前 8 MiB 上传上限。")
         }
         val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
             ?: return@withContext PickedAttachmentResult.Failed("${name} 无法读取。")
         if (bytes.isEmpty()) return@withContext PickedAttachmentResult.Failed("${name} 是空文件。")
         if (bytes.size > 8 * 1024 * 1024) {
-            return@withContext PickedAttachmentResult.Failed("${name} 超过当前 8 MB 上传上限。")
+            return@withContext PickedAttachmentResult.Failed("${name} 超过当前 8 MiB 上传上限。")
         }
         PickedAttachmentResult.Ready(
             name = name.take(180),
