@@ -120,6 +120,10 @@ export async function collectArchiveV2({sink,applicationId,transport=archiveV2Tr
         const actual=manifest.records.filter(r=>r.module==='attachments'&&r.dependencies.includes('chat/'+id)).map(r=>r.id).sort();
         check(Array.isArray(root.archive_attachment_records)&&JSON.stringify(actual)===JSON.stringify(root.archive_attachment_records),'published archive attachment directory incomplete');
       }
+      if(root.archive_voice_records!==undefined){
+        const actual=manifest.records.filter(r=>r.module==='voice'&&r.dependencies.includes('chat/'+id)).map(r=>r.id).sort();
+        check(Array.isArray(root.archive_voice_records)&&JSON.stringify(actual)===JSON.stringify(root.archive_voice_records),'published archive voice directory incomplete');
+      }
       check(JSON.stringify((await transport.segmentedChat(id)).segmented)===JSON.stringify(root),'segmented archive source changed before finalization');
     }
     check(utf8.encode(JSON.stringify(manifest)).length<=2*1024*1024,'archive manifest exceeds validation capacity');
