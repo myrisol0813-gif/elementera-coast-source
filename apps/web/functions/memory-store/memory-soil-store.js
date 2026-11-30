@@ -1,3 +1,4 @@
+import {isArchivedWindow} from '../chat-history-archive-attachments.js';
 import {getWritableHistoryRehearsal,selectedHeadGate} from '../chat-history-writable.js';
 import {readIncrementalTurn} from '../chat-history-incremental.js';
 import { getConversation, sanitizeId } from '../chat-store.js';
@@ -42,6 +43,7 @@ export function soilFromRow(row) {
 
 async function ensureSoilRow(db, conversationId) {
   await getConversation(db, conversationId);
+  if(await isArchivedWindow(db,conversationId))throw new MemoryStoreError('archive_window_read_only','归档思维壤只能通过历史浏览读取。',409);
   const timestamp = Date.now();
   await run(db, `INSERT OR IGNORE INTO conversation_soils (
     conversation_id, current_text,
