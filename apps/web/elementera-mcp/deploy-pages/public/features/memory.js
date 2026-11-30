@@ -1,3 +1,4 @@
+import { logApiDiagnostic } from '../core/api.js';
 import { MEMORY_FILTER_KINDS, MEMORY_ROUTES } from './memory/memory-constants.js';
 import {
   fetchCustomInstructionsRequest,
@@ -133,7 +134,7 @@ export function createMemory({ chat, router, toast, storage }) {
       await Promise.all([fetchSoil(conversationId), fetchPockets(conversationId)]);
       if (currentId() === conversationId) chat.renderMessages();
     } catch (error) {
-      console.warn('[memory:load]', error);
+      logApiDiagnostic('memory:load',error);
     }
   }
 
@@ -195,12 +196,12 @@ export function createMemory({ chat, router, toast, storage }) {
         soil: runtime.soils.get(conversationId) || data.soil || emptySoil(conversationId),
       };
     } catch (error) {
-      if (!['soil_locked'].includes(error?.type)) console.warn('[memory:soil-auto]', error);
+      if (!['soil_locked'].includes(error?.type)) logApiDiagnostic('memory:soil-auto',error);
       try {
         await Promise.all([fetchSoil(conversationId), fetchPockets(conversationId)]);
         if (currentId() === conversationId) chat.renderMessages();
       } catch (fetchError) {
-        console.warn(landing ? '[memory:landing-readback]' : '[memory:reply-readback]', fetchError);
+        logApiDiagnostic(landing?'memory:landing-readback':'memory:reply-readback',fetchError);
       }
       const locked = error?.type === 'soil_locked';
       return {

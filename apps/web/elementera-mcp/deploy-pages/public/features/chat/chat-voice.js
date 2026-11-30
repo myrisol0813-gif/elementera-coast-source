@@ -1,5 +1,5 @@
 import { plainReplyText } from '../../core/dom.js';
-import { API, requestJson } from '../../core/api.js';
+import { API, requestJson, logApiDiagnostic } from '../../core/api.js';
 import { escapeHtml, escapeAttribute } from '../../core/dom.js';
 import { selectedAssistantMessage } from '../chat-state.js';
 
@@ -17,7 +17,7 @@ export function createChatVoice({ runtime, toast, renderMessages }) {
       loaded.add(conversationId);
       if (runtime.currentId === conversationId) renderMessages(conversationId);
     } catch (error) {
-      console.warn('[coast-voice:load]', error?.type || 'request_failed');
+      logApiDiagnostic('coast-voice:load',error);
       if (runtime.currentId === conversationId) toast('语音留存暂时无法读取。');
     }
   }

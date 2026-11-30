@@ -54,8 +54,9 @@ export function createV2Transfer({router,toast,chat,storage}){
       const m=incoming.manifest;
       html+=line('归档来源',m.workspace+' · '+m.records.length+' 项记录')+
         m.modules.map(v=>line(labels[v.module]||v.module,v.count+' 项 · '+(v.coverage==='unavailable'?'未采集':'已列入清单'))).join('');
-      html+=choices.map(r=>'<button class="feature-row" type="button" data-action="settings:transfer-v2-select" data-id="'+escapeHtml(r.key)+'" aria-pressed="'+(selected===r.key)+'" '+(busy||preview||result?'disabled':'')+'><span><strong>'+escapeHtml(r.title)+'</strong><small>'+escapeHtml(r.kind==='chat'?'聊天窗口':r.kind==='book'?'书房':labels[r.kind])+'</small></span></button>').join('');
+      html+=choices.map(r=>'<button class="feature-row" type="button" data-action="settings:transfer-v2-select" data-id="'+escapeHtml(r.key)+'" aria-pressed="'+(selected===r.key)+'" '+(busy||preview||result||r.blocked?'disabled':'')+'><span><strong>'+escapeHtml(r.title)+'</strong><small>'+escapeHtml(r.blocked|| (r.kind==='chat'?'聊天窗口':r.kind==='book'?'书房':labels[r.kind]))+'</small></span></button>').join('');
       const deviceChoice=choices.find(r=>r.key===selected)?.deviceBasic;
+      html+=line('断点续接','刷新后重新选择同一份归档及资料，可以续接尚未过期的云端暂存。暂存有效期24小时，仍须重新预览和确认。');
       html+=line('恢复范围',deviceChoice?'只替换当前浏览器的基本设置，不上传云端；不会修改外观、账户或模型密钥。':'仅上传所选项目及其归档依赖；确认后才写入所选资料。');
       if(!choices.length)html+=line('目标暂不支持','请保留原始归档。');
       if(preview||result){const p=result||preview;html+=line(result?'已恢复资料':'预览通过',p.scope==='device_basic'?'基本设置 '+p.count+' 项 · 仅当前浏览器':p.scope==='daily_group'?'评论 '+p.comments+' · 点赞 '+p.likes:p.scope==='portrait_group'?'候选 '+p.candidates+' · 历史 '+p.revisions:p.scope==='record_only'?'新增 '+p.ready+' · 已有 '+p.existing:p.scope==='book_only'?'章节 '+p.chapters+' · 批注 '+p.notes:'轮次 '+p.turns+' · 附件 '+p.attachments+' · 语音 '+p.voices+' · 思维壤 '+p.soils+' · 快照 '+p.snapshots);}
@@ -92,7 +93,11 @@ export function createV2Transfer({router,toast,chat,storage}){
             }
             if(data.manifest.workspace==='local'&&(!['chat','calendar','daily','model_profile','worldbook','custom_instructions','memory_entries','memory_pockets','user_portrait','self_portrait','thinking_soil','thinking_soil_history','tools','library','vault','dogtalk_records'].includes(r.module)||(['custom_instructions','memory_entries','memory_pockets','user_portrait','self_portrait','thinking_soil','thinking_soil_history','tools','vault','dogtalk_records'].includes(r.module)&&data.manifest.application_id!==APP)))continue;
             if(data.manifest.workspace==='backend'&&!(r.module==='chat'&&data.manifest.application_id===APP)&&!(r.module==='library'&&r.id.startsWith('library_books:'))&&!['calendar','worldbook','model_profile'].includes(r.module)&&!(data.manifest.application_id===APP&&['memory_entries','memory_pockets','user_portrait','self_portrait','daily','vault','custom_instructions','tools','dogtalk_records'].includes(r.module)))continue;
-            const d=objects.get(r.record_object);if(!d||d.size>1800000)continue;
+            const d=objects.get(r.record_object);
+            if(!d||d.size>1800000){
+              options.push({key:'blocked:'+r.module+':'+r.id,kind:r.module,id:r.id,title:(labels[r.module]||r.module)+' · '+r.id,blocked:'记录超过当前云端恢复容量，保留原归档'});
+              continue;
+            }
             const raw=new Uint8Array(d.size);let at=0;
             for await(const b of data.objectChunks(d)){raw.set(b,at);at+=b.length;}
             const v=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
@@ -117,29 +122,42 @@ export function createV2Transfer({router,toast,chat,storage}){
           }
         }
         if(token!==revision)return;
-        incoming=data;choices=options;selected=options.find(r=>!r.deviceBasic)?.key||'';
+        incoming=data;choices=options;selected=options.find(r=>!r.deviceBasic&&!r.blocked)?.key||'';
         preview=null;result=null;uploaded=false;progress='原件校验完成';
       });
   }
   async function handle(name,target){
     if(!current()||busy)return;
-    if(name==='v2-select'&&incoming&&!preview&&!result){const id=target.dataset.id;if(choices.some(r=>r.key===id))selected=id;return refresh();}
+    if(name==='v2-select'&&incoming&&!preview&&!result){const id=target.dataset.id;if(choices.some(r=>r.key===id&&!r.blocked))selected=id;return refresh();}
     if(name==='v2-back'&&preview&&!result){preview=null;failure='';return refresh();}
-    if(name==='v2-next'&&result){choices=choices.filter(r=>r.key!==selected);selected=choices[0]?.key||'';preview=null;result=null;failure='';return refresh();}
+    if(name==='v2-next'&&result){choices=choices.filter(r=>r.key!==selected);selected=choices.find(r=>!r.blocked)?.key||'';preview=null;result=null;failure='';return refresh();}
     if(name==='v2-clear')return operate(async()=>{await reset();});
     if(name==='v2-preview'&&incoming&&selected&&!result)return operate(async token=>{
       const choice=choices.find(r=>r.key===selected);if(!choice)throw Error('请选择资料');
       if(choice.deviceBasic){
-        if(session)await api.cancelSession(session);
+        // Device settings must not cancel another selected cloud archive.
         session=null;stagedChoice='';stagedManifest=null;uploaded=false;
         preview={scope:'device_basic',count:Object.keys(choice.deviceBasic).length};return;
       }
       if(stagedChoice!==choice.key){
-        if(session)await api.cancelSession(session);
+        // Retain other selections until their explicit cleanup or expiry.
         session=null;stagedChoice='';stagedManifest=null;uploaded=false;
       }
       if(!stagedManifest){stagedManifest=await selectedArchiveManifest(incoming.manifest,choice);stagedChoice=choice.key;}
-      if(!session)session=(await api.createSession()).session.id;
+      if(!session){
+        const kind=choice.kind==='book'?'book':choice.kind==='chat'?'chat':'record';
+        const id=kind==='record'?choice.kind+'/'+choice.id:choice.id;
+        const caps=await api.restoreCapacity(stagedManifest,kind,id);
+        if(!caps.within_known_limits){
+          const labels={group_records:'关联记录数量',group_bytes:'恢复原件总量',record_bytes:'单条记录大小',request_bytes:'恢复请求大小',missing_root:'缺少主记录',missing_group_dependency:'缺少关联记录'};
+          throw Error('当前目标暂不能完整恢复：'+caps.blockers.map(b=>(labels[b.code]||'容量限制')+(b.maximum!=null?' '+b.actual+' / 上限 '+b.maximum:'')).join('；')+'。原始归档请保留，尚未上传。');
+        }
+        progress='容量初检通过 · 仍需校验原件与原子写入预算';
+        if(token!==revision)return;
+        const acquired=(await api.acquireSession(stagedManifest)).session;
+        session=acquired.id;
+        if(acquired.resumed)progress='已找到此前暂存的同一份归档，继续核对原件进度';
+      }
       if(!uploaded){
         progress='本次上传 '+stagedManifest.records.length+' 项 · '+stagedManifest.objects.reduce((n,o)=>n+o.size,0)+' 字节';
         let n=0;
@@ -151,6 +169,24 @@ export function createV2Transfer({router,toast,chat,storage}){
         const p=await api.preflight(session,stagedManifest);if(!p.ready_for_byte_verification)throw Error('云端暂存未到齐');uploaded=true;
       }
       if(token!==revision)return;
+      const descriptors=new Map(stagedManifest.objects.map(o=>[o.object_sha256,o]));
+      let verification=await api.verification(session,stagedManifest);
+      while(!verification.all_objects_verified){
+        if(token!==revision)return;
+        const batch=[];let bytes=0;
+        for(const hash of verification.pending_objects){
+          const size=descriptors.get(hash).size;
+          if(batch.length&&(batch.length>=verification.limits.objects_per_batch||bytes+size>verification.limits.bytes_per_batch))break;
+          batch.push(hash);bytes+=size;
+        }
+        if(!batch.length)throw Error('原件校验未能继续');
+        const prior=verification.verified_objects;
+        verification=await api.verification(session,stagedManifest,batch);
+        if(verification.verified_objects<=prior)throw Error('原件校验进度未确认，请重试');
+        progress='云端原件已校验 '+verification.verified_objects+' / '+verification.total_objects+' 项；尚未恢复';
+        await refresh();
+      }
+      if(token!==revision)return;
       preview=await (choice.kind==='book'?api.restoreBook(session,stagedManifest,choice.id,false):choice.kind==='chat'&&(!choice.local||choice.grouped)?api.restoreChat(session,stagedManifest,choice.id,false):api.restoreRecord(session,stagedManifest,choice.kind,choice.id,false));
     });
     if(name==='v2-commit'&&preview&&!result&&(session||preview.scope==='device_basic'))return operate(async token=>{
@@ -160,6 +196,8 @@ export function createV2Transfer({router,toast,chat,storage}){
         result={scope:'device_basic',count:Object.keys(choice.deviceBasic).length};toast('当前浏览器基本设置已恢复。');return;
       }
       result=await (choice.kind==='book'?api.restoreBook(session,stagedManifest,choice.id,true):choice.kind==='chat'&&(!choice.local||choice.grouped)?api.restoreChat(session,stagedManifest,choice.id,true):api.restoreRecord(session,stagedManifest,choice.kind,choice.id,true));
+      // Successful publication is distinct from best-effort staging cleanup.
+      try{await api.cancelSession(session);session=null;}catch{progress='资料已恢复；暂存清理尚未确认，可手动清理或等待过期。';}
       await chat.refreshFromCoast();toast('已确认恢复所选资料。');
     });
   }

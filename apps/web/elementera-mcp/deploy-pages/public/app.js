@@ -25,7 +25,7 @@ import { createToolroom } from './features/toolroom.js';
 
 const storage = createStorage();
 let toastTimer = 0;
-let serviceWorkerReloading = false;
+let serviceWorkerUpdateNotified = false;
 
 function toast(message, duration = 1800) {
   const root = q('#toastRoot');
@@ -38,16 +38,27 @@ function toast(message, duration = 1800) {
 
 function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return Promise.resolve(null);
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (serviceWorkerReloading) return;
-    serviceWorkerReloading = true;
-    globalThis.location.reload();
-  });
+  const notifyUpdate = () => {
+    if (serviceWorkerUpdateNotified) return;
+    serviceWorkerUpdateNotified = true;
+    toast('新版本已准备好。请先完成并保存当前工作，关闭全部海岸页面后重新打开即可更新。', 8000);
+  };
+  // A worker changing controller must never reload a live draft or generation.
   return navigator.serviceWorker.register('/service-worker.js', { scope: '/' }).then(async (registration) => {
-    await registration.update().catch((error) => console.warn('[service-worker:update]', error));
+    const watch = () => {
+      const installing = registration.installing;
+      if (!installing) return;
+      installing.addEventListener('statechange', () => {
+        if (installing.state === 'installed' && navigator.serviceWorker.controller) notifyUpdate();
+      });
+    };
+    registration.addEventListener('updatefound', watch);
+    if (registration.waiting && navigator.serviceWorker.controller) notifyUpdate();
+    watch();
+    await registration.update().catch(() => console.warn('[service-worker:update]'));
     return registration;
-  }).catch((error) => {
-    console.warn('[service-worker]', error);
+  }).catch(() => {
+    console.warn('[service-worker]');
     return null;
   });
 }
