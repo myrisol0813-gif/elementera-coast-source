@@ -14,7 +14,8 @@ import {getConversation,listConversations} from '../functions/chat-store.js';
 import {saveTreasure,resolveTreasureSource} from '../functions/coast-vault-treasures.js';
 import {readArchiveChat} from '../functions/coast-archive-v2-records.js';
 import {listMediaLibrary} from '../functions/coast-vault-media.js';
-import {ensureChatAttachmentSchema} from '../functions/chat-attachments.js';
+import {ensureChatAttachmentSchema,getChatAttachmentRecord,deleteChatAttachment} from '../functions/chat-attachments.js';
+import {listArchiveAttachments,readArchiveAttachment} from '../functions/coast-archive-v2-media.js';
 import {searchChatMessages} from '../functions/chat-search.js';
 import {createSelectedHistoryClient} from '../elementera-mcp/deploy-pages/public/features/chat/history-selected-client.js';
 import {executeSelectedSingleTextRehearsal} from '../functions/chat-history-single.js';
@@ -794,6 +795,75 @@ try{
     const publishPath=id=>'/api/archive/v2/sessions/'+id+'/segmented-publish/'+replyCv.id;
     const publish=(sid,manifest,confirm=false)=>routeArchiveV2(new Request('https://coast.test'+publishPath(sid),{method:'POST',headers:{Origin:'https://coast.test','Content-Type':'application/json'},body:JSON.stringify({manifest,confirm})}),publicationEnv,{owner:true});
     assert.equal((await publish(session.id,archived,true)).status,409);
+    // Publish an attachment-bearing archive whose original ID already
+    // exists in a live window with different bytes. Neither may overwrite
+    // the other; the original message and its history digest stay intact.
+    await ensureChatAttachmentSchema(db);
+    await sql('INSERT INTO chat_attachments(id,conversation_id,turn_id,kind,name,mime,size,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',linkedMeta.id,replyCv.id,null,'file','live-original.txt','text/plain',1,new Uint8Array([65]),1,1).run();
+    const linkedSession=await createArchiveSession(db);
+    for(const o of [linkedObject,linkedRoot,linkedRecord,media]){
+      await registerArchiveObject(db,linkedSession.id,o.descriptor);
+      for(const [i,chunk] of o.chunks.entries())await putArchiveChunk(db,linkedSession.id,o.descriptor.object_sha256,i,chunk);
+    }
+    const linkedStep=(sid,manifest,cid,action,confirm=false)=>routeArchiveV2(new Request('https://coast.test/api/archive/v2/sessions/'+sid+'/'+action+'/'+cid,{method:'POST',headers:{Origin:'https://coast.test','Content-Type':'application/json'},body:JSON.stringify({manifest,step:true,confirm})}),publicationEnv,{owner:true});
+    const checkedLinked=await linkedStep(linkedSession.id,linkedManifest,replyCv.id,'segmented-verify');assert.equal(checkedLinked.status,200,await checkedLinked.clone().text());
+    const builtLinked=await linkedStep(linkedSession.id,linkedManifest,replyCv.id,'segmented-rebuild');assert.equal(builtLinked.status,200,await builtLinked.clone().text());assert.equal((await builtLinked.json()).isolated_restored,true);
+    const previewLinked=await linkedStep(linkedSession.id,linkedManifest,replyCv.id,'segmented-publish');assert.equal(previewLinked.status,200,await previewLinked.clone().text());assert.equal((await previewLinked.json()).attachments,1);
+    const beforeLinked=(await listConversations(db)).length;
+    await db.prepare("CREATE TRIGGER coast_runtime_archive_attachment_fault BEFORE INSERT ON coast_history_archive_attachment_chunks BEGIN SELECT RAISE(ABORT,'runtime_attachment_publication_fault'); END").run();
+    try{
+      assert.notEqual((await linkedStep(linkedSession.id,linkedManifest,replyCv.id,'segmented-publish',true)).status,200);
+      assert.equal((await listConversations(db)).length,beforeLinked);
+      assert.equal((await sql('SELECT COUNT(*) AS n FROM coast_history_archive_attachments').first()).n,0);
+    }finally{await db.prepare('DROP TRIGGER coast_runtime_archive_attachment_fault').run();}
+    const committedLinked=await linkedStep(linkedSession.id,linkedManifest,replyCv.id,'segmented-publish',true);assert.equal(committedLinked.status,200,await committedLinked.clone().text());
+    const attachmentWindow=(await committedLinked.json()).conversation_id;
+    assert.notEqual(attachmentWindow,replyCv.id);
+    assert.equal((await (await linkedStep(linkedSession.id,linkedManifest,replyCv.id,'segmented-publish',true)).json()).conversation_id,attachmentWindow);
+    await cancelArchiveSession(db,linkedSession.id);
+    const expectedOriginal=new Uint8Array(await new Blob(media.chunks).arrayBuffer());
+    const readAttachment=(cid,id)=>routeChatApi(new Request('https://coast.test/api/chat/attachments/'+encodeURIComponent(id)+'?conversation_id='+encodeURIComponent(cid)),archiveEnv);
+    const archivedFile=await readAttachment(attachmentWindow,linkedMeta.id);assert.equal(archivedFile.status,200,await archivedFile.clone().text());assert.deepEqual(new Uint8Array(await archivedFile.arrayBuffer()),expectedOriginal);
+    const liveFile=await getChatAttachmentRecord(db,replyCv.id,linkedMeta.id);assert.equal(liveFile.name,'live-original.txt');assert.equal(liveFile.size,1);
+    assert.equal((await readAttachment(attachmentWindow,'missing-archive-original')).status,404);
+    await assert.rejects(()=>deleteChatAttachment(db,attachmentWindow,linkedMeta.id),e=>e.type==='archive_window_read_only');
+    await assert.rejects(()=>sql('UPDATE coast_history_archive_attachment_chunks SET data=? WHERE conversation_id=?',new Uint8Array([0]),attachmentWindow).run(),/archive_window_read_only/);
+    await assert.rejects(()=>sql('DELETE FROM coast_history_archive_attachments WHERE conversation_id=?',attachmentWindow).run(),/archive_window_read_only/);
+    const linkedReader=createSegmentedHistoryReader(attachmentWindow,{fetcher:(path,opts)=>routeChatApi(new Request(new URL(path,'https://coast.test'),opts),archiveEnv)});
+    const linkedPage=await linkedReader.page();assert.equal(linkedPage.write_contract,undefined);assert.deepEqual(await linkedReader.turn(linkedPage.turns[0],linkedPage.history_revision),linkedTurn);
+    const inventory=await listArchiveAttachments(db,{limit:100});
+    const sameOriginal=inventory.items.filter(r=>r.id===linkedMeta.id||r.original_id===linkedMeta.id);
+    assert.equal(sameOriginal.length,2);assert.equal(new Set(sameOriginal.map(r=>r.id)).size,2);
+    const linkedHeader=(await readHeader(attachmentWindow)).segmented;
+    assert.equal(linkedHeader.archive_attachment_records.length,1);
+    const linkedZipParts=[],linkedSink={write:async b=>linkedZipParts.push(b.slice()),close:async()=>{},abort:async()=>{linkedZipParts.length=0;}};
+    const attachmentTransport={
+      capabilities:async()=>({manifest_modules:MODULES,record_modules:['chat'],detail_modules:{},segmented_archive_rehearsal:true}),
+      recordPage:async()=>({items:[{id:attachmentWindow}],next_cursor:null}),segmentedChat:readHeader,
+      segmentedReader:cid=>createSegmentedHistoryReader(cid,{fetcher:(path,opts)=>routeChatApi(new Request(new URL(path,'https://coast.test'),opts),archiveEnv)}),
+      chat:async()=>{throw Error('must not use legacy chat');},
+      attachmentPage:async()=>({items:sameOriginal.filter(r=>r.conversation_id===attachmentWindow),next_cursor:null}),
+      attachment:async(cid,id)=>readArchiveAttachment(db,cid,id),attachmentChunk:async(cid,id,d,i)=>(await readArchiveAttachment(db,cid,id)).chunks[i],
+      dogtalkPage:empty,validateManifest:validateArchiveManifest
+    };
+    const missingSink={write:async()=>{},close:async()=>{},abort:async()=>{}};
+    await assert.rejects(()=>collectArchiveV2({sink:missingSink,applicationId:archived.application_id,transport:{...attachmentTransport,attachmentPage:empty}}),/attachment directory incomplete/);
+    const linkedExport=await collectArchiveV2({sink:linkedSink,applicationId:archived.application_id,transport:attachmentTransport});
+    const linkedZip=await openArchiveV2(new Blob(linkedZipParts),validateArchiveManifest);
+    assert.deepEqual(linkedZip.manifest,linkedExport);
+    assert.equal(linkedExport.records.find(r=>r.module==='attachments').id,linkedHeader.archive_attachment_records[0]);
+    assert.equal(linkedExport.records.find(r=>r.module==='attachments').media_objects[0],media.descriptor.object_sha256);
+    const linkedAgainSession=await createArchiveSession(db);
+    for(const d of linkedExport.objects){await registerArchiveObject(db,linkedAgainSession.id,d);let i=0;for await(const chunk of linkedZip.objectChunks(d))await putArchiveChunk(db,linkedAgainSession.id,d.object_sha256,i++,chunk);}
+    for(const action of ['segmented-verify','segmented-rebuild']){
+      const response=await linkedStep(linkedAgainSession.id,linkedExport,attachmentWindow,action);assert.equal(response.status,200,await response.clone().text());
+    }
+    const linkedAgain=await linkedStep(linkedAgainSession.id,linkedExport,attachmentWindow,'segmented-publish',true);assert.equal(linkedAgain.status,200,await linkedAgain.clone().text());
+    const linkedAgainId=(await linkedAgain.json()).conversation_id;assert.notEqual(linkedAgainId,attachmentWindow);
+    await cancelArchiveSession(db,linkedAgainSession.id);
+    const linkedAgainFile=await readAttachment(linkedAgainId,linkedMeta.id);assert.equal(linkedAgainFile.status,200,await linkedAgainFile.clone().text());assert.deepEqual(new Uint8Array(await linkedAgainFile.arrayBuffer()),expectedOriginal);
+    assert.notDeepEqual((await readHeader(linkedAgainId)).segmented.archive_attachment_records,linkedHeader.archive_attachment_records);
+    assert.equal((await getChatAttachmentRecord(db,replyCv.id,linkedMeta.id)).name,'live-original.txt');
     // Separate, deliberately plain synthetic archive derived from the real
     // long-turn object. No original window or user record is modified.
     const rootRecord=archived.records.find(r=>r.module==='chat');
