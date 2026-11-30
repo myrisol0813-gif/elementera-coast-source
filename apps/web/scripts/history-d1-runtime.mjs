@@ -465,6 +465,11 @@ try{
   // Search must inspect the selected head, not the frozen original JSON.
   const searchNew=await searchChatMessages(db,{q:'client original'});
   assert.ok(searchNew.results.some(x=>x.conversation_id===replyCv.id&&x.message_id==='client-u'));
+  const locatedHit=searchNew.results.find(x=>x.conversation_id===replyCv.id&&x.message_id==='client-u');
+  assert.equal(locatedHit.history_source,'d1-segmented-v1');
+  const locatePage=await client.page({revision:locatedHit.history_revision,before:locatedHit.history_position+1,limit:1});
+  assert.equal(locatePage.turns[0].turn_id,locatedHit.turn_id);
+  assert.equal((await client.turn(locatePage.turns[0],locatePage.history_revision)).user.variants[0].id,locatedHit.message_id);
   const searchWake=await searchChatMessages(db,{q:'executor wake delivered'});
   assert.ok(searchWake.results.some(x=>x.conversation_id===replyCv.id&&x.role==='assistant'));
   const searchAssistant=await searchChatMessages(db,{q:'ordinary assistant'});

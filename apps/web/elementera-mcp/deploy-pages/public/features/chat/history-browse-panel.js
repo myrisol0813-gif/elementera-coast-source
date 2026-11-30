@@ -6,7 +6,7 @@ export function createHistoryBrowsePanel({readerFactory=null,clientFactory=creat
   function close(){if(!active)return;const a=active;active=null;a.controller.abort();if(a.dialog.open)a.dialog.close();a.dialog.remove();}
   function el(tag,text,cls){const node=documentRef.createElement(tag);if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;}
   function button(text,action){const b=el('button',text);b.type='button';b.addEventListener('click',action);return b;}
-  async function open(conversationId,title){
+  async function open(conversationId,title,hit=null){
     close();let client=null,storageUnavailable=false;
     if(!readerFactory)try{const storage=storageFactory();if(!storage)throw Error('storage unavailable');client=clientFactory(conversationId,{storage});}catch{storageUnavailable=true;}
     const reader=readerFactory?readerFactory(conversationId):client||clientFactory(conversationId),controller=new AbortController(),signal=controller.signal;
@@ -23,15 +23,18 @@ export function createHistoryBrowsePanel({readerFactory=null,clientFactory=creat
     const alive=()=>active===a&&!signal.aborted;
     function sync(){older.disabled=busy||!page||page.next_before===null;restart.disabled=busy;for(const b of rows.querySelectorAll('button'))b.disabled=busy;for(const b of recoveryRows.querySelectorAll('button'))b.disabled=busy||(b.dataset.retry==='true'&&page?.write_contract?.version!==1);}
     function failure(e){if(alive())status.textContent=e?.type==='history_changed'?'历史已变化，请重新读取最新目录。':'读取失败：'+(e?.message||'校验未通过');}
-    async function show(meta){
+    async function show(meta,target=null){
       if(busy||!page||!alive())return;busy=true;sync();detail.replaceChildren();status.textContent='正在验证第 '+(meta.position+1)+' 轮…';
       try{
         const turn=await reader.turn(meta,page.history_revision,{signal});if(!alive())return;
         detail.append(el('h4','第 '+(meta.position+1)+' 轮 · 全部分支'));
-        const append=(label,v)=>{const card=el('article',undefined,'rikka-preview-row history-browse-message'),body=el('div');body.append(el('strong',label),el('p',typeof v?.content==='string'?v.content:''));const count=Array.isArray(v?.attachments)?v.attachments.length:0;if(count)body.append(el('small','附件引用：'+count+' 项（此处不加载原件）'));card.append(body);detail.append(card);};
+        let located=null;
+        const append=(label,v)=>{const card=el('article',undefined,'rikka-preview-row history-browse-message'),body=el('div');if(target&&v?.id===target.message_id&&v.hidden!==true){card.classList.add('coast-search-target');located=card;}body.append(el('strong',label),el('p',typeof v?.content==='string'?v.content:''));const count=Array.isArray(v?.attachments)?v.attachments.length:0;if(count)body.append(el('small','附件引用：'+count+' 项（此处不加载原件）'));card.append(body);detail.append(card);};
         for(const [i,v] of (turn.user?.variants||[]).entries())append('屋主版本 '+(i+1),v);
         for(const [key,variants] of Object.entries(turn.assistant?.variantsByUserVariant||{}))for(const [i,v] of variants.entries())append('回复分支 '+(Number(key)+1)+' · 版本 '+(i+1),v);
-        status.textContent='本轮校验通过。仅显示已保存正文与附件引用。';
+        if(target&&!located){detail.replaceChildren();status.textContent='原消息已不存在或隐藏，请重新搜索。';return false;}
+        status.textContent=target?'已定位原消息版本；未修改任何分支。':'本轮校验通过。仅显示已保存正文与附件引用。';
+        located?.scrollIntoView?.({block:'center'});return true;
       }catch(e){failure(e);}finally{if(alive()){busy=false;sync();}}
     }
     async function refreshRecovery(){
@@ -65,16 +68,26 @@ export function createHistoryBrowsePanel({readerFactory=null,clientFactory=creat
         }
       }catch(e){if(alive()){recovery.hidden=false;recoveryStatus.textContent='本机待确认记录无法校验，未重发：'+(e?.message||'未知错误');}}
     }
-    async function load(before){
+    async function load(before,revision=null){
       if(busy||!alive())return;busy=true;sync();status.textContent='正在读取目录…';
-      try{const next=await reader.page({limit:20,...(before!==null?{before,revision:page.history_revision}:{}),signal});if(!alive())return;
+      try{const next=await reader.page({limit:20,...(before!==null?{before,revision:revision||page.history_revision}:{}),signal});if(!alive())return;
         page=next;rows.replaceChildren();detail.replaceChildren();
         for(const meta of page.turns)rows.append(button('第 '+(meta.position+1)+' 轮 · '+Math.ceil(meta.byte_length/1024)+' KiB',()=>void show(meta)));
         status.textContent=page.turns.length?'第 '+(page.turns[0].position+1)+'–'+(page.turns.at(-1).position+1)+' 轮，共 '+page.total_turns+' 轮。':'此窗口暂无历史。';
-      }catch(e){failure(e);}finally{if(alive()){await refreshRecovery();if(alive()){busy=false;sync();}}}
+      }catch(e){failure(e);return false;}finally{if(alive()){await refreshRecovery();if(alive()){busy=false;sync();}}}
+      return alive();
     }
     dialog.addEventListener('cancel',e=>{e.preventDefault();close();});dialog.addEventListener('close',()=>{if(active===a)close();});
-    documentRef.body.append(dialog);dialog.showModal();await load(null);
+    documentRef.body.append(dialog);dialog.showModal();
+    if(hit){
+      if(hit.conversation_id!==conversationId||hit.history_source!=='d1-segmented-v1'||!Number.isSafeInteger(hit.history_position)||hit.history_position<0||hit.history_position>=Number.MAX_SAFE_INTEGER||!/^[a-f0-9]{64}$/.test(hit.history_revision||'')||typeof hit.turn_id!=='string'||typeof hit.message_id!=='string'){status.textContent='搜索定位信息无效，请重新搜索。';return false;}
+      if(!await load(hit.history_position+1,hit.history_revision))return false;
+      if(!alive()||page.history_revision!==hit.history_revision){if(alive())status.textContent='历史版本已变化，请重新搜索。';return false;}
+      const meta=page.turns.find(t=>t.position===hit.history_position&&t.turn_id===hit.turn_id);
+      if(!meta){status.textContent='原轮次已不存在，请重新搜索。';return false;}
+      return await show(meta,hit)===true;
+    }
+    return await load(null);
   }
   return {open,close};
 }

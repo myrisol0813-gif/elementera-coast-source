@@ -1,4 +1,4 @@
-import {getWritableHistoryRehearsal,selectedHeadGate} from './chat-history-writable.js';
+import {getWritableHistoryRehearsal,selectedHeadGate,selectedHistoryRevision} from './chat-history-writable.js';
 import {readIncrementalOrdinalPage,readIncrementalTurn} from './chat-history-incremental.js';
 import { ensureChatSchema } from './chat-store.js';
 
@@ -97,6 +97,7 @@ const SEGMENT_SEARCH_MAX_TURNS=1000,SEGMENT_SEARCH_MAX_BYTES=32*1024*1024;
 async function searchSelectedMatches(db,row,query,selection){
   const matches=[];
   if(searchSnippet(row.title,query))matches.push({kind:'conversation',conversation_id:row.id,conversation_title:row.title,room_type:row.room_type,snippet:row.title});
+  const publicRevision=await selectedHistoryRevision(selection);
   let before=null,count=0,bytes=0;
   do{
     const page=await readIncrementalOrdinalPage(db,selection.target_id,{revision:selection.target_revision,before,limit:50});
@@ -104,7 +105,9 @@ async function searchSelectedMatches(db,row,query,selection){
       count++;bytes+=meta.byte_length;
       if(count>SEGMENT_SEARCH_MAX_TURNS||bytes>SEGMENT_SEARCH_MAX_BYTES)throw new ChatSearchError('history_search_capacity','此分段窗口超过单次搜索保护容量（1000轮或32 MiB），未返回不完整结果。',409);
       const {turn}=await readIncrementalTurn(db,selection.target_id,selection.target_revision,meta.turn_id);
+      const first=matches.length;
       addTurnMatches(matches,row,turn,query);
+      for(let i=first;i<matches.length;i++)Object.assign(matches[i],{history_revision:publicRevision,history_position:meta.position,history_source:'d1-segmented-v1'});
     }
     before=page.next_before;
   }while(before!==null);

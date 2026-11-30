@@ -627,6 +627,11 @@ export function createChat({ storage, toast, dogtalk, router }) {
   // rewrite the owner's persisted choice of active variants.
   async function openSearchResult(hit) {
     if (!hit?.conversation_id) return false;
+    if(hit.history_source==='d1-segmented-v1'){
+      const conversation=runtime.conversations.find(c=>c.id===hit.conversation_id);
+      if(!conversation){toast('原窗口已不存在。');return false;}
+      return historyBrowser.open(hit.conversation_id,conversation.title,hit);
+    }
     if (!await loadConversation(hit.conversation_id)) return false;
     if (hit.kind === 'conversation') {
       if (ui.scroller) ui.scroller.scrollTop = 0;
