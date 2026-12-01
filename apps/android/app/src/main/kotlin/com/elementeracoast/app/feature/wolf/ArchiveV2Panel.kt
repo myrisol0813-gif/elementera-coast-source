@@ -182,7 +182,7 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
                             }
                         }
                         if(confirm)committed=true
-                    }catch(e:CancellationException){throw e}catch(e:Exception){failure="操作未完成："+(e.message?.take(160)?:"资料校验或写入失败。")}
+                    }catch(e:CancellationException){throw e}catch(e:Exception){failure=if(localMode)com.elementeracoast.app.core.local.localArchiveRestoreFailure(e,preview!=null) else "操作未完成："+(e.message?.take(160)?:"资料校验或写入失败。")}
                     finally{busy=false}
                 }
             }){Text(if(committed)"关闭并清理暂存" else if(preview!=null)"确认恢复" else if(localMode||chosen?.kind=="appearance")"预览" else "上传并预览")}
