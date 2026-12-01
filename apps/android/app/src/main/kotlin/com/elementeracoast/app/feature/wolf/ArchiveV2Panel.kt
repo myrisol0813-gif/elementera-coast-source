@@ -113,10 +113,11 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
         text={
             Column(Modifier.heightIn(max=440.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
                 Text("来源："+input.manifest.workspace+" · "+input.manifest.records.size+" 项记录")
+                if(localMode) Text("全量迁入建议保留所有可选模块。分项恢复需保留关联窗口及其原件；已有不同内容的画像不会被覆盖。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 input.manifest.modules.forEach { m->
                     val label=v2Labels[m.module]?:m.module
                     if(m.module in available) Row(verticalAlignment=Alignment.CenterVertically){
-                        Checkbox(m.module in selected,enabled=!busy&&preview==null,onCheckedChange={selected=if(it)selected+m.module else selected-m.module});Text("$label · "+m.count)
+                        Checkbox(m.module in selected,enabled=!busy&&preview==null,onCheckedChange={selected=if(it)selected+m.module else selected-m.module;failure=""});Text("$label · "+m.count)
                     } else Text("$label · "+m.count+" · "+if(m.coverage=="unavailable")"未采集" else if(m.module=="chat"&&choices.any { it.kind=="chat" })"可逐窗口恢复" else if(m.module=="library"&&choices.any { it.kind=="book" })"可逐本恢复" else if(choices.any { it.kind==m.module })"可逐项恢复" else "本次不恢复")
                 }
                 if(!localMode&&choices.isNotEmpty()) {

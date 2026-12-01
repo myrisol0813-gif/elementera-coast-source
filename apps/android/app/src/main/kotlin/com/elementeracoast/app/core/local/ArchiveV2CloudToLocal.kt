@@ -22,7 +22,7 @@ internal object ArchiveV2CloudToLocal {
         val dailyRows=mutableListOf<ArchiveV2Daily.Row>()
         for(r in chosen){
             require(r.mediaObjects.isEmpty()&&(r.module in setOf("calendar","daily")||r.dependencies.isEmpty())){"此记录关联目标本机暂不能恢复的资料。"}
-            if(r.module=="chat")require(manifest.records.none { it.module !in allSelected&&"chat/"+r.id in it.dependencies }){"窗口有关联原件、思维壤或其他资料，本机暂不能完整恢复。"}
+            if(r.module=="chat")require(manifest.records.none { it.module !in allSelected&&"chat/"+r.id in it.dependencies }){"聊天关联的归档模块未全部选择；请同时选择关联资料，或取消聊天。"}
             val d=objects.getValue(r.recordObject)
             val raw=Json.parseToJsonElement(stage.verify(d,CoastTransferCodec.MAX_BYTES.toLong()).readBytes().decodeToString(throwOnInvalidSequence=true)).jsonObject
             verifyKeys(raw,setOf("kind","data"));require(r.module=="daily"||raw.string("kind")==r.module)

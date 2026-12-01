@@ -136,7 +136,7 @@ internal object ArchiveV2Knowledge {
             val old=portraits.read(module)
             val same=old!=null&&old.root==document.root&&old.candidates.sortedBy{it.str("id")}==document.candidates&&old.revisions.sortedBy{it.getValue("revision").jsonPrimitive.int}==document.revisions
             val blank=old==null||old.root.str("body").isEmpty()&&old.root.getValue("revision").jsonPrimitive.int==1&&old.root.getValue("write_enabled").jsonPrimitive.int==1&&old.root["created_at"]==old.root["updated_at"]&&old.candidates.isEmpty()&&old.revisions.isEmpty()
-            require(same||blank){"目标画像已有正文或历史，不覆盖。"}
+            require(same||blank){if(module=="user_portrait") "目标用户画像已有不同正文、历史或设置；请取消勾选用户画像，原归档保留。" else "目标自我画像已有不同正文、历史或设置；请取消勾选自我画像，原归档保留。"}
             counts[module]=LocalRestoreCount(if(same)0 else group.size,if(same)group.size else 0,0)
             if(write&&!same)portraits.write(module,document)
         }
