@@ -26,7 +26,9 @@ private val safeRestoreReasons = setOf(
     "记忆关联原窗口缺失或存在内容冲突。",
     "工具历史关联原窗口缺失或存在冲突。"
 )
-internal fun localArchiveRestoreFailure(error:Exception,confirm:Boolean):String {
+internal fun localArchiveRestoreFailure(error:Exception,confirm:Boolean):String = localArchiveFailure(error,if(confirm)"恢复" else "预检")
+internal fun localArchiveExportFailure(error:Exception):String = localArchiveFailure(error,"导出")
+private fun localArchiveFailure(error:Exception,operation:String):String {
     val origin=error.stackTrace.firstOrNull {
         it.className.startsWith("com.elementeracoast.app.core.local.") &&
             it.lineNumber>0 &&
@@ -41,5 +43,5 @@ internal fun localArchiveRestoreFailure(error:Exception,confirm:Boolean):String 
         is IllegalArgumentException -> "资料兼容性或完整性校验未通过"
         else -> "恢复操作异常"
     }
-    return "本机归档"+(if(confirm)"恢复" else "预检")+"未完成："+reason.trimEnd('。')+"。诊断位置 "+location+"。请保留原始归档。"
+    return "本机归档"+operation+"未完成："+reason.trimEnd('。')+"。诊断位置 "+location+"。请保留原始归档。"
 }

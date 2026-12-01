@@ -119,7 +119,12 @@ internal object ArchiveV2Knowledge {
                     val parent=v["conversation_id"]?.jsonPrimitive?.contentOrNull
                     require(parent==null||parent in parents&&parent !in conflictingParents){"记忆关联原窗口缺失或存在内容冲突。"}
                 }
-                counts[module]=LocalRestoreCount(fresh.size,matched.size,matched.count{byId[it.str("id")]!=it})
+                val differences=linkedMapOf<String,Int>()
+                for(v in matched){
+                    val prior=byId.getValue(v.str("id"))
+                    for(key in (prior.keys+v.keys).sorted())if(prior[key]!=v[key])differences[key]=(differences[key]?:0)+1
+                }
+                counts[module]=LocalRestoreCount(fresh.size,matched.size,matched.count{byId[it.str("id")]!=it},conflictFields=differences)
                 return existing+fresh
             }
             val next=LocalMemoryStore.Snapshot(merge("memory_entries",old.entries),merge("memory_pockets",old.pockets))

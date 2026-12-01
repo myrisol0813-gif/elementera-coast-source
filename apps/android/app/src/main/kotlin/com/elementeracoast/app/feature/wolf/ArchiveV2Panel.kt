@@ -78,7 +78,7 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
                     pendingFile=file
                     status="已采集 "+manifest.records.size+" 项"
                     save.launch("elementera-coast-v2-"+DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").format(LocalDateTime.now())+".zip")
-                }catch(e:CancellationException){throw e}catch(e:Exception){busy=false;exportFailure=if(e is com.elementeracoast.app.core.local.ArchiveV2ExportFailure)e.message.orEmpty() else "V2 导出未完成；请检查设备空间或归档校验。";onSnackbar(exportFailure)}
+                }catch(e:CancellationException){throw e}catch(e:Exception){busy=false;exportFailure=if(e is com.elementeracoast.app.core.local.ArchiveV2ExportFailure)e.message.orEmpty() else if(localMode)com.elementeracoast.app.core.local.localArchiveExportFailure(e) else "V2 导出未完成；请检查设备空间或归档校验。";onSnackbar(exportFailure)}
             }
         }
         WolfRow("导出 HTML",if(htmlBusy)"正在导出…" else "离线阅读 ZIP · 解压后打开 index.html"){
@@ -130,6 +130,9 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
                     Text(if(committed)"已确认写入；请重新打开海岸刷新资料及外观。" else "预检通过。只写入所选记录；外观为明确选择后的设置替换，其他记录不覆盖。")
                     if(localMode)p.forEach { (k,v)->if(v is JsonObject){
                         Text((v2Labels[k]?:k)+" · 新增 "+v["ready"]+" · 已有 "+v["existing"]+" · 冲突 "+v["conflicts"])
+                        (v["conflict_fields"] as? JsonObject)?.let { fields ->
+                            Text("冲突字段（仅数量，不含正文）："+fields.entries.joinToString(" · "){(field,count)->"$field $count"},style=MaterialTheme.typography.bodySmall)
+                        }
                         v["archived_only"]?.let{Text("其中 "+it+" 条旧快照仅保留历史原件，不重新关联消息或注入上下文。")}
                     } }
                     else if(p["scope"]?.jsonPrimitive?.contentOrNull=="device_basic_settings")Text("仅替换当前设备的基本设置；背景、字体、账号和供应商密钥不变，不上传。")
