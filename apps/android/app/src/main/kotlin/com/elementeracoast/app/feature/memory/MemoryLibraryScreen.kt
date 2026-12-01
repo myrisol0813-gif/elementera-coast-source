@@ -49,16 +49,7 @@ internal fun MemoryLibraryScreen(
         if(localMode) {
             inventory = try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val store = com.elementeracoast.app.core.local.NativeWorkspace.persistence(context)
-                    val rows = store.readConsistent { com.elementeracoast.app.core.local.LocalMemoryStore(it).snapshot().entries }
-                    fun field(row: kotlinx.serialization.json.JsonObject, key: String) =
-                        (row[key] as? kotlinx.serialization.json.JsonPrimitive)?.content
-                    val live = rows.filter { it["deleted_at"] == kotlinx.serialization.json.JsonNull }
-                    val memory = live.filter { field(it,"entry_type")=="memory" }
-                    val seeds = live.filter { field(it,"entry_type")=="seed" }
-                    fun hidden(list:List<kotlinx.serialization.json.JsonObject>) =
-                        list.count { field(it,"status") !in setOf("active","dormant") }
-                    "本机原始记忆 "+memory.size+" 条（隐藏状态 "+hidden(memory)+" 条） · 种子 "+seeds.size+" 条（隐藏状态 "+hidden(seeds)+" 条）"
+                    com.elementeracoast.app.core.local.NativeWorkspace.memoryInventory(context)
                 }
             } catch(e:kotlinx.coroutines.CancellationException){throw e}
               catch(_:Exception){"本机记录数量核对失败；未修改资料。"}

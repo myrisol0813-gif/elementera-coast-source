@@ -35,9 +35,7 @@ private fun localArchiveFailure(error:Exception,operation:String):String {
             it.className.substringAfterLast('.').matches(Regex("[A-Za-z0-9_$]+")) &&
             it.methodName.matches(Regex("[A-Za-z0-9_$-]+"))
     }
-    val location=origin?.let { it.className.substringAfterLast('.').substringBefore('
-)+"."+it.methodName.substringBefore('
-)+":"+it.lineNumber }?:"unknown"
+    val location=origin?.let { it.className.substringAfterLast('.').substringBefore('$')+"."+it.methodName.substringBefore('$')+":"+it.lineNumber }?:"unknown"
     val reason=if(origin!=null && error is IllegalArgumentException && error.message in safeRestoreReasons) error.message!! else when(error){
         is java.io.IOException -> "文件读取或存储异常"
         is IllegalArgumentException -> "资料兼容性或完整性校验未通过"
