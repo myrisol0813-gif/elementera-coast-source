@@ -8,6 +8,48 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LocalAttachmentArchiveTest {
+    @Test fun cloudIntegrityReceiptIsAcceptedWithoutWeakeningOriginalChecks(){
+        val dir=Files.createTempDirectory("cloud-attachment-integrity").toFile()
+        try{
+            val cid="fixture-chat";val id="attachment1";val data=byteArrayOf(0,1,2,-1,10)
+            val meta=buildJsonObject{put("id",id);put("conversation_id",cid);put("turn_id","turn1");put("kind","file");put("name","original.bin");put("mime","application/octet-stream");put("size",data.size);put("created_at",10L);put("updated_at",20L)}
+            val history=RemoteHistory(conversationId=cid,turns=listOf(RemoteTurn("turn1",user=RemoteUserBranch(variants=listOf(RemoteVariant("user1",attachments=listOf(RemoteAttachment(id=id,type="file",name="original.bin",mime="application/octet-stream",size=data.size.toLong()))))))))
+            val app="com.elementeracoast.source"
+            val stage=ArchiveV2Stage(dir,"verified")
+            fun stageBytes(bytes:ByteArray):ArchiveV2Object{
+                val chunks=listOf(ArchiveV2Chunks.digest(bytes))
+                val d=ArchiveV2Object(bytes.size.toLong(),chunks,ArchiveV2Chunks.fingerprint(bytes.size.toLong(),chunks))
+                stage.stage(d,bytes.inputStream(),LocalAttachmentStore.MAX_BYTES)
+                return d
+            }
+            val original=stageBytes(data)
+            fun manifest(wire:JsonObject,workspace:String="backend"):ArchiveV2Manifest{
+                val record=stageBytes(buildJsonObject{put("kind","attachment");put("data",wire)}.toString().encodeToByteArray())
+                return ArchiveV2Manifest("coast-archive-v2",2,workspace,app,"2026-12-01T00:00:00Z",emptyList(),
+                    listOf(ArchiveV2Record("attachments",id,record.objectSha256,listOf(original.objectSha256),listOf("chat/"+cid))),listOf(record,original))
+            }
+            for(receipt in listOf("sha256_verified","legacy_length_checked")){
+                val wire=JsonObject(meta+("integrity" to JsonPrimitive(receipt)))
+                val items=ArchiveV2Attachments.read(manifest(wire),stage,setOf("attachments"))
+                assertEquals(meta,items.single().metadata)
+                val target=MemoryLocalPersistence()
+                LocalAttachmentStore.checkReference(cid,"turn1",history.turns.single().user.variants.single().attachments.single(),mapOf(id to items.single().metadata))
+                assertEquals(1,ArchiveV2Attachments.apply(items,target,mapOf(cid to history),emptySet(),false).ready)
+                assertTrue(LocalAttachmentStore(target).entries().isEmpty())
+                ArchiveV2Attachments.apply(items,target,mapOf(cid to history),emptySet(),true)
+                val stored=LocalAttachmentStore(target).entries().single()
+                assertEquals(meta,stored.metadata)
+                assertArrayEquals(data,LocalAttachmentStore(target).bytes(stored))
+                assertTrue(runCatching{ArchiveV2Attachments.read(manifest(wire,"local"),stage,setOf("attachments"))}.isFailure)
+                assertTrue(runCatching{ArchiveV2Attachments.read(manifest(JsonObject(wire+("unexpected" to JsonPrimitive(true)))),stage,setOf("attachments"))}.isFailure)
+                assertTrue(runCatching{ArchiveV2Attachments.read(manifest(JsonObject(wire+("size" to JsonPrimitive(99)))),stage,setOf("attachments"))}.isFailure)
+            }
+            assertTrue(runCatching{ArchiveV2Attachments.read(manifest(JsonObject(meta+("integrity" to JsonPrimitive("staging")))),stage,setOf("attachments"))}.isFailure)
+            assertEquals(meta,ArchiveV2Attachments.read(manifest(meta),stage,setOf("attachments")).single().metadata)
+            assertTrue(runCatching{ArchiveV2Attachments.read(manifest(JsonObject(meta-"mime")),stage,setOf("attachments"))}.isFailure)
+        }finally{dir.deleteRecursively()}
+    }
+
     @Test fun attachmentOriginalSurvivesZipAndIsNeverSilentlyOmitted(){
         val dir=Files.createTempDirectory("attachment-v2").toFile()
         try{
