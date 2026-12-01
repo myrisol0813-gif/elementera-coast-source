@@ -42,6 +42,28 @@ internal fun MemoryLibraryScreen(
 ) {
     val state by repository.snapshot.collectAsState()
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val localMode = com.elementeracoast.app.core.local.NativeWorkspace.isLocal
+    var inventory by remember(localMode) { mutableStateOf<String?>(null) }
+    LaunchedEffect(localMode, state.memories, state.seeds) {
+        if(localMode) {
+            inventory = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val store = com.elementeracoast.app.core.local.NativeWorkspace.persistence(context)
+                    val rows = store.readConsistent { com.elementeracoast.app.core.local.LocalMemoryStore(it).snapshot().entries }
+                    fun field(row: kotlinx.serialization.json.JsonObject, key: String) =
+                        (row[key] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                    val live = rows.filter { it["deleted_at"] == kotlinx.serialization.json.JsonNull }
+                    val memory = live.filter { field(it,"entry_type")=="memory" }
+                    val seeds = live.filter { field(it,"entry_type")=="seed" }
+                    fun hidden(list:List<kotlinx.serialization.json.JsonObject>) =
+                        list.count { field(it,"status") !in setOf("active","dormant") }
+                    "本机原始记忆 "+memory.size+" 条（隐藏状态 "+hidden(memory)+" 条） · 种子 "+seeds.size+" 条（隐藏状态 "+hidden(seeds)+" 条）"
+                }
+            } catch(e:kotlinx.coroutines.CancellationException){throw e}
+              catch(_:Exception){"本机记录数量核对失败；未修改资料。"}
+        } else inventory=null
+    }
     var query by remember { mutableStateOf("") }
     var filterKind by remember { mutableStateOf(MemoryFilterKind.Tag) }
     var filterValue by remember { mutableStateOf("") }
@@ -96,13 +118,17 @@ internal fun MemoryLibraryScreen(
         item { MemoryPendingCard(state.pockets.size, onOpenPending) }
         item {
             Text(
-                "记忆库",
+                "记忆库 · 当前显示 ${visible.size} / 已加载 ${state.memories.size} 条",
                 modifier = Modifier.padding(start = 36.dp, end = 36.dp, top = 8.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
         }
+        inventory?.let { summary -> item {
+            Text(summary, modifier=Modifier.padding(horizontal=36.dp),
+                color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.labelSmall)
+        } }
         if (visible.isEmpty()) {
             item {
                 Column(Modifier.padding(horizontal = 28.dp)) {
