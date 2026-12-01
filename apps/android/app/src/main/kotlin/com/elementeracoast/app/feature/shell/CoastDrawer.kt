@@ -368,7 +368,7 @@ internal fun CoastDrawer(
             ) {
                 DrawerEntry(
                     Icons.Default.Palette,
-                    "主题",
+                    "外观",
                     false,
                     subtitle = state.theme.label,
                     onClick = onCycleTheme

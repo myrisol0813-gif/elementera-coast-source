@@ -65,7 +65,9 @@ internal fun Modifier.creamPaperFrame(
     color: Color,
     shape: Shape = CreamPaperStyle.CardShape,
     depth: Dp = CreamPaperStyle.ShadowDepth,
-    pressed: Boolean = false
+    pressed: Boolean = false,
+    outlineColor: Color = CreamPaperStyle.Outline,
+    shadowColor: Color = CreamPaperStyle.Shadow
 ): Modifier {
     val travel = if (pressed) depth / 2 else 0.dp
     return this
@@ -85,20 +87,21 @@ internal fun Modifier.creamPaperFrame(
             onDrawBehind {
                 clipPath(silhouette, clipOp = ClipOp.Difference) {
                     translate(left = horizontal, top = displacement) {
-                        drawOutline(outline, CreamPaperStyle.Shadow.copy(alpha = color.alpha))
+                        drawOutline(outline, shadowColor.copy(alpha = color.alpha))
                     }
                 }
             }
         }
         .background(color, shape)
-        .border(CreamPaperStyle.BorderWidth, CreamPaperStyle.Outline.copy(alpha = color.alpha), shape)
+        .border(CreamPaperStyle.BorderWidth, outlineColor.copy(alpha = color.alpha), shape)
 }
 
 /** Shared shell/settings surfaces retain their existing appearance outside this preset. */
 @Composable
 internal fun Modifier.coastSurfaceBackground(color: Color, shape: Shape): Modifier =
     if (LocalCoastAppearance.current.preset == CoastThemePreset.CreamPaper) {
-        creamPaperFrame(color, shape)
+        creamPaperFrame(color, shape, outlineColor = LocalCoastAppearance.current.palette.border,
+            shadowColor = androidx.compose.ui.graphics.lerp(LocalCoastAppearance.current.palette.surface, LocalCoastAppearance.current.palette.border, .55f))
     } else {
         background(color, shape)
     }
@@ -107,7 +110,8 @@ internal fun Modifier.coastSurfaceBackground(color: Color, shape: Shape): Modifi
 internal fun Modifier.coastPaperHeader(): Modifier =
     if (LocalCoastAppearance.current.preset == CoastThemePreset.CreamPaper) {
         padding(horizontal = 12.dp, vertical = 6.dp)
-            .creamPaperFrame(CreamPaperStyle.Surface)
+            .creamPaperFrame(LocalCoastAppearance.current.palette.surface, outlineColor = LocalCoastAppearance.current.palette.border,
+                shadowColor = androidx.compose.ui.graphics.lerp(LocalCoastAppearance.current.palette.surface, LocalCoastAppearance.current.palette.border, .55f))
             .padding(horizontal = 2.dp, vertical = 4.dp)
     } else {
         this

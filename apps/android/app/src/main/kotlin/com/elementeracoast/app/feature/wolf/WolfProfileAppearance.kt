@@ -27,6 +27,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.elementeracoast.app.ui.theme.SnowLetterVisualSettings
+import com.elementeracoast.app.feature.shell.ThemePalettePanel
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,7 +88,12 @@ internal fun ProfileScreen(
 }
 
 @Composable
-internal fun AppearanceScreen(state: WolfState, store: WolfStore, onSnackbar: (String) -> Unit) {
+internal fun AppearanceScreen(state: WolfState, store: WolfStore, onSnackbar: (String) -> Unit,
+    onTheme: (CoastThemePreset) -> Unit = { store.setTheme(it) },
+    snowLetterVisuals: SnowLetterVisualSettings? = null,
+    onSnowLetterVisualsChange: (SnowLetterVisualSettings) -> Unit = {}
+) {
+    var section by rememberSaveable { mutableStateOf(0) }
     val context = LocalContext.current
     val localFontLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -103,33 +113,44 @@ internal fun AppearanceScreen(state: WolfState, store: WolfStore, onSnackbar: (S
             }
             .onFailure { error -> onSnackbar(error.message ?: "聊天背景导入失败") }
     }
-    LazyColumn(contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
-        item { Text("外观", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) }
-        item {
-            SettingGroup("主题衣柜") {
-                CoastThemePreset.entries.forEach { preset ->
-                    ChoiceRow("${preset.label}｜${preset.tag}", state.appearance.theme == preset) {
-                        store.setTheme(preset)
-                        onSnackbar("主题已切换为${preset.label}")
+    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+        Text("外观", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            listOf("配色", "字体", "气泡与背景").forEachIndexed { index, label ->
+                Surface(
+                    modifier = Modifier.weight(1f).clickable { section = index },
+                    shape = RoundedCornerShape(20.dp),
+                    color = if (section == index) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .55f),
+                    contentColor = if (section == index) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                ) {
+                    Box(Modifier.padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+                        Text(label, style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
         }
-        item {
+        Spacer(Modifier.height(10.dp))
+        androidx.compose.runtime.key(section) {
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (section == 0) item {
+            ThemePalettePanel(state.appearance.theme, onTheme, snowLetterVisuals, onSnowLetterVisualsChange)
+        }
+        if (section == 2) item {
             SettingGroup("用户气泡颜色") {
                 listOf("" to "默认 · 跟随主题", "#eaf0f7" to "冷蓝灰", "#f5e8ee" to "浅粉灰", "#f1ead8" to "淡金灰").forEach { (value, label) ->
                     ChoiceRow(label, state.appearance.userBubbleHex == value) { store.setUserBubble(value) }
                 }
             }
         }
-        item {
-            SettingGroup("重点色") {
-                listOf("" to "默认 · 跟随主题", "#ff6a21" to "橙色", "#f28b2e" to "金色", "#3b82f6" to "蓝色", "#ec4899" to "粉色").forEach { (value, label) ->
+        if (section == 0) item {
+            SettingGroup("重点色 · 按钮与强调") {
+                listOf("" to "默认 · 跟随主题", "#ff6a21" to "橙色", "#f28b2e" to "金色", "#3b82f6" to "蓝色", "#ec4899" to "粉色", "#526c55" to "苔绿", "#926b55" to "冻土棕", "#566681" to "灰蓝").forEach { (value, label) ->
                     ChoiceRow(label, state.appearance.accentHex == value) { store.setAccent(value) }
                 }
             }
         }
-        item {
+        if (section == 2) item {
             SettingGroup("消息底透明度 · 双方消息") {
                 Text(
                     "当前：${(state.appearance.messageSurfaceAlpha * 100).toInt()}%",
@@ -148,7 +169,7 @@ internal fun AppearanceScreen(state: WolfState, store: WolfStore, onSnackbar: (S
                 )
             }
         }
-        item {
+        if (section == 2) item {
             SettingGroup("聊天背景图 · 本机 APK") {
                 if (state.appearance.chatBackgroundImagePath.isNotBlank()) {
                     ChatBackgroundPreview(
@@ -186,7 +207,7 @@ internal fun AppearanceScreen(state: WolfState, store: WolfStore, onSnackbar: (S
                 }
             }
         }
-        item {
+        if (section == 1) item {
             SettingGroup("聊天正文字体 · 双方消息") {
                 CoastFontMode.entries.forEach { mode ->
                     if (mode == CoastFontMode.CustomLocal) {
@@ -235,7 +256,7 @@ internal fun AppearanceScreen(state: WolfState, store: WolfStore, onSnackbar: (S
                 )
             }
         }
-        item {
+        if (section == 1) item {
             SettingGroup("聊天正文字重 · 双方消息") {
                 CoastReadingWeight.entries.forEach { weight ->
                     ChoiceRow(
@@ -250,7 +271,7 @@ internal fun AppearanceScreen(state: WolfState, store: WolfStore, onSnackbar: (S
                 }
             }
         }
-        item {
+        if (section == 2) item {
             SettingGroup("纸页形态") {
                 if (state.appearance.theme == CoastThemePreset.CreamPaper) {
                     Text(
@@ -290,6 +311,8 @@ internal fun AppearanceScreen(state: WolfState, store: WolfStore, onSnackbar: (S
             }
         }
         item { Text("以上都只保存在本机，不接后端。本机字体与背景图只保存于此设备；覆盖安装会保留，卸载或清除数据后需要重新导入。", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
+        }
+        }
     }
 }
 

@@ -23,6 +23,9 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,42 +42,40 @@ import com.elementeracoast.app.ui.theme.palette
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ThemeWardrobeSheet(
-    current: CoastThemePreset,
+    store: com.elementeracoast.app.feature.wolf.WolfStore,
     snowLetterVisuals: SnowLetterVisualSettings = SnowLetterVisualSettings(),
     onSnowLetterVisualsChange: (SnowLetterVisualSettings) -> Unit = {},
     onSelect: (CoastThemePreset) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val state by store.state.collectAsState()
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-            Text("主题衣柜", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            Text(
-                "只换 Native 小身体的衣服。默认主题永远保留。",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall
+        Box(Modifier.fillMaxWidth().heightIn(max = 640.dp)) {
+            com.elementeracoast.app.feature.wolf.AppearanceScreen(
+                state, store, {}, onSelect, snowLetterVisuals, onSnowLetterVisualsChange
             )
-            Spacer(Modifier.height(12.dp))
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(CoastThemePreset.entries, key = { it.name }) { preset ->
-                    ThemePresetBubble(
-                        preset = preset,
-                        selected = preset == current,
-                        onClick = {
-                            onSelect(preset)
-                            if (preset != CoastThemePreset.SnowLetter) onDismiss()
-                        }
-                    )
-                }
-                if (current == CoastThemePreset.SnowLetter) {
-                    item {
-                        SnowLetterDebugPanel(
-                            settings = snowLetterVisuals,
-                            onChange = onSnowLetterVisualsChange
-                        )
-                    }
-                }
-                item { Spacer(Modifier.height(22.dp)) }
-            }
+        }
+    }
+}
+
+@Composable
+internal fun ThemePalettePanel(current: CoastThemePreset, onSelect: (CoastThemePreset) -> Unit,
+    snowLetterVisuals: SnowLetterVisualSettings? = null,
+    onSnowLetterVisualsChange: (SnowLetterVisualSettings) -> Unit = {}
+) {
+    val special = CoastThemePreset.entries.filter { it.name in setOf("SnowLetter", "CreamPaper", "StarryCoast") }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("全局配色", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        CoastThemePreset.entries.filterNot { it in special }.forEach { preset ->
+            ThemePresetBubble(preset, preset == current) { onSelect(preset) }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("特殊主题 · 纸页与气泡", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        special.forEach { preset ->
+            ThemePresetBubble(preset, preset == current) { onSelect(preset) }
+        }
+        if (current == CoastThemePreset.SnowLetter && snowLetterVisuals != null) {
+            SnowLetterDebugPanel(snowLetterVisuals, onSnowLetterVisualsChange)
         }
     }
 }
@@ -139,7 +140,7 @@ private fun SnowLetterDebugPanel(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(Modifier.fillMaxWidth().padding(14.dp)) {
-            Text("雪地来信调试", fontWeight = FontWeight.SemiBold)
+            Text("雪地来信透明度", fontWeight = FontWeight.SemiBold)
             Text(
                 "只调主聊天衣服透明度，不改按钮、导航和数据。",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
