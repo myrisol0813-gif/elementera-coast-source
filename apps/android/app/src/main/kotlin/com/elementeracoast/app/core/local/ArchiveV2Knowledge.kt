@@ -136,7 +136,13 @@ internal object ArchiveV2Knowledge {
             val old=portraits.read(module)
             val same=old!=null&&old.root==document.root&&old.candidates.sortedBy{it.str("id")}==document.candidates&&old.revisions.sortedBy{it.getValue("revision").jsonPrimitive.int}==document.revisions
             val blank=old==null||old.root.str("body").isEmpty()&&old.root.getValue("revision").jsonPrimitive.int==1&&old.root.getValue("write_enabled").jsonPrimitive.int==1&&old.root["created_at"]==old.root["updated_at"]&&old.candidates.isEmpty()&&old.revisions.isEmpty()
-            require(same||blank){"目标画像已有正文或历史，不覆盖。"}
+            if(!same&&!blank){
+                // Keep the full existing document, including permissions and evidence.
+                // Preview identifies the conflict instead of hiding later module checks.
+                require(!write){"目标画像已有正文、历史或非初始设置，不覆盖。"}
+                counts[module]=LocalRestoreCount(0,group.size,group.size)
+                continue
+            }
             counts[module]=LocalRestoreCount(if(same)0 else group.size,if(same)group.size else 0,0)
             if(write&&!same)portraits.write(module,document)
         }

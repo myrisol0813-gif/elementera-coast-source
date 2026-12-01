@@ -97,6 +97,7 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
     legacyUri?.let { uri -> TransferPanel(archive,localMode,allowed,onSnackbar,uri){legacyUri=null} }
     val input=incoming?:return
     val available=operations.localModules(input.manifest)
+    val portraitConflicts=if(localMode)listOf("user_portrait","self_portrait").filter { key -> ((preview?.get(key) as? JsonObject)?.get("conflicts")?.jsonPrimitive?.intOrNull?:0)>0 } else emptyList()
     fun dismiss(){
         busy=true
         scope.launch {
@@ -113,10 +114,11 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
         text={
             Column(Modifier.heightIn(max=440.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
                 Text("来源："+input.manifest.workspace+" · "+input.manifest.records.size+" 项记录")
+                if(localMode)Text("聊天、附件、思维壤及其关联资料需一起选择；独立恢复日常或聊天组织时，所属原窗口必须已存在且无冲突。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 input.manifest.modules.forEach { m->
                     val label=v2Labels[m.module]?:m.module
                     if(m.module in available) Row(verticalAlignment=Alignment.CenterVertically){
-                        Checkbox(m.module in selected,enabled=!busy&&preview==null,onCheckedChange={selected=if(it)selected+m.module else selected-m.module});Text("$label · "+m.count)
+                        Checkbox(m.module in selected,enabled=!busy&&preview==null,onCheckedChange={selected=if(it)selected+m.module else selected-m.module;failure=""});Text("$label · "+m.count)
                     } else Text("$label · "+m.count+" · "+if(m.coverage=="unavailable")"未采集" else if(m.module=="chat"&&choices.any { it.kind=="chat" })"可逐窗口恢复" else if(m.module=="library"&&choices.any { it.kind=="book" })"可逐本恢复" else if(choices.any { it.kind==m.module })"可逐项恢复" else "本次不恢复")
                 }
                 if(!localMode&&choices.isNotEmpty()) {
@@ -126,7 +128,7 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
                     }}
                 }
                 preview?.let { p->
-                    Text(if(committed)"已确认写入；请重新打开海岸刷新资料及外观。" else "预检通过。只写入所选记录；外观为明确选择后的设置替换，其他记录不覆盖。")
+                    Text(if(committed)"已确认写入；请重新打开海岸刷新资料及外观。" else if(portraitConflicts.isNotEmpty())"预检发现画像冲突：请返回选择，取消勾选"+portraitConflicts.joinToString("、"){v2Labels[it]?:it}+"后重新预览。现有画像与原归档均保留，不覆盖。" else "预检通过。只写入所选记录；外观为明确选择后的设置替换，其他记录不覆盖。")
                     if(localMode)p.forEach { (k,v)->if(v is JsonObject){
                         Text((v2Labels[k]?:k)+" · 新增 "+v["ready"]+" · 已有 "+v["existing"]+" · 冲突 "+v["conflicts"])
                         v["archived_only"]?.let{Text("其中 "+it+" 条旧快照仅保留历史原件，不重新关联消息或注入上下文。")}
@@ -143,7 +145,7 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
             }
         },
         confirmButton={
-            TextButton(enabled=!busy&&(committed||allowed&&(if(localMode)selected.isNotEmpty() else chosen?.let{it.blocked==null}==true)),onClick={
+            TextButton(enabled=!busy&&(committed||allowed&&(if(localMode)selected.isNotEmpty()&&portraitConflicts.isEmpty() else chosen?.let{it.blocked==null}==true)),onClick={
                 if(committed){dismiss();return@TextButton}
                 busy=true;failure=""
                 scope.launch{
