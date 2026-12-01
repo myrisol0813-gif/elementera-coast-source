@@ -29,11 +29,13 @@ class RoomTypeContractTest {
     @Test
     fun nativeThemeContractKeepsDefaultAndWardrobePresets() {
         assertEquals(CoastThemePreset.CoastDefault, CoastThemePreset.entries.first())
-        assertEquals(14, CoastThemePreset.entries.size)
+        assertEquals(16, CoastThemePreset.entries.size)
         assertEquals("默认主题", CoastThemePreset.CoastDefault.label)
         assertTrue(CoastThemePreset.entries.any { it == CoastThemePreset.DeepBlueGold })
         assertTrue(CoastThemePreset.entries.any { it == CoastThemePreset.SnowLetter })
         assertTrue(CoastThemePreset.entries.any { it == CoastThemePreset.PurpleDreamTide })
         assertTrue(CoastThemePreset.entries.any { it == CoastThemePreset.CreamPaper })
+        assertTrue(CoastThemePreset.entries.any { it == CoastThemePreset.Tundra })
+        assertTrue(CoastThemePreset.entries.any { it == CoastThemePreset.Automatic })
     }
 }
