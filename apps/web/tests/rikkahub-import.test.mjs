@@ -112,7 +112,7 @@ const longImport=await importRikkaHubConversation(db,{...payload,source_window_i
 const longSaved=(await readConversationState(db,longImport.conversation_id)).turns[0].user.variants[0];
 assert.equal(longSaved.content,longText);assert.equal(longSaved.created_at,precise);
 await deleteConversation(db,longImport.conversation_id);
-await assert.rejects(importRikkaHubConversation(db,{...payload,source_window_id:'oversize',messages:[{...payload.messages[0],content:'长'.repeat(510000)}]}),e=>e.type==='rikkahub_state_limit');
+await assert.rejects(importRikkaHubConversation(db,{...payload,source_window_id:'oversize',messages:[{...payload.messages[0],content:'长'.repeat(610000)}]}),e=>e.type==='history_capacity'&&e.status===413);
 await assert.rejects(importRikkaHubConversation(db,{...payload,source_window_id:'missing-attachment',messages:[{...payload.messages[0],attachments:[{id:'missing'}]}]}),e=>e.type==='rikkahub_attachment_missing');
 assert.equal((await listConversations(db)).length,1);
 await deleteConversation(db,imported.conversation_id);

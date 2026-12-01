@@ -52,7 +52,7 @@ internal object LocalBackupArchive {
         val cache = RemoteCacheStore(stable, strictReads = true)
         val data = LocalBackupPayload(applicationId, now.toString(),
             cache.conversations().map { c ->
-                LocalBackupConversation(c, cache.history(c.id) ?: error("聊天历史缺失，未生成不完整的备份。"))
+                LocalBackupConversation(c, (cache.history(c.id) ?: error("聊天历史缺失，未生成不完整的备份。")).copy(historyRevision=null))
             }, cache.profile(), cache.dailyProfile(), cache.dailyMoments(), cache.dailyDiaries(),
             LocalCalendarStore(stable).snapshot())
         validate(data)

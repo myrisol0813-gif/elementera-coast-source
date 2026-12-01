@@ -67,6 +67,8 @@ fun ChatWindow(
     onComposerDraftChange: (String) -> Unit,
     onSend: (String) -> Unit,
     onSendImage: (String) -> Unit = {},
+    onExportRecovery: suspend (String, suspend (String)->Unit)->Unit = {_,_->},
+    onResumeRecovery: (String)->Unit = {},
     onStop: () -> Unit,
     onMessageAction: (MessageAction) -> Unit,
     onOpenActionLog: (Set<String>) -> Unit,
@@ -90,6 +92,19 @@ fun ChatWindow(
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val attachmentScope = rememberCoroutineScope()
+    var recoveryExportId by rememberSaveable { mutableStateOf("") }
+    var confirmRecovery by remember(state.activeConversationId) { mutableStateOf(false) }
+    val recoveryPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")){uri->
+        val cid=recoveryExportId
+        recoveryExportId=""
+        if(uri!=null&&cid.isNotBlank())attachmentScope.launch{
+            onExportRecovery(cid){body->
+                withContext(Dispatchers.IO){
+                    requireNotNull(context.contentResolver.openOutputStream(uri,"wt")).use{it.write(body.toByteArray(Charsets.UTF_8));it.flush()}
+                }
+            }
+        }
+    }
     val sideRooms = remember(context.applicationContext) { SideRoomsRepository.production(context.applicationContext) }
     val voicePlayer = remember(context.applicationContext) { PrivateClipPlayer(context.applicationContext) }
     var voiceClips by remember(state.activeConversationId) { mutableStateOf<List<VoiceClip>>(emptyList()) }
@@ -145,8 +160,13 @@ fun ChatWindow(
 
     fun acceptPickedUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
+        val remaining = (12 - state.pendingAttachments.size).coerceAtLeast(0)
+        if (uris.size > remaining) {
+            onPlaceholder("每轮最多 12 个附件，当前还可添加 ${remaining} 个；本次未添加，请重新选择。单个文件最多 8 MiB。")
+            return
+        }
         attachmentScope.launch {
-            uris.take(12).forEach { uri ->
+            uris.forEach { uri ->
                 when (val picked = readPickedAttachment(context, uri)) {
                     is PickedAttachmentResult.Ready -> onUploadAttachment(
                         picked.name,
@@ -267,6 +287,41 @@ fun ChatWindow(
             if (state.backgroundGeneration) {
                 androidx.compose.material3.Text("另一个窗口正在生成或整理；可以先写草稿。", style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
             }
+            if(!state.localMode && state.activeConversationId.isNotBlank()) state.onlineHistoryWarning?.let { warning ->
+                androidx.compose.material3.Text(warning, style=androidx.compose.material3.MaterialTheme.typography.bodySmall, modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
+            }
+            state.historyRecovery?.let{notice->
+                androidx.compose.material3.Surface(
+                    color=androidx.compose.material3.MaterialTheme.colorScheme.surfaceVariant,
+                    shape=androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+                    modifier=Modifier.padding(horizontal=12.dp,vertical=6.dp)
+                ){
+                    Column(Modifier.padding(12.dp)){
+                        androidx.compose.material3.Text("聊天保存提醒",style=androidx.compose.material3.MaterialTheme.typography.titleSmall)
+                        androidx.compose.material3.Text(notice,style=androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                        androidx.compose.material3.TextButton(
+                            enabled=!state.isStreaming&&!state.isFinalizing&&!state.backgroundGeneration&&!state.historyLoading&&recoveryExportId.isBlank(),
+                            onClick={recoveryExportId=state.activeConversationId;recoveryPicker.launch("coast-chat-recovery.json")}
+                        ){androidx.compose.material3.Text("下载聊天备份")}
+                        androidx.compose.material3.TextButton(
+                            enabled=state.historyRecoveryExported&&!state.isStreaming&&!state.isFinalizing&&!state.backgroundGeneration&&!state.historyLoading,
+                            onClick={confirmRecovery=true}
+                        ){androidx.compose.material3.Text("返回已保存的聊天")}
+                    }
+                }
+            }
+            if(confirmRecovery&&state.historyRecovery!=null){
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest={confirmRecovery=false},
+                    title={androidx.compose.material3.Text("返回已保存的聊天？")},
+                    text={androidx.compose.material3.Text("请确认聊天备份可以打开。继续后会移除这次的暂存记录，重新读取已保存的聊天。未保存成功的内容不会自动补回，也不会重新发送消息。")},
+                    confirmButton={androidx.compose.material3.TextButton(onClick={confirmRecovery=false;onResumeRecovery(state.activeConversationId)}){androidx.compose.material3.Text("返回已保存的聊天")}},
+                    dismissButton={androidx.compose.material3.TextButton(onClick={confirmRecovery=false}){androidx.compose.material3.Text("暂不返回")}}
+                )
+            }
+            if (state.pendingAttachments.isNotEmpty()) {
+                androidx.compose.material3.Text("每轮最多 12 个附件 · 单个 8 MiB"+if(state.localMode)"" else " · 在线单次请求 10 MiB（含编码与协议开销）", style=androidx.compose.material3.MaterialTheme.typography.labelSmall, color=androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant, modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
+            }
             HorizontalDivider(color = androidx.compose.material3.MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f))
             CoastComposer(
                 conversationId = state.activeConversationId,
@@ -277,7 +332,7 @@ fun ChatWindow(
                 previewSource = attachmentPreviewSource,
                 isStreaming = state.isStreaming,
                 isFinalizing = state.isFinalizing,
-                enabled = !state.historyLoading,
+                enabled = !state.historyLoading && state.historyRecovery==null,
                 drawerOpen = drawerOpen,
                 onToggleDrawer = { drawerOpen = !drawerOpen },
                 onPickImage = { imagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp")) },
@@ -419,13 +474,13 @@ private suspend fun readPickedAttachment(
             }
         }
         if (declaredSize > 8L * 1024L * 1024L) {
-            return@withContext PickedAttachmentResult.Failed("${name} 超过当前 8 MB 上传上限。")
+            return@withContext PickedAttachmentResult.Failed("${name} 超过当前 8 MiB 上传上限。")
         }
         val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
             ?: return@withContext PickedAttachmentResult.Failed("${name} 无法读取。")
         if (bytes.isEmpty()) return@withContext PickedAttachmentResult.Failed("${name} 是空文件。")
         if (bytes.size > 8 * 1024 * 1024) {
-            return@withContext PickedAttachmentResult.Failed("${name} 超过当前 8 MB 上传上限。")
+            return@withContext PickedAttachmentResult.Failed("${name} 超过当前 8 MiB 上传上限。")
         }
         PickedAttachmentResult.Ready(
             name = name.take(180),

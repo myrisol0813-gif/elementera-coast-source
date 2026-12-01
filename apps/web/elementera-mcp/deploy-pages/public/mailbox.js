@@ -28,6 +28,7 @@ function emptyMemory(visitorId = '') {
 const state = {
   visitor: null,
   messages: [],
+  nextCursor: null,
   status: null,
   memory: emptyMemory(),
   loading: false,
@@ -108,7 +109,7 @@ function thoughtSoilEntry() {
   return `<div class="thought-soil-row"><button class="thought-soil-entry" type="button" data-panel="soil">整理当前对话的纸条 · ${Math.min(afterthoughts.length, 7)} 条余思 <span aria-hidden="true">›</span></button></div>`;
 }
 
-function renderMessages() {
+function renderMessages({preservePosition=false}={}) {
   const root = q('#mailboxMessages');
   if (!root) return;
   if (!state.messages.length) {
@@ -116,7 +117,10 @@ function renderMessages() {
     return;
   }
   const latestModelPartnerMessage = [...state.messages].reverse().find((message) => message.role === 'model_partner');
-  root.innerHTML = state.messages.map((message) => {
+  const scroller=q('#mailboxMessageScroller');
+  const priorHeight=scroller?.scrollHeight||0,priorTop=scroller?.scrollTop||0;
+  const older=state.nextCursor?'<button class="feature-row" type="button" data-mailbox-action="older">加载更早的来信</button>':'';
+  root.innerHTML = older+state.messages.map((message) => {
     const body = message.role === 'visitor'
       ? visitorMessage(message)
       : message.role === 'model_partner'
@@ -126,7 +130,7 @@ function renderMessages() {
   }).join('');
   requestAnimationFrame(() => {
     const scroller = q('#mailboxMessageScroller');
-    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    if (scroller) scroller.scrollTop = preservePosition ? priorTop+scroller.scrollHeight-priorHeight : scroller.scrollHeight;
   });
 }
 
@@ -191,6 +195,7 @@ async function refreshMailbox({ announce = false } = {}) {
       requestJson(API.mailboxMemory),
     ]);
     state.messages = messages.messages || [];
+    state.nextCursor = messages.next_cursor || null;
     state.status = status;
     state.memory = normalizeMemory(memory.memory);
     renderMessages();
@@ -202,6 +207,19 @@ async function refreshMailbox({ announce = false } = {}) {
     state.loading = false;
     if (refreshButton) refreshButton.disabled = false;
   }
+}
+
+async function loadOlderMessages(){
+  if(state.loading||!state.nextCursor)return;
+  state.loading=true;
+  try{
+    const data=await requestJson(API.mailboxMessages+'?before='+encodeURIComponent(state.nextCursor));
+    const existing=new Set(state.messages.map(m=>m.id));
+    state.messages=[...(data.messages||[]).filter(m=>!existing.has(m.id)),...state.messages];
+    state.nextCursor=data.next_cursor||null;
+    renderMessages({preservePosition:true});
+  }catch(error){if(!handleSessionError(error))toast('更早的来信暂时没有同步，请重试。');}
+  finally{state.loading=false;}
 }
 
 async function sendMessage() {
@@ -538,6 +556,7 @@ q('#mailboxApp')?.addEventListener('click', (event) => {
   if (!actionButtonNode) return;
   const message = actionButtonNode.closest('[data-message-id]');
   const action = actionButtonNode.dataset.mailboxAction;
+  if(action==='older'){loadOlderMessages();return;}
   if (action === 'edit') editMessage(message?.dataset.messageId);
   if (action === 'copy') copyMessage(message?.dataset.messageId);
   if (action === 'delete') deleteMessage(message?.dataset.messageId);

@@ -16,7 +16,8 @@ class CoastApiException(
     val type: String,
     override val message: String,
     val status: Int = 0,
-    cause: Throwable? = null
+    cause: Throwable? = null,
+    val requestReference: String? = null
 ) : Exception(message, cause)
 
 internal fun coastErrorKind(status: Int, type: String): CoastApiErrorKind = when {

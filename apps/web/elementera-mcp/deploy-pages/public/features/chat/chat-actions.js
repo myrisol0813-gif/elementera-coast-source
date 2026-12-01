@@ -10,6 +10,7 @@ import {
 } from '../chat-state.js';
 
 export function createChatActions({
+  recoverHistory,
   runtime,
   ui,
   toast,
@@ -95,6 +96,8 @@ export function createChatActions({
 
   async function handleAction(name, target) {
     const conversationId = target.dataset.id;
+    if(name==='recovery-export'||name==='recovery-resume')return recoverHistory?.(name);
+    if(runtime.historyConflicts?.has(runtime.currentId)&&['composer-primary','generate-image','edit-user','delete-user','delete-assistant','regenerate','switch-variant','like','favorite'].includes(name))return toast('请先处理聊天保存提示，再继续聊天。');
     if (name.startsWith('project-')) return projectAction?.(name,target);
     if (name.startsWith('partition-')) return partitionAction?.(name, target);
     if (name.startsWith('window-')) return windowSettings?.handleAction?.(name, target);

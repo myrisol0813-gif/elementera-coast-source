@@ -1,3 +1,4 @@
+import { D1Database } from './d1-helper.mjs';
 import assert from 'node:assert/strict';
 import { handleLogin, unauthorized, verifySession } from '../functions/auth.js';
 import { onRequest } from '../functions/_middleware.js';
@@ -21,6 +22,7 @@ const encoder = new TextEncoder();
 const digest = await crypto.subtle.digest('SHA-256', encoder.encode('coast-password'));
 const passwordHash = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 const env = {
+  COAST_CHAT_DB: new D1Database(),
   COAST_PASSWORD_HASH: passwordHash,
   COAST_SESSION_SECRET: '0123456789abcdef0123456789abcdef',
 };
@@ -62,6 +64,23 @@ assert.equal(safeLogLines.length, 2);
 assert.ok(safeLogLines.every((line) => line.includes('mailbox_failed')));
 assert.ok(safeLogLines.every((line) => !line.includes('访客正文')));
 assert.ok(safeLogLines.every((line) => !line.includes('sealed')));
+// ASCII conversation text and token-shaped secrets are still private data.
+const injectedLogs=[];
+const originalWarn=console.warn;
+try{
+  console.warn=(...args)=>injectedLogs.push(args.join(' '));
+  safeLogError('PrivateConversationScope',Object.assign(new Error('PrivateConversationSentence'),{
+    name:'PrivateErrorName',type:'PrivateConversationType',code:'sk-private-key-fixture',
+    failureCode:'SecretMessageCode',status:503,details:{prompt:'PrivatePrompt'}
+  }),{reference:'PrivateMessageId',operation:'PrivateOperation',level:'warn'});
+  safeLogError('chat-api',Object.assign(new Error('PrivateConversationSentence'),{type:'history_changed',status:409}),
+    {reference:'abc01234',operation:'contextual',level:'warn'});
+}finally{console.warn=originalWarn;}
+assert.equal(injectedLogs.length,2);
+assert.equal(injectedLogs[0],'[coast-error] {"name":"Error","status":503}');
+assert.equal(injectedLogs[1],'[chat-api:abc01234] {"name":"Error","type":"history_changed","status":409,"operation":"contextual"}');
+assert.ok(injectedLogs.every(line=>!/Private|sk-private|SecretMessage/.test(line)));
+
 assert.equal(unexpected.status, 500);
 assert.match((await unexpected.json()).error.message, /^访客信箱操作失败（[a-f0-9]{8}）。$/);
 
@@ -79,7 +98,7 @@ assert.match(cookie, /Max-Age=315360000/, 'new owner login persists until explic
 
 const token = cookie.split(';')[0];
 const session = await verifySession(new Request('https://coast.test/', { headers: { Cookie: token } }), env);
-assert.equal(session.v, 2);
+assert.equal(session.v, 3);
 assert.equal(session.persistence, 'until_logout');
 assert.equal(Object.hasOwn(session, 'exp'), false, 'persistent owner sessions do not carry an automatic expiry timestamp');
 
@@ -471,3 +490,111 @@ assert.equal(missing.reply_sequence_receipt.continue_requested,false);
 globalThis.fetch = originalFetch;
 
 console.log('backend: ok');
+
+{
+  const {logApiDiagnostic}=await import('../elementera-mcp/deploy-pages/public/core/api.js');
+  const calls=[],warn=console.warn;
+  try{
+    console.warn=(...args)=>calls.push(args);
+    logApiDiagnostic('memory:soil-auto',{type:'SecretPrivateMessage',message:'PrivateFixture',details:{body:'HiddenFixture'},status:502});
+  }finally{console.warn=warn;}
+  assert.deepEqual(calls,[['[memory:soil-auto]',{type:'request_failed',status:502}]]);
+}
+
+{
+  const {readBoundedBytes}=await import('../functions/http.js');
+  const url='https://coast.test/fixture';
+  const req=(body,headers={})=>new Request(url,{method:'POST',body,headers,...(body instanceof ReadableStream?{duplex:'half'}:{})});
+  assert.deepEqual(await readBoundedBytes(req(Uint8Array.of(1,2,3)),3),Uint8Array.of(1,2,3));
+  let cancelled=false;
+  const stream=new ReadableStream({start(c){c.enqueue(Uint8Array.of(1,2));c.enqueue(Uint8Array.of(3,4));},cancel(){cancelled=true;}});
+  await assert.rejects(()=>readBoundedBytes(req(stream,{'Content-Length':'1'}),3),e=>e.message==='body_too_large');
+  assert.equal(cancelled,true);
+  await assert.rejects(()=>readBoundedBytes(req('x',{'Content-Length':'100'}),3),e=>e.message==='body_too_large');
+  await assert.rejects(()=>readBoundedBytes(req('x',{'Content-Length':'invalid'}),3),e=>e.message==='invalid_content_length');
+}
+
+{
+  const {handleLogout}=await import('../functions/auth.js');
+  const authEnv={...env,COAST_CHAT_DB:new D1Database()};
+  const loginWith=(password,e=authEnv)=>handleLogin(new Request('https://coast.test/login',{method:'POST',headers:{Origin:'https://coast.test'},body:new URLSearchParams({password})}),e);
+  const getCookie=async(password,e)=>{const response=await loginWith(password,e);assert.equal(response.status,302);return response.headers.get('set-cookie').split(';')[0];};
+  const request=(cookie,path='/api/session',headers={})=>new Request('https://coast.test'+path,{headers:{Cookie:cookie,...headers}});
+  const first=await getCookie('coast-password'),second=await getCookie('coast-password');
+  assert.notEqual(first,second,'each login has a distinct session');
+  assert.equal((await verifySession(request(first),authEnv)).persistence,'until_logout');
+  assert.equal((await verifySession(request(second),authEnv)).persistence,'until_logout');
+  const denied=await handleLogout(request(first,'/logout',{'Sec-Fetch-Site':'cross-site'}),authEnv);
+  assert.equal(denied.status,403);
+  assert.ok(await verifySession(request(first),authEnv));
+  const loggedOut=await onRequest({request:request(first,'/logout'),env:authEnv,next:async()=>{throw Error('unexpected route');}});
+  assert.equal(loggedOut.status,302);assert.match(loggedOut.headers.get('set-cookie'),/Max-Age=0/);
+  assert.equal(await verifySession(request(first),authEnv),null,'replayed cookie is revoked');
+  assert.ok(await verifySession(request(second),authEnv),'another device stays logged in');
+  const unavailable=await onRequest({request:request(second),env:{...authEnv,COAST_CHAT_DB:null},next:async()=>{throw Error('unexpected route');}});
+  assert.equal(unavailable.status,503,'storage outage is not invalid authentication');
+  const newHash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('changed-password'))),x=>x.toString(16).padStart(2,'0')).join('');
+  const changed={...authEnv,COAST_PASSWORD_HASH:newHash};
+  assert.equal(await verifySession(request(second),changed),null);
+  const third=await getCookie('changed-password',changed);
+  assert.ok(await verifySession(request(third),changed));
+  assert.equal(await verifySession(request(second),authEnv),null,'observed password rotation cannot restore a prior epoch');
+  assert.equal(await verifySession(request(third),authEnv),null);
+}
+
+{
+  const authEnv={...env,COAST_CHAT_DB:new D1Database()};
+  const login=async()=>{const r=await handleLogin(new Request('https://coast.test/login',{method:'POST',headers:{Origin:'https://coast.test'},body:new URLSearchParams({password:'coast-password'})}),authEnv);assert.equal(r.status,302);return r.headers.get('set-cookie').split(';')[0];};
+  const post=(path,cookie,body,origin='https://coast.test')=>onRequest({request:new Request('https://coast.test'+path,{method:'POST',headers:{Cookie:cookie,Origin:origin,Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify(body)}),env:authEnv,next:async()=>{throw Error('unexpected route');}});
+  const check=cookie=>verifySession(new Request('https://coast.test/',{headers:{Cookie:cookie}}),authEnv);
+  const a=await login(),b=await login();
+  const one=await post('/logout',a,{});
+  assert.equal(one.status,200);assert.equal((await one.json()).logged_out,true);assert.match(one.headers.get('set-cookie'),/Max-Age=0/);
+  assert.equal(await check(a),null);assert.ok(await check(b));
+  const c=await login();
+  assert.equal((await post('/api/session/revoke-all',b,{confirm:true,password:'wrong'})).status,403);
+  assert.equal((await post('/api/session/revoke-all',b,{confirm:false,password:'coast-password'})).status,400);
+  assert.equal((await post('/api/session/revoke-all',b,{confirm:true,password:'coast-password'},'https://evil.test')).status,403);
+  assert.ok(await check(b));assert.ok(await check(c));
+  const all=await post('/api/session/revoke-all',b,{confirm:true,password:'coast-password'});
+  assert.equal(all.status,200);assert.equal((await all.json()).all_devices,true);assert.match(all.headers.get('set-cookie'),/Max-Age=0/);
+  assert.equal(await check(b),null);assert.equal(await check(c),null);
+  assert.ok(await check(await login()));
+}
+
+
+{
+  const {reserveLoginAttempt,turnstileConfig,verifyLoginChallenge,LOGIN_RATE_LIMITS}=await import('../functions/login-guard.js');
+  const e={...env,COAST_CHAT_DB:new D1Database()};
+  const make=(ip)=>new Request('https://coast.test/login',{headers:{'CF-Connecting-IP':ip}});
+  const now=600000;
+  for(let i=0;i<LOGIN_RATE_LIMITS.per_client;i++)assert.equal((await reserveLoginAttempt(make('192.0.2.1'),e,{now})).allowed,true);
+  const limited=await reserveLoginAttempt(make('192.0.2.1'),e,{now});
+  assert.equal(limited.allowed,false);assert.equal(limited.retryAfter,300);
+  assert.equal((await reserveLoginAttempt(make('192.0.2.2'),e,{now})).allowed,true);
+  assert.equal((await reserveLoginAttempt(make('192.0.2.1'),e,{now:now+300000})).allowed,true);
+  assert.equal((await reserveLoginAttempt(make('192.0.2.1'),e,{now,scope:'revoke-all'})).allowed,true);
+  assert.ok(e.COAST_CHAT_DB.database.prepare('SELECT subject FROM coast_login_attempts').all().every(r=>r.subject==='global'||/^[a-f0-9]{64}$/.test(r.subject)));
+  const flood={...env,COAST_CHAT_DB:new D1Database()};
+  for(let i=0;i<LOGIN_RATE_LIMITS.global;i++)assert.equal((await reserveLoginAttempt(make('192.0.2.'+(i+1)),flood,{now})).allowed,true);
+  assert.equal((await reserveLoginAttempt(make('192.0.2.100'),flood,{now})).allowed,false);
+  const cfg=turnstileConfig({COAST_TURNSTILE_ENABLED:'true',COAST_TURNSTILE_SITE_KEY:'fixture-public',COAST_TURNSTILE_SECRET_KEY:'fixture-private',COAST_TURNSTILE_HOSTNAME:'coast.test'});
+  assert.equal(turnstileConfig({}).enabled,false);
+  assert.throws(()=>turnstileConfig({COAST_TURNSTILE_ENABLED:'true'}));
+  let calls=0;
+  const verify=(token,result)=>verifyLoginChallenge(token,cfg,{fetcher:async(url,options)=>{
+    calls++;assert.equal(url,'https://challenges.cloudflare.com/turnstile/v0/siteverify');
+    assert.equal(options.body.get('secret'),'fixture-private');assert.equal(options.body.get('response'),token);
+    return Response.json(result);
+  }});
+  assert.equal(await verify('',{}),false);assert.equal(await verify('x'.repeat(2049),{}),false);assert.equal(calls,0);
+  assert.equal(await verify('fixture',{success:true,hostname:'coast.test',action:'owner_login'}),true);
+  assert.equal(await verify('fixture',{success:true,hostname:'other.test',action:'owner_login'}),false);
+  assert.equal(await verify('fixture',{success:true,hostname:'coast.test',action:'other'}),false);
+  assert.equal(await verify('fixture',{success:false}),false);
+  const enabled={...e,COAST_TURNSTILE_ENABLED:'true',COAST_TURNSTILE_SITE_KEY:'fixture-public',COAST_TURNSTILE_SECRET_KEY:'fixture-private',COAST_TURNSTILE_HOSTNAME:'coast.test'};
+  const page=await handleLogin(new Request('https://coast.test/login'),enabled);
+  const markup=await page.text();assert.ok(markup.includes('fixture-public'));assert.ok(!markup.includes('fixture-private'));
+  const missing=await handleLogin(new Request('https://coast.test/login',{method:'POST',body:new URLSearchParams({password:'coast-password'})}),enabled);
+  assert.equal(missing.status,403);assert.equal(missing.headers.get('set-cookie'),null);
+}

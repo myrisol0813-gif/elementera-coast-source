@@ -75,12 +75,22 @@ fun CoastTheme(
     localFontPath: String = "",
     content: @Composable () -> Unit
 ) {
-    val basePalette = preset.palette()
+    val context = LocalContext.current
+    val dark = androidx.compose.foundation.isSystemInDarkTheme()
+    val basePalette = if (preset == CoastThemePreset.Automatic) {
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            val scheme = if (dark) androidx.compose.material3.dynamicDarkColorScheme(context) else androidx.compose.material3.dynamicLightColorScheme(context)
+            CoastThemePalette(scheme.background, scheme.surface, scheme.surfaceVariant, scheme.primary, scheme.secondary,
+                scheme.onSurface, scheme.onSurfaceVariant, scheme.outline, scheme.tertiary, !dark)
+        } else (if (dark) CoastThemePreset.AuroraNight else CoastThemePreset.CoastDefault).palette()
+    } else preset.palette()
     val customAccent = parseCoastHex(accentHex)
-    val palette = if (customAccent == null) basePalette else basePalette.copy(primary = customAccent, accent = customAccent)
+    val palette = if (customAccent == null) basePalette else if (preset == CoastThemePreset.CreamPaper) {
+        basePalette.copy(primary = customAccent, accent = customAccent, border = customAccent,
+            card = androidx.compose.ui.graphics.lerp(basePalette.surface, customAccent, .22f))
+    } else basePalette.copy(primary = customAccent, accent = customAccent)
     val colors = palette.toColorScheme()
     val view = LocalView.current
-    val context = LocalContext.current
     val readingFamily = readingFontFamily(fontMode, context, localFontPath)
     if (!view.isInEditMode) {
         SideEffect {

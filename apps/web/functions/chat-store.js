@@ -1,3 +1,4 @@
+import { assertHistoryCapacity, historyCapacity, historyBytes, HISTORY_LIMIT_BYTES, HISTORY_WARNING_BYTES } from './chat-history-capacity.js';
 import { recoverImageTasks, protectImageHistory } from './image-task-recovery.js';
 import { protectReplyGroupHistory, recoverStaleReplyRuns, isReplyRunActive } from './chat-reply-run.js';
 import { ensureChatSchema as ensureSchema } from './chat-schema.js';
@@ -7,7 +8,6 @@ const USER_ID = 'owner';
 const MAX_CONTENT = 12000;
 const MAX_AVATAR = 500 * 1024;
 const MAX_DESK_SLIP_JSON = 256000;
-const MAX_TURNS = 400;
 const DEFAULT_TITLES = new Set(['', '新聊天', '未命名对话', '主聊天']);
 const ROOM_TYPES = new Set(['main', 'radio', 'lighthouse']);
 const MESSAGE_SOURCES = new Set(['owner_web', 'official_mcp', 'rikkahub']);
@@ -271,8 +271,7 @@ function normalizeVariant(value = {}, prefix = 'variant') {
 function normalizeTurn(value = {}) {
   const userVariants = (Array.isArray(value?.user?.variants) ? value.user.variants : [])
     .map((variant) => normalizeVariant(variant, 'user_variant'))
-    .filter(Boolean)
-    .slice(0, 20);
+    .filter(Boolean);
   const branchCount = Math.max(1, userVariants.length);
   const variantsByUserVariant = {};
   const activeByUserVariant = {};
@@ -284,8 +283,7 @@ function normalizeTurn(value = {}) {
       : [];
     variantsByUserVariant[key] = assistants
       .map((variant) => normalizeVariant(variant, 'assistant_variant'))
-      .filter(Boolean)
-      .slice(0, 20);
+      .filter(Boolean);
     activeByUserVariant[key] = clamp(
       value?.assistant?.activeByUserVariant?.[key],
       variantsByUserVariant[key].length || 1,
@@ -332,8 +330,7 @@ export function normalizeState(value = {}) {
   const raw = value?.history || value || {};
   const turns = (Array.isArray(raw.turns) ? raw.turns : [])
     .map(normalizeTurn)
-    .filter((turn) => turn.user.variants.length || Object.values(turn.assistant.variantsByUserVariant).some((list) => list.length))
-    .slice(-MAX_TURNS);
+    .filter((turn) => turn.user.variants.length || Object.values(turn.assistant.variantsByUserVariant).some((list) => list.length));
   keepCurrentDeskSlip(turns);
   return {
     version: 4,
@@ -544,10 +541,16 @@ async function writeStateRow(db, conversationId, state, timestamp = nowMs()) {
     VALUES (?, ?, ?)
     ON CONFLICT(conversation_id) DO UPDATE SET
       state_json = excluded.state_json,
-      updated_at = excluded.updated_at`, [conversationId, JSON.stringify(normalizeState(state)), timestamp]);
+      updated_at = excluded.updated_at`, [conversationId, assertHistoryCapacity(JSON.stringify(normalizeState(state))), timestamp]);
 }
 
-export async function readConversationState(db, id) {
+// Revision is an opaque digest of the exact authoritative stored snapshot.
+async function historyRevision(stateJson) {
+  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(stateJson));
+  return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+}
+
+export async function readConversationState(db, id, {withRevision=false}={}) {
   await ensureChatSchema(db);
   const conversationId = sanitizeId(id, 'conversation');
   const active=await requireActiveConversation(db, conversationId);
@@ -558,18 +561,29 @@ export async function readConversationState(db, id) {
     throw new ChatStoreError('conversation_state_missing', '聊天记录不存在，未创建替代数据。', 500);
   }
   try {
-    const state=normalizeState(JSON.parse(row.state_json));
+    let storedJson=row.state_json;
+    const state=normalizeState(JSON.parse(storedJson));
     // The group ledger, rather than the legacy image timer, owns its
     // active reservations. Otherwise a long active run could lose its slot.
-    if(!await isReplyRunActive(db,conversationId)&&recoverImageTasks(state)){
+    if(historyBytes(storedJson)<HISTORY_LIMIT_BYTES&&!await isReplyRunActive(db,conversationId)&&recoverImageTasks(state)){
       const stamp=nowMs();state.updated_at=iso(stamp);
-      const changed=await run(db,'UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=?',[JSON.stringify(normalizeState(state)),stamp,conversationId,row.state_json]);
-      if(changed.meta?.changes!==1)return readConversationState(db,conversationId);
+      const repaired=JSON.stringify(normalizeState(state));
+      if(historyBytes(repaired)>HISTORY_LIMIT_BYTES)return withRevision?{state:normalizeState(JSON.parse(storedJson)),revision:await historyRevision(storedJson),capacity:historyCapacity(storedJson)}:normalizeState(JSON.parse(storedJson));
+      storedJson=repaired;
+      const changed=await run(db,'UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=?',[storedJson,stamp,conversationId,row.state_json]);
+      if(changed.meta?.changes!==1)return readConversationState(db,conversationId,{withRevision});
     }
-    return state;
+    return withRevision?{state,revision:await historyRevision(storedJson),capacity:historyCapacity(storedJson)}:state;
   } catch {
     throw new ChatStoreError('conversation_state_corrupt', '聊天记录格式损坏，未覆盖原数据。', 500);
   }
+}
+
+
+// Transport-only version receipt. Do not persist or archive it as history data.
+export async function readVersionedHistory(db,id) {
+  const {state,revision,capacity}=await readConversationState(db,id,{withRevision:true});
+  return {...state,history_revision:revision,history_capacity:capacity};
 }
 
 
@@ -591,18 +605,22 @@ export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()
   if(state.turns.some(t=>t.id===tid||[...t.user.variants,...Object.values(t.assistant.variantsByUserVariant).flat()].some(v=>v.id===mid)))return {ok:false,reason:'message_already_exists'};
   // The existing history envelope is bounded. Never silently evict an old
   // turn just because an autonomous tool attempted to append a new message.
-  if(state.turns.length>=MAX_TURNS)return {ok:false,reason:'history_capacity'};
+  if(historyBytes(row.state_json)>=HISTORY_WARNING_BYTES)return {ok:false,reason:'history_capacity'};
   const events=(await db.prepare("SELECT step_index,call_index,tool_name,status,receipt_json FROM dream_tide_tool_events WHERE claim_id=? AND (step_index<? OR (step_index=? AND call_index<?)) ORDER BY step_index,call_index").bind(claim.claimId,step,step,index).all()).results||[];
   // Media is explicitly selected by the model, not automatically forwarded.
   // Only originals produced by successful earlier events of this very claim
   // can move from the independent activity library into a formal message.
   const attachments=[];
+  const mediaStorage=imageIds.length||stickerIds.length?await import('./chat-attachments.js'):null;
+  if(mediaStorage)await mediaStorage.ensureChatAttachmentSchema(db);
   for(const imageId of imageIds){
     const event=events.find(e=>e.tool_name==='image_generate'&&e.status==='completed'&&
       imageId==='att_dream_'+claim.claimId+'_'+e.step_index+'_'+e.call_index&&
       e.receipt_json&&JSON.parse(e.receipt_json).record_id===imageId);
     if(!event)return {ok:false,reason:'image_source_invalid'};
-    const image=await first(db,'SELECT id,name,mime,size,created_at FROM chat_attachments WHERE id=? AND conversation_id=? AND turn_id IS NULL AND kind=\'image\'',[imageId,cid]);
+    let image;
+    try{image=await mediaStorage.getChatAttachmentRecord(db,cid,imageId);}catch(error){if(error instanceof mediaStorage.ChatAttachmentError)return {ok:false,reason:'image_unavailable'};throw error;}
+    if(image.turn_id!==null||image.kind!=='image')return {ok:false,reason:'image_unavailable'};
     if(!image||!['image/png','image/jpeg','image/webp'].includes(image.mime)||!Number.isSafeInteger(image.size)||image.size<1||image.size>8*1024*1024)return {ok:false,reason:'image_unavailable'};
     attachments.push({id:image.id,type:'image',name:image.name,mime:image.mime,size:image.size,storage_key:'chat-attachment:'+image.id,created_at:iso(image.created_at)});
   }
@@ -658,9 +676,10 @@ export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()
     assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:mid,content:body,created_at:stamp,model_id:claim.modelId,generation_source:'dream_tide',finish_reason:'stop',furniture_runs:furniture,attachments,voice_ids:voiceIds,desk_slip:deskSlip,archive_retained_desk_slip:true}]}}}));
   state.updated_at=stamp;
   const nextState=JSON.stringify(normalizeState(state));
-  const mediaGuard=generatedAttachments.map(()=> " AND EXISTS(SELECT 1 FROM chat_attachments WHERE id=? AND conversation_id=? AND turn_id IS NULL AND kind='image' AND mime=? AND size=?)").join('');
+  if(historyBytes(nextState)>HISTORY_WARNING_BYTES)return {ok:false,reason:'history_capacity'};
+  const mediaGuard=generatedAttachments.map(()=> " AND EXISTS(SELECT 1 FROM chat_attachments WHERE id=? AND conversation_id=? AND turn_id IS NULL AND kind='image' AND mime=? AND size=? AND NOT EXISTS(SELECT 1 FROM chat_attachment_integrity i WHERE i.attachment_id=chat_attachments.id AND i.state<>'ready'))").join('');
   const stickerGuard=stickers.length?" AND json_extract((SELECT config_json FROM dream_tide_arms WHERE conversation_id=? AND revision=?),'$.execution.allowStickerSend')=1"+
-    stickers.map(()=> " AND EXISTS(SELECT 1 FROM coast_sticker_library x JOIN chat_attachments a ON a.id=x.attachment_id AND a.conversation_id=x.conversation_id JOIN conversations c ON c.id=a.conversation_id WHERE x.id=? AND x.enabled=1 AND x.updated_at=? AND x.conversation_id=? AND x.attachment_id=? AND a.size=? AND a.mime=? AND c.deleted_at IS NULL AND c.user_id='owner')").join(''):'';
+    stickers.map(()=> " AND EXISTS(SELECT 1 FROM coast_sticker_library x JOIN chat_attachments a ON a.id=x.attachment_id AND a.conversation_id=x.conversation_id JOIN conversations c ON c.id=a.conversation_id WHERE x.id=? AND x.enabled=1 AND x.updated_at=? AND x.conversation_id=? AND x.attachment_id=? AND a.size=? AND a.mime=? AND c.deleted_at IS NULL AND c.user_id='owner' AND NOT EXISTS(SELECT 1 FROM chat_attachment_integrity i WHERE i.attachment_id=a.id AND i.state<>'ready'))").join(''):'';
   const stickerArgs=stickers.length?[cid,claim.revision,...stickers.flatMap(({source})=>[source.id,source.sourceRevision,source.sourceConversationId,source.sourceAttachmentId,source.bytes.length,source.mime])]:[];
   const voiceGuard=voiceIds.length?" AND NOT EXISTS(SELECT 1 FROM json_each(?) v WHERE NOT EXISTS(SELECT 1 FROM coast_voice_clips clip WHERE clip.id=v.value AND clip.conversation_id=conversation_states.conversation_id AND clip.turn_id IS NULL AND clip.message_id IS NULL AND clip.source='dream_tide' AND clip.audio_bytes BETWEEN 1 AND 4194304))":"";
   const statement=db.prepare(`UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=?
@@ -680,6 +699,7 @@ export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()
   for(const {source,attachment:a} of stickers){
     copied.push(db.prepare('INSERT INTO chat_attachments (id,conversation_id,turn_id,kind,name,mime,size,data,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)').bind(a.id,cid,tid,'image',a.name,a.mime,a.size,new Uint8Array(),now,now,cid,nextState));
     for(let p=0,i=0;p<source.bytes.length;p+=1500000,i++)copied.push(db.prepare('INSERT INTO chat_attachment_chunks (attachment_id,chunk_index,data) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM chat_attachments WHERE id=? AND turn_id=?)').bind(a.id,i,source.bytes.slice(p,p+1500000),a.id,tid));
+    copied.push(await mediaStorage.attachmentIntegrityInsert(db,a.id,source.bytes,{guard:'EXISTS(SELECT 1 FROM chat_attachments WHERE id=? AND turn_id=?)',args:[a.id,tid]}));
   }
   const voiceLinks=voiceIds.map(id=>db.prepare("UPDATE coast_voice_clips SET turn_id=?,message_id=? WHERE id=? AND conversation_id=? AND turn_id IS NULL AND message_id IS NULL AND EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)").bind(tid,mid,id,cid,cid,nextState));
   const arrival=db.prepare("INSERT OR IGNORE INTO dream_tide_arrivals(conversation_id,turn_id,message_id) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)").bind(cid,tid,mid,cid,nextState);
@@ -697,13 +717,14 @@ export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()
   return {ok:true,record_id:mid,turn_id:tid};
 }
 
-export async function writeConversationState(db, id, value, {deleteRevision=null}={}) {
+export async function writeConversationState(db, id, value, {deleteRevision=null,baseRevision=null,withRevision=false}={}) {
   await ensureChatSchema(db);
   const conversationId = sanitizeId(id, 'conversation');
   await requireActiveConversation(db, conversationId);
   const state = normalizeState(value);
   const previous = await first(db,'SELECT state_json FROM conversation_states WHERE conversation_id=?',[conversationId]);
   if(!previous?.state_json)throw new ChatStoreError('conversation_state_missing','聊天记录不存在，未创建替代数据。',409);
+  if(baseRevision!==null && baseRevision!==await historyRevision(previous.state_json))throw new ChatStoreError('history_changed','聊天记录已经变化；未覆盖原记录。',409);
   const old=normalizeState(JSON.parse(previous.state_json));
   const allowDelete=deleteRevision!==null&&deleteRevision===old.updated_at;
   // Stale or older clients may not accidentally erase sent wake messages.
@@ -721,12 +742,13 @@ export async function writeConversationState(db, id, value, {deleteRevision=null
   await carryArchiveDeskSlips(db, conversationId, state);
   const timestamp = nowMs();
   state.updated_at=iso(timestamp);
-  const changed=await run(db,'UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=? AND EXISTS (SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status=\'running\')',[JSON.stringify(normalizeState(state)),timestamp,conversationId,previous.state_json,conversationId,conversationId]);
+  const nextJson=assertHistoryCapacity(JSON.stringify(normalizeState(state)));
+  const changed=await run(db,'UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=? AND EXISTS (SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status=\'running\')',[nextJson,timestamp,conversationId,previous.state_json,conversationId,conversationId]);
   if(changed.meta?.changes!==1)throw new ChatStoreError('history_changed','聊天在保存时发生变化，请刷新；未覆盖原记录。',409);
   await run(db, `UPDATE conversations SET updated_at = ?
     WHERE id = ? AND user_id = ? AND deleted_at IS NULL`, [timestamp, conversationId, USER_ID]);
   state.updated_at = iso(timestamp);
-  return state;
+  return withRevision?{state,revision:await historyRevision(nextJson),capacity:historyCapacity(nextJson)}:state;
 }
 
 async function listActiveMessages(db) {
@@ -819,8 +841,11 @@ export async function writeLandingExchange(db, id, value = {}) {
     throw new ChatStoreError('invalid_request', '登岛信或模型回复不完整。', 400);
   }
 
-  const state = normalizeState(value.state);
-  await carryArchiveDeskSlips(db, conversationId, state);
+  // A landing reply is an append operation, not a replacement of the
+  // pre-inference history supplied by the caller.
+  const previous=await first(db,'SELECT state_json FROM conversation_states WHERE conversation_id=?',[conversationId]);
+  if(!previous?.state_json)throw new ChatStoreError('conversation_state_missing','聊天记录不存在，未创建替代数据。',409);
+  const state=normalizeState(JSON.parse(previous.state_json));
   const timestamp = nowMs();
   const createdAt = iso(timestamp);
   const turnId = sanitizeId(crypto.randomUUID(), 'landing_turn');
@@ -855,7 +880,6 @@ export async function writeLandingExchange(db, id, value = {}) {
       }] },
     },
   }));
-  state.turns = state.turns.slice(-MAX_TURNS);
   keepCurrentDeskSlip(state.turns);
   state.updated_at = createdAt;
 
@@ -864,26 +888,30 @@ export async function writeLandingExchange(db, id, value = {}) {
     WHERE conversation_id = ? AND model_id = ?`, [conversationId, modelId]);
   const landingVersion = Number(latest?.version || 0) + 1;
   const landingId = sanitizeId(crypto.randomUUID(), 'landing_letter');
+  const nextJson=assertHistoryCapacity(JSON.stringify(state));
   const statements = [
+    db.prepare(`UPDATE conversation_states SET state_json=?,updated_at=?
+      WHERE conversation_id=? AND state_json=?
+      AND EXISTS(SELECT 1 FROM conversations WHERE id=? AND user_id=? AND deleted_at IS NULL)
+      AND NOT EXISTS(SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status='running')`)
+      .bind(nextJson,timestamp,conversationId,previous.state_json,conversationId,USER_ID,conversationId),
     db.prepare(`INSERT INTO conversation_landing_letters (
       id, conversation_id, model_id, letter_text, letter_hash, assistant_turn_id,
       landing_version, sent_at, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(landingId, conversationId, modelId, letterText, letterHash, turnId, landingVersion, timestamp, timestamp, timestamp),
-    db.prepare(`INSERT INTO conversation_states (conversation_id, state_json, updated_at)
-      VALUES (?, ?, ?)
-      ON CONFLICT(conversation_id) DO UPDATE SET
-        state_json = excluded.state_json,
-        updated_at = excluded.updated_at`)
-      .bind(conversationId, JSON.stringify(state), timestamp),
-    db.prepare(`UPDATE conversations SET updated_at = ?
-      WHERE id = ? AND user_id = ? AND deleted_at IS NULL`)
-      .bind(timestamp, conversationId, USER_ID),
+    ) SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(
+      SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)`)
+      .bind(landingId, conversationId, modelId, letterText, letterHash, turnId, landingVersion, timestamp, timestamp, timestamp,conversationId,nextJson),
+    db.prepare(`UPDATE conversations SET updated_at = MAX(updated_at,?)
+      WHERE id=? AND user_id=? AND deleted_at IS NULL AND EXISTS(
+      SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)`)
+      .bind(timestamp,conversationId,USER_ID,conversationId,nextJson),
   ];
-  await db.batch(statements);
+  const results=await db.batch(statements);
+  if(results[0]?.meta?.changes!==1||results[1]?.meta?.changes!==1)throw new ChatStoreError('history_changed','登岛信保存时历史已变化；未覆盖原记录，也不会自动重新生成。',409);
 
   return {
     state,
+    revision:await historyRevision(nextJson),
     assistant: {
       role: 'assistant',
       content: assistantText,

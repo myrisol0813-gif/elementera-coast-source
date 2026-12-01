@@ -1,6 +1,7 @@
 import { API, requestJson } from '../core/api.js';
 import { q, qa, sanitizeId, escapeHtml, escapeAttribute } from '../core/dom.js';
 import { icon } from '../core/icons.js';
+import { confirmDanger } from '../core/danger.js';
 import { activeMessages, createState, flatMessagesToState, normalizeState } from './chat-state.js';
 import { createChatActions } from './chat/chat-actions.js';
 import { createChatAttachments } from './chat/chat-attachments.js';
@@ -8,6 +9,7 @@ import { createChatVoice } from './chat/chat-voice.js';
 import { createChatTreasures } from './chat/chat-treasures.js';
 import { createChatWindowSettings } from './chat/chat-window-settings.js';
 import { createChatConversations } from './chat/chat-conversations.js';
+import { createHistoryRecovery } from './chat/history-recovery.js';
 import { createChatGeneration } from './chat/chat-generation.js';
 import {
   DEFAULT_MODEL,
@@ -60,6 +62,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
     openMenuId: '',
     deletedIds: new Set(),
     saveChains: new Map(),
+    historyConflicts: new Map(),
     recallHistory: new Map(),
     profileChain: Promise.resolve(),
     profile: emptyProfile(),
@@ -72,6 +75,14 @@ export function createChat({ storage, toast, dogtalk, router }) {
   };
 
   const ui = {};
+  const recoveryStorage=()=>globalThis.localStorage||globalThis.window?.localStorage;
+  runtime.historyRecovery=createHistoryRecovery({
+    get length(){return recoveryStorage().length;},
+    key:i=>recoveryStorage().key(i),
+    getItem:k=>recoveryStorage().getItem(k),
+    setItem:(k,v)=>recoveryStorage().setItem(k,v),
+    removeItem:k=>recoveryStorage().removeItem(k),
+  });
   // Device-only composer text, isolated by the real conversation ID.
   const drafts = new Map();
   const draftKey = (id) => 'coast.composer.draft.v1.' + encodeURIComponent(id);
@@ -122,9 +133,21 @@ export function createChat({ storage, toast, dogtalk, router }) {
 
   function setStatus(message = '', kind = 'error') {
     if (!ui.status) return;
-    ui.status.textContent = message;
-    ui.status.dataset.kind = kind;
-    ui.status.hidden = !message;
+    const conflict=runtime.historyConflicts.get(runtime.currentId);
+    const capacity=runtime.histories.get(runtime.currentId)?.history_capacity;
+    const warning=capacity?.warning?`在线窗口已使用 ${capacity.used_bytes.toLocaleString()} / ${capacity.limit_bytes.toLocaleString()} 字节，剩余 ${capacity.remaining_bytes.toLocaleString()} 字节，请准备新窗口；可利用剩余容量告别。`:'';
+    message=message||warning;
+    ui.status.textContent=conflict?(conflict.durable?'刚才的聊天可能没有保存成功。我们已在这台设备上暂存一份记录，请先下载，再重新打开已保存的聊天。':'刚才的聊天可能没有保存成功，暂存记录也未能确认。请先下载当前记录，不要关闭或刷新页面。'):message;
+    ui.status.dataset.kind=conflict?'error':kind;
+    ui.status.hidden=!message&&!conflict;
+    if(conflict){
+      if(conflict.capacityMessage)ui.status.append(' '+conflict.capacityMessage);
+      for(const [action,label] of [['recovery-export','下载聊天备份'],['recovery-resume','返回已保存的聊天']]){
+        const button=document.createElement('button');
+        button.type='button';button.dataset.action='chat:'+action;button.textContent=label;
+        ui.status.append(' ',button);
+      }
+    }
   }
 
   function notifyProfile() {
@@ -279,6 +302,36 @@ export function createChat({ storage, toast, dogtalk, router }) {
     voice,
     refreshTreasureIndex: treasures.refreshIndex,
   });
+
+  async function recoverHistory(action){
+    const id=runtime.currentId;
+    if(!runtime.historyConflicts.has(id))return;
+    if(runtime.saveChains.has(id)||runtime.generation||runtime.finalizing||runtime.pendingComposerSend)return toast('请等待当前保存结束。');
+    if(action==='recovery-export'){
+      let entries=[];let readFailed=false;
+      try{entries=runtime.historyRecovery.list(id).map(v=>v.entry);}catch{readFailed=true;}
+      const current=runtime.histories.get(id);
+      const blob=new Blob([JSON.stringify({format:'coast-pending-history-v1',conversation_id:id,recovery_read_failed:readFailed,entries,current},null,2)],{type:'application/json'});
+      const url=URL.createObjectURL(blob),link=document.createElement('a');
+      link.href=url;link.download='coast-pending-history-'+id+'.json';link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+      toast('已开始下载聊天备份，请检查文件是否下载成功。');
+      return;
+    }
+    if(action==='recovery-resume'){
+      let entries;
+      try{entries=runtime.historyRecovery.list(id);}catch{return toast('暂存记录无法读取，没有删除任何记录。');}
+      if(!await confirmDanger({title:'返回已保存的聊天？',message:'请先确认聊天备份已下载。继续后，本次暂存在设备上的记录将被移除，页面会重新读取服务器上已保存的聊天。未保存成功的内容不会自动补回，也不会重新发送消息。',confirmText:'返回已保存的聊天',cancelText:'暂不返回'}))return;
+      if(runtime.currentId!==id||runtime.saveChains.has(id)||runtime.generation||runtime.finalizing||runtime.pendingComposerSend)return;
+      try{
+        runtime.historyRecovery.discard(id,entries);
+        if(runtime.historyRecovery.list(id).length)return toast('检测到另一份新副本，请先处理。');
+        runtime.historyConflicts.delete(id);
+        runtime.histories.delete(id);
+        await loadConversation(id);
+      }catch{toast('未能完成恢复操作，请检查聊天备份是否已下载。');}
+    }
+  }
 
   const windowSettings = createChatWindowSettings({
     runtime,
@@ -492,6 +545,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
     handleInput,
     handleChange,
   } = createChatActions({
+    recoverHistory,
     runtime,
     ui,
     toast,
@@ -616,7 +670,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
 
   let wakeChecking=false;
   const latestWake=state=>[...(state?.turns||[])].reverse().find(t=>t.turn_type==='dream_tide')?.id||null;
-  const canRefreshWake=cid=>runtime.currentId===cid&&runtime.composerReady&&!runtime.generation&&!runtime.finalizing&&!runtime.pendingComposerSend&&!runtime.attachmentUploading&&!runtime.saveChains.has(cid)&&!runtime.searchPreview.has(cid)&&!runtime.deletedIds.has(cid)&&!document.hidden&&ui.root?.getClientRects().length>0;
+  const canRefreshWake=cid=>runtime.currentId===cid&&runtime.composerReady&&!runtime.generation&&!runtime.finalizing&&!runtime.pendingComposerSend&&!runtime.attachmentUploading&&!runtime.saveChains.has(cid)&&!runtime.historyConflicts.has(cid)&&!runtime.searchPreview.has(cid)&&!runtime.deletedIds.has(cid)&&!document.hidden&&ui.root?.getClientRects().length>0;
   async function checkWakeArrival(){
     const cid=runtime.currentId,room=runtime.conversations.find(x=>x.id===cid);
     if(wakeChecking||!cid||room?.room_type!=='main'||room?.source!=='coast'||!canRefreshWake(cid))return;

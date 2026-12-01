@@ -221,3 +221,75 @@ assert.equal(chatOwnerSource.includes('dogtalk?.mount('), false, 'Chat cannot ca
 assert.match(chatOwnerSource, /dogtalk\?\.mountComposer\(/);
 
 console.log('chat-owner: ok');
+
+
+ // Two local queued saves must chain confirmed revisions; a server conflict
+ // must not reload over the unsaved state or send a dependent snapshot.
+{
+  const {createChatConversations}=await import('../elementera-mcp/deploy-pages/public/features/chat/chat-conversations.js');
+  const {normalizeState,appendTurn}=await import('../elementera-mcp/deploy-pages/public/features/chat-state.js');
+  const cid='revision-fixture',A='a'.repeat(64),B='b'.repeat(64),C='c'.repeat(64);
+  const runtime={currentId:cid,histories:new Map(),saveChains:new Map(),deletedIds:new Set(),historyConflicts:new Map()};
+  const savedHeaders=[];let fail=false,release,ready=true;
+  const originalFetch=globalThis.fetch;
+  const conversations=createChatConversations({runtime,storage:{},ui:{},roomTypeLabels:{},setHistory:(id,value)=>runtime.histories.set(id,normalizeState(value)),setStatus(){},setComposerReady(value){ready=value;},renderMessages(){},toast(){}});
+  try{
+    globalThis.fetch=async (_url,options)=>{
+      assert.equal(options.method,'PUT','a version conflict must not refresh over local data');
+      savedHeaders.push(options.headers['X-Coast-Base-Revision']);
+      if(fail){await new Promise(resolve=>{release=resolve;});return new Response(JSON.stringify({error:{type:'history_changed',message:'conflict'}}),{status:409});}
+      const revision=savedHeaders.length===1?B:C;
+      return new Response(JSON.stringify({history_revision:revision,history:{...JSON.parse(options.body),history_revision:revision}}),{status:200});
+    };
+    const one=appendTurn({history_revision:A,turns:[]},'first').state;
+    const two=appendTurn(one,'second').state;
+    await Promise.all([conversations.saveHistory(cid,one),conversations.saveHistory(cid,two)]);
+    assert.deepEqual(savedHeaders,[A,B]);
+    assert.equal(runtime.histories.get(cid).history_revision,C);
+    const three=appendTurn(runtime.histories.get(cid),'unsaved third').state;
+    const four=appendTurn(three,'unsaved fourth').state;
+    fail=true;
+    const pending1=conversations.saveHistory(cid,three);
+    const pending2=conversations.saveHistory(cid,four);
+    const outcomes=Promise.allSettled([pending1,pending2]);
+    while(!release)await Promise.resolve();
+    release();
+    assert.deepEqual((await outcomes).map(v=>v.status),['rejected','rejected']);
+    assert.deepEqual(savedHeaders,[A,B,C]);
+    assert.equal(runtime.historyConflicts.has(cid),true);
+    assert.equal(ready,false);
+    assert.equal(runtime.histories.get(cid).turns.at(-1).user.variants[0].content,'unsaved fourth');
+  }finally{globalThis.fetch=originalFetch;}
+}
+
+
+ // Pending history recovery: isolation, persistence across reconstruction,
+ // and clearing only the exact acknowledged revision.
+{
+  const {createHistoryRecovery}=await import('../elementera-mcp/deploy-pages/public/features/chat/history-recovery.js');
+  const slots=new Map();
+  const storage={get length(){return slots.size;},key:i=>[...slots.keys()][i]??null,getItem:k=>slots.get(k)??null,setItem:(k,v)=>slots.set(k,v),removeItem:k=>slots.delete(k)};
+  const one=createHistoryRecovery(storage,'tab-a'),two=createHistoryRecovery(storage,'tab-b');
+  const snapshot=text=>({turns:[{user:{variants:[{content:text}]}}]});
+  const first=one.stage('cv',snapshot('first'));
+  const newer=one.stage('cv',snapshot('newer'));
+  one.confirm('cv',first);
+  assert.equal(one.list('cv')[0].entry.history.turns[0].user.variants[0].content,'newer');
+  const other=two.stage('cv',snapshot('other tab'));
+  two.stage('cv.other',snapshot('different window'));
+  const reopened=createHistoryRecovery(storage,'reopened');
+  assert.equal(reopened.list('cv').length,2);
+  assert.equal(reopened.list('cv.other').length,1);
+  const observed=reopened.list('cv');
+  const newest=one.stage('cv',snapshot('new change after review'));
+  reopened.discard('cv',observed);
+  assert.equal(reopened.list('cv').length,1);
+  assert.equal(reopened.list('cv')[0].entry.ticket,newest);
+  assert.equal(reopened.list('cv.other').length,1);
+  one.confirm('cv',newer);
+  assert.equal(reopened.list('cv').length,1);
+  one.confirm('cv',newest);
+  assert.equal(reopened.list('cv').length,0);
+  assert.equal(reopened.list('cv.other').length,1);
+  assert.throws(()=>createHistoryRecovery({...storage,setItem(){throw Error('quota');}},'full').stage('cv',snapshot('unsaved')),/quota/);
+}

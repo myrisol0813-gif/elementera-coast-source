@@ -26,6 +26,7 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
     var busy by remember { mutableStateOf(false) }
     var legacyUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var status by remember { mutableStateOf("") }
+    var exportFailure by remember { mutableStateOf("") }
     var pendingFile by remember { mutableStateOf<File?>(null) }
     var incoming by remember { mutableStateOf<ArchiveV2Operations.Imported?>(null) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -60,7 +61,7 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
                 }
                 if(!isZip){legacyUri=uri;return@launch}
                 val input=operations.open(uri)
-                choices=operations.cloudChoices(input);chosen=choices.firstOrNull()
+                choices=operations.cloudChoices(input);chosen=choices.firstOrNull{it.blocked==null}
                 incoming=input;selected=operations.localModules(input.manifest)-"appearance"
                 session=null;stagedChoice=null;uploaded=false;preview=null;committed=false;failure=""
             }catch(e:CancellationException){throw e}catch(e:Exception){onSnackbar("无法读取 V2 ZIP：格式、空间或完整性校验失败。")}
@@ -70,14 +71,14 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
     Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
         WolfRow("导出","海岸归档 ZIP · 原件与清单"){
             if(!allowed||busy||legacyUri!=null||incoming!=null)return@WolfRow
-            busy=true;status="准备归档"
+            busy=true;status="准备归档";exportFailure=""
             scope.launch{
                 try{
                     val (file,manifest)=operations.export{n,b->scope.launch { status="已采集 $n 项 · $b 字节" }}
                     pendingFile=file
                     status="已采集 "+manifest.records.size+" 项"
                     save.launch("elementera-coast-v2-"+DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").format(LocalDateTime.now())+".zip")
-                }catch(e:CancellationException){throw e}catch(e:Exception){busy=false;onSnackbar("V2 导出未完成；原资料未修改。")}
+                }catch(e:CancellationException){throw e}catch(e:Exception){busy=false;exportFailure=if(e is com.elementeracoast.app.core.local.ArchiveV2ExportFailure)e.message.orEmpty() else "V2 导出未完成；请检查设备空间或归档校验。";onSnackbar(exportFailure)}
             }
         }
         WolfRow("导出 HTML",if(htmlBusy)"正在导出…" else "离线阅读 ZIP · 解压后打开 index.html"){
@@ -87,7 +88,10 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
             if(!allowed||busy||incoming!=null||legacyUri!=null)return@WolfRow
             busy=true;open.launch(arrayOf("application/zip","application/json","text/plain","application/octet-stream"))
         }
+        Text(if(localMode)"本机不受云端单窗口 D1 容量限制；旧恢复副本可能仍留在应用私有目录，暂不自动清理；目前没有安全的手动清理入口，请勿删除应用数据。外部导出文件请自行管理。" else "在线恢复：单条记录最多 1,800,000 字节；每聊天组最多 80 项、16 MiB；暂存 24 小时。超限保留原包。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("在线请求等待：普通空闲60秒/总120秒；长操作空闲300秒/总600秒；流式空闲300秒、无固定总时长。超时不代表服务端未写入，请核对后再操作。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         if(busy)Text(status.ifBlank { "处理中…" },style=MaterialTheme.typography.bodySmall)
+        if(exportFailure.isNotBlank())Text(exportFailure,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
         Text("归档范围以清单为准；尚未接通的模块不会恢复。HTML 仅用于阅读。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
     legacyUri?.let { uri -> TransferPanel(archive,localMode,allowed,onSnackbar,uri){legacyUri=null} }
@@ -116,9 +120,9 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
                     } else Text("$label · "+m.count+" · "+if(m.coverage=="unavailable")"未采集" else if(m.module=="chat"&&choices.any { it.kind=="chat" })"可逐窗口恢复" else if(m.module=="library"&&choices.any { it.kind=="book" })"可逐本恢复" else if(choices.any { it.kind==m.module })"可逐项恢复" else "本次不恢复")
                 }
                 if(!localMode&&choices.isNotEmpty()) {
-                    Text("选择一项资料：云端资料仅上传所选项目及其归档依赖；设备基本设置只写本机。")
+                    Text("选择一项资料：仅上传所选项目及其归档依赖；设备基本设置只写本机。重新选择同一归档可续接24小时内的暂存；仍需重新预览与确认。")
                     choices.forEach { item->Row(verticalAlignment=Alignment.CenterVertically){
-                        RadioButton(chosen==item,enabled=!busy&&preview==null,onClick={chosen=item});Text((if(item.kind=="book")"书房" else v2Labels[item.kind]?:item.kind)+" · "+item.title)
+                        RadioButton(chosen==item,enabled=!busy&&preview==null&&item.blocked==null,onClick={chosen=item});Text((if(item.kind=="book")"书房" else v2Labels[item.kind]?:item.kind)+" · "+item.title+(item.blocked?.let{" · "+it}?:""))
                     }}
                 }
                 preview?.let { p->
@@ -139,7 +143,7 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
             }
         },
         confirmButton={
-            TextButton(enabled=!busy&&(committed||allowed&&(if(localMode)selected.isNotEmpty() else chosen!=null)),onClick={
+            TextButton(enabled=!busy&&(committed||allowed&&(if(localMode)selected.isNotEmpty() else chosen?.let{it.blocked==null}==true)),onClick={
                 if(committed){dismiss();return@TextButton}
                 busy=true;failure=""
                 scope.launch{
@@ -152,26 +156,37 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
                                 preview=operations.restoreDeviceBasic(input,confirm)
                             }else{
                             if(session!=null&&stagedChoice!=choice){
-                                operations.cancelSession(requireNotNull(session))
+                                // Retain other staged selections until explicit cleanup or expiry.
                                 session=null;stagedChoice=null;uploaded=false
                             }
                             val manifest=operations.cloudManifest(input,choice)
-                            val sid=session?:operations.createSession().also { session=it;stagedChoice=choice }
+                            val sid=session?:operations.acquireSession(input,choice).let { (id,resumed)->
+                                session=id;stagedChoice=choice
+                                if(resumed)status="已找到此前暂存的同一份归档，继续核对原件进度"
+                                id
+                            }
                             if(!uploaded){
                                 status="本次上传 "+manifest.records.size+" 项 · "+manifest.objects.sumOf { it.size }+" 字节"
                                 val p=operations.upload(input,sid,choice){n->scope.launch { status="已上传 $n 个新分块 · 仅所选资料" }}
                                 require(p["ready_for_byte_verification"]?.jsonPrimitive?.booleanOrNull==true)
                                 uploaded=true
                             }
+                            if(!confirm)operations.verifyCloud(input,sid,choice){n,total->scope.launch { status="云端原件已校验 $n / $total 项；尚未恢复" }}
                             preview=operations.cloudRestore(input,sid,choice,confirm)
+                            if(confirm){
+                                committed=true
+                                try{operations.cancelSession(sid);session=null;stagedChoice=null;uploaded=false}
+                                catch(e:CancellationException){throw e}
+                                catch(e:Exception){failure="资料已恢复；暂存清理尚未确认，可重试清理或等待过期。"}
+                            }
                             }
                         }
                         if(confirm)committed=true
-                    }catch(e:CancellationException){throw e}catch(e:Exception){failure="操作未完成："+(e.message?.take(160)?:"资料校验或写入失败。")}
+                    }catch(e:CancellationException){throw e}catch(e:Exception){failure=if(localMode)com.elementeracoast.app.core.local.localArchiveRestoreFailure(e,preview!=null) else "操作未完成："+(e.message?.take(160)?:"资料校验或写入失败。")}
                     finally{busy=false}
                 }
             }){Text(if(committed)"关闭并清理暂存" else if(preview!=null)"确认恢复" else if(localMode||chosen?.kind=="appearance")"预览" else "上传并预览")}
         },
-        dismissButton={if(committed&&!localMode)TextButton(enabled=!busy,onClick={choices=choices.filter { it!=chosen };chosen=choices.firstOrNull();committed=false;preview=null;failure=""}){Text("继续恢复其他资料")} else if(!committed)TextButton(enabled=!busy,onClick={if(preview!=null){preview=null;failure=""}else dismiss()}){Text(if(preview!=null)"返回选择" else "取消并清理")}}
+        dismissButton={if(committed&&!localMode)TextButton(enabled=!busy,onClick={choices=choices.filter { it!=chosen };chosen=choices.firstOrNull{it.blocked==null};committed=false;preview=null;failure=""}){Text("继续恢复其他资料")} else if(!committed)TextButton(enabled=!busy,onClick={if(preview!=null){preview=null;failure=""}else dismiss()}){Text(if(preview!=null)"返回选择" else "取消并清理")}}
     )
 }

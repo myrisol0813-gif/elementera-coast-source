@@ -1,3 +1,5 @@
+import { readBoundedBytes } from './http.js';
+import { privateMediaResponse } from './private-media-response.js';
 import { LibraryError, LIBRARY_LIMITS, listLibraryBooks, createLibraryBook, getLibraryBook,
   readLibraryChapter, readFullLibraryChapter, updateLibraryProgress, listLibraryNotes, writeLibraryNote, editLibraryNote, deleteLibraryNote,
   deleteLibraryBook } from './tidal-library.js';
@@ -38,15 +40,13 @@ async function route(request,env,session) {
     const id=segments[1];
     if(request.method==='GET'){
       const {mime,bytes}=await getLibraryCover(db,id);
-      return new Response(bytes,{headers:{
-        'Content-Type':mime,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff',
-      }});
+      return privateMediaResponse(bytes,{mime,name:'book-cover'});
     }
     if(request.method==='PUT'){
       const mime=(request.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
-      const length=Number(request.headers.get('content-length')||0);
-      if(length>COVER_LIMIT_BYTES)throw new LibraryError('cover_limit','封面最大 600 KB，请压缩后再上传。');
-      const bytes=new Uint8Array(await request.arrayBuffer());
+      let bytes;
+      try{bytes=await readBoundedBytes(request,COVER_LIMIT_BYTES);}
+      catch(error){if(error?.message==='body_too_large')throw new LibraryError('cover_limit','封面最大 600 KB，请压缩后再上传。',413);throw new LibraryError('cover_format','封面请求无法读取。');}
       return json({ok:true,cover:await putLibraryCover(db,id,bytes,mime)});
     }
     if(request.method==='DELETE')return json({ok:true,cover:await deleteLibraryCover(db,id)});

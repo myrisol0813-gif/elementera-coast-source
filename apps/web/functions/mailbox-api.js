@@ -20,7 +20,7 @@ import {
   deleteVisibleVisitorNotebookEntry,
   editMailboxMessage,
   loginMailboxVisitor,
-  mailboxMessages,
+  mailboxMessagePage,
   mailboxVisitorStatus,
   MailboxServiceError,
   registerMailboxVisitor,
@@ -102,7 +102,7 @@ export async function routeMailboxApi(request, env) {
       if (request.method !== 'GET') return methodNotAllowed('GET');
       return json({
         ok: true,
-        messages: await mailboxMessages(env.COAST_CHAT_DB, visitorId),
+        ...await mailboxMessagePage(env.COAST_CHAT_DB,visitorId,{before:url.searchParams.get('before'),limit:url.searchParams.has('limit')?Number(url.searchParams.get('limit')):100}),
       });
     }
     const messageMatch = url.pathname.match(/^\/api\/mailbox\/messages\/([^/]+)$/);

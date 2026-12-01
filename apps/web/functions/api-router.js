@@ -1,3 +1,4 @@
+import { revokeAllOwnerSessions } from './auth.js';
 import { apiError, json, sameOrigin } from './http.js';
 import { isCrossWindowApiPath, routeCrossWindowApi } from './cross-window-api.js';
 import { isDailyApiPath, routeDailyApi } from './daily-api.js';
@@ -23,6 +24,7 @@ export async function routeApi(request, env, session) {
   if (url.pathname === '/api/health' && request.method === 'GET') {
     return json({ ok: true, authenticated: true, ts: new Date().toISOString() });
   }
+  if(url.pathname==='/api/session/revoke-all')return revokeAllOwnerSessions(request,env,session);
   if (url.pathname === '/api/session' && request.method === 'GET') {
     return json({
       ok: true,
@@ -30,7 +32,7 @@ export async function routeApi(request, env, session) {
       session: {
         kind: 'owner',
         issued_at: session.iat ? new Date(Number(session.iat) * 1000).toISOString() : null,
-        persistence: session.v === 2 ? 'until_logout' : 'legacy_expiring',
+        persistence: session.v === 3 ? 'until_logout' : 'legacy_expiring',
         expires_at: session.exp ? new Date(Number(session.exp) * 1000).toISOString() : null,
       },
       account: { type: 'owner', display_name: '前端屋主' },

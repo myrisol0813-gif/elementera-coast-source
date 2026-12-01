@@ -162,3 +162,153 @@ for(const [surface,conversation,mode,expected] of [['main_chat',main,'off',true]
   if(expected)assert.equal(a.tools.some(t=>t.type==='openrouter:web_search'),false);
   assert.doesNotMatch(JSON.stringify(a.deskSlip()),/fixture-not-a-real-key/);
 }
+
+
+ // Foundations: MCP room history must not evict old turns on append.
+{
+  const {readConversationState,writeConversationState}=await import('../functions/chat-store.js');
+  const {appendRoomMessage}=await import('../functions/room-conversation-service.js');
+  const retentionRoom=await createConversation(db,'Retention fixture','lighthouse');
+  const initial=await readConversationState(db,retentionRoom.id);
+  initial.turns=Array.from({length:120},(_,i)=>({
+    id:'room-retention-'+i,
+    user:{active:0,variants:[{id:'room-user-'+i,content:'fixture '+i}]},
+    assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[]}}
+  }));
+  await writeConversationState(db,retentionRoom.id,initial);
+  await appendRoomMessage(db,'lighthouse',{conversation_id:retentionRoom.id,body:'new message',tool_call_id:'room-new-fixture'});
+  const result=await readConversationState(db,retentionRoom.id);
+  assert.equal(result.turns.length,121);
+  assert.equal(result.turns[0].id,'room-retention-0');
+  assert.equal(result.turns[119].id,'room-retention-119');
+  assert.equal(result.turns[120].user.variants[0].content,'new message');
+}
+
+
+ // Compare the editing baseline, not a snapshot read after the request arrives.
+{
+  const {readConversationState,writeConversationState}=await import('../functions/chat-store.js');
+  const cv=await createConversation(db,'Concurrent fixture','main');
+  const first=await readConversationState(db,cv.id,{withRevision:true});
+  const second=await readConversationState(db,cv.id,{withRevision:true});
+  assert.equal(first.revision,second.revision);
+  const makeTurn=id=>({id,user:{variants:[{id:'user-'+id,content:id}]},assistant:{variantsByUserVariant:{0:[]}}});
+  first.state.turns.push(makeTurn('first'));
+  second.state.turns.push(makeTurn('second'));
+  await writeConversationState(db,cv.id,first.state,{baseRevision:first.revision});
+  await assert.rejects(()=>writeConversationState(db,cv.id,second.state,{baseRevision:second.revision}),e=>e.type==='history_changed'&&e.status===409);
+  const fresh=await readConversationState(db,cv.id,{withRevision:true});
+  assert.notEqual(fresh.revision,first.revision);
+  assert.deepEqual(fresh.state.turns.map(t=>t.id),['first']);
+  fresh.state.turns.push(makeTurn('second'));
+  await writeConversationState(db,cv.id,fresh.state,{baseRevision:fresh.revision});
+  assert.deepEqual((await readConversationState(db,cv.id)).turns.map(t=>t.id),['first','second']);
+}
+
+
+ // Landing completion may arrive after another device has saved a new turn.
+{
+  const {readConversationState,writeConversationState,writeLandingExchange,readLandingStatus}=await import('../functions/chat-store.js');
+  const cv=await createConversation(db,'Concurrent landing fixture','main');
+  const stale=await readConversationState(db,cv.id);
+  const fresh=await readConversationState(db,cv.id,{withRevision:true});
+  fresh.state.turns.push({id:'concurrent-landing-turn',user:{variants:[{id:'concurrent-landing-user',content:'keep me'}]}});
+  await writeConversationState(db,cv.id,fresh.state,{baseRevision:fresh.revision});
+  const result=await writeLandingExchange(db,cv.id,{state:stale,model_id:'fixture/model',letter_text:'hello',letter_hash:'fixture-hash',assistant_text:'reply'});
+  const saved=await readConversationState(db,cv.id);
+  assert.equal(saved.turns.length,2);
+  assert.equal(result.revision,(await readConversationState(db,cv.id,{withRevision:true})).revision);
+  assert.equal(saved.turns[0].id,'concurrent-landing-turn');
+  assert.equal(saved.turns[1].assistant.variantsByUserVariant['0'][0].id,result.assistant.id);
+  assert.equal((await readLandingStatus(db,cv.id,'fixture/model')).assistant_turn_id,saved.turns[1].id);
+  // Inject a competing write immediately before the landing batch. A failed
+  // comparison must not leave an orphan delivery record.
+  const originalBatch=db.batch.bind(db);
+  db.batch=async statements=>{
+    db.batch=originalBatch;
+    const current=await readConversationState(db,cv.id,{withRevision:true});
+    current.state.turns.push({id:'race-winner',user:{variants:[{id:'race-user',content:'winner'}]}});
+    await writeConversationState(db,cv.id,current.state,{baseRevision:current.revision});
+    return originalBatch(statements);
+  };
+  try{
+    await assert.rejects(()=>writeLandingExchange(db,cv.id,{state:saved,model_id:'fixture/race',letter_text:'race',letter_hash:'race-hash',assistant_text:'not committed'}),e=>e.type==='history_changed');
+  }finally{db.batch=originalBatch;}
+  assert.equal((await readLandingStatus(db,cv.id,'fixture/race')).sent,false);
+  assert.equal((await readConversationState(db,cv.id)).turns.at(-1).id,'race-winner');
+}
+
+// Actual UTF-8 boundaries and last-line SQL protection; synthetic data only.
+{
+  const {historyBytes,historyCapacity,assertHistoryCapacity,HISTORY_LIMIT_BYTES,HISTORY_WARNING_BYTES}=await import('../functions/chat-history-capacity.js');
+  assert.equal(historyBytes('雪😀'),7);
+  assert.equal(historyCapacity('a'.repeat(HISTORY_WARNING_BYTES)).warning,true);
+  assert.equal(assertHistoryCapacity('a'.repeat(HISTORY_LIMIT_BYTES)).length,HISTORY_LIMIT_BYTES);
+  assert.throws(()=>assertHistoryCapacity('雪'.repeat(600001)),e=>e.type==='history_capacity'&&e.status===413);
+  const cid=main.id;
+  const original=(await db.prepare('SELECT state_json FROM conversation_states WHERE conversation_id=?').bind(cid).first()).state_json;
+  await assert.rejects(()=>db.prepare('UPDATE conversation_states SET state_json=? WHERE conversation_id=?').bind('雪'.repeat(600001),cid).run(),/coast_history_capacity/);
+  assert.equal((await db.prepare('SELECT state_json FROM conversation_states WHERE conversation_id=?').bind(cid).first()).state_json,original);
+  await assert.rejects(()=>db.prepare('INSERT INTO conversation_states(conversation_id,state_json,updated_at) VALUES (?,?,?)').bind('capacity-fixture','a'.repeat(HISTORY_LIMIT_BYTES+1),0).run(),/coast_history_capacity/);
+}
+
+
+{
+  const {readFile}=await import('node:fs/promises');
+  const {routeChatApi}=await import('../functions/chat-router.js');
+  const {readConversationState}=await import('../functions/chat-store.js');
+  const f=JSON.parse(await readFile(new URL('./fixtures/history-contract-v1.json',import.meta.url),'utf8'));
+  const store=new D1Database(),env={COAST_CHAT_DB:store};
+  const cv=await createConversation(store,'Shared history HTTP contract','main');
+  const url='https://coast.test/api/chat/history?conversation_id='+encodeURIComponent(cv.id);
+  const call=async(method='GET',revision=null,payload=null)=>{
+    const headers={'Origin':'https://coast.test'};
+    if(revision!==null)headers['X-Coast-Base-Revision']=revision;
+    if(payload!==null)headers['Content-Type']='application/json';
+    const response=await routeChatApi(new Request(url,{method,headers,...(payload!==null?{body:JSON.stringify(payload)}:{})}),env);
+    return {status:response.status,body:await response.json()};
+  };
+  const a=await call(),b=await call();
+  assert.equal(a.status,200);assert.equal(b.status,200);
+  const base=a.body.history_revision;
+  assert.match(base,/^[a-f0-9]{64}$/);
+  assert.equal(b.body.history.history_revision,base);
+  const turns=Array.from({length:f.turn_count},(_,i)=>({
+    id:'fixture-turn-'+i,
+    user:{active:f.expected.active_user,variants:f.user_variants.map((content,j)=>({id:'fixture-u-'+i+'-'+j,content,created_at:f.updated_at}))},
+    assistant:{activeByUserVariant:{0:0,1:f.expected.active_assistant},variantsByUserVariant:Object.fromEntries(f.assistant_variants.map((content,j)=>[String(j),[{id:'fixture-a-'+i+'-'+j,content,created_at:f.updated_at}]]))}
+  }));
+  const put=await call('PUT',base,{version:f.history_version,updated_at:f.updated_at,turns});
+  assert.equal(put.status,200,JSON.stringify(put.body.error));
+  const fresh=await call();
+  assert.equal(fresh.status,200);
+  assert.notEqual(fresh.body.history_revision,base);
+  assert.equal(put.body.history_revision,fresh.body.history_revision);
+  assert.equal(fresh.body.history.history_revision,fresh.body.history_revision);
+  const saved=fresh.body.history;
+  assert.equal(saved.turns.length,f.turn_count);
+  assert.equal(saved.turns[0].id,f.expected.first_turn);assert.equal(saved.turns.at(-1).id,f.expected.last_turn);
+  let count=0;
+  for(const [i,t] of saved.turns.entries()){
+    assert.equal(t.id,turns[i].id);assert.equal(t.user.active,f.expected.active_user);
+    assert.deepEqual(t.user.variants.map(v=>v.content),f.user_variants);
+    assert.deepEqual(t.user.variants.map(v=>v.id),turns[i].user.variants.map(v=>v.id));
+    for(const [j,content] of f.assistant_variants.entries()){
+      const v=t.assistant.variantsByUserVariant[String(j)];
+      assert.equal(v.length,1);assert.equal(v[0].id,'fixture-a-'+i+'-'+j);assert.equal(v[0].content,content);
+      count+=v.length;
+    }
+    count+=t.user.variants.length;
+  }
+  assert.equal(count,f.expected.message_count);
+  const stale=await call('PUT',base,{turns:[]});
+  assert.equal(stale.status,f.expected.stale_write_status);assert.equal(stale.body.error.type,'history_changed');
+  assert.deepEqual((await call()).body.history,saved);
+  const stored=await readConversationState(store,cv.id,{withRevision:true});
+  assert.equal(stored.revision,fresh.body.history_revision);
+  assert.equal(stored.state.turns.length,f.turn_count);
+  assert.equal(Object.hasOwn(stored.state,'history_revision'),false);
+
+  assert.equal(Object.hasOwn(stored.state,'history_capacity'),false);
+  assert.equal(fresh.body.history_capacity.used_bytes,new TextEncoder().encode(store.database.prepare('SELECT state_json FROM conversation_states WHERE conversation_id=?').get(cv.id).state_json).length);
+}

@@ -42,7 +42,7 @@ export async function onRequest(context) {
   const url = new URL(request.url);
 
   if (url.pathname === '/login') return handleLogin(request, env);
-  if (url.pathname === '/logout') return handleLogout();
+  if (url.pathname === '/logout') return handleLogout(request, env);
   if (url.pathname === '/mailbox') return handleMailboxPage(request, env);
   if (isMailboxApiPath(url.pathname)) return routeMailboxApi(request, env);
   if (['GET', 'HEAD'].includes(request.method) && PUBLIC_PWA_ASSETS.has(url.pathname)) return next();
@@ -53,7 +53,9 @@ export async function onRequest(context) {
   ) return handleO3ReplyCardRequest(request);
   if (isMcpPublicPath(url.pathname)) return routeMcpRequest(request, env);
 
-  const session = await verifySession(request, env);
+  let session;
+  try { session=await verifySession(request, env); }
+  catch { return new Response('Session verification temporarily unavailable.',{status:503,headers:{'Cache-Control':'private, no-store','Retry-After':'5'}}); }
   if (!session) return unauthorized(request);
 
   if (isChatApiPath(url.pathname)) return routeChatApi(request, env);

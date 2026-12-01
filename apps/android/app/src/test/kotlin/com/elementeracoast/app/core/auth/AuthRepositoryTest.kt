@@ -92,13 +92,31 @@ class AuthRepositoryTest {
     }
 
     @Test
-    fun logoutClearsStoredCredentialEvenIfRemoteLogoutIsBestEffort() = kotlinx.coroutines.runBlocking {
-        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/login"))
+    fun logoutClearsStoredCredentialAfterConfirmedResponse() = kotlinx.coroutines.runBlocking {
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/login").setHeader("Set-Cookie", "__Host-coast_session=; Max-Age=0; Path=/"))
         val store = MemoryAuthStore(AuthSession("__Host-coast_session=bye", 4_000_000_000L))
         val repository = repository(store)
 
         repository.logout()
 
+        assertNull(store.load())
+    }
+
+    @Test
+    fun failedOrAmbiguousLogoutKeepsCredentialForRetry() = kotlinx.coroutines.runBlocking {
+        val session = AuthSession("__Host-coast_session=retry", 0L)
+        val store = MemoryAuthStore(session)
+        val repository = repository(store)
+        server.enqueue(MockResponse().setResponseCode(503))
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/login"))
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/login")
+            .setHeader("Set-Cookie", "__Host-coast_session=; Max-Age=0; Path=/"))
+        repeat(2) {
+            assertTrue(runCatching { repository.logout() }.isFailure)
+            assertEquals(session, store.load())
+            assertEquals(session.cookieHeader, server.takeRequest().getHeader("Cookie"))
+        }
+        repository.logout()
         assertNull(store.load())
     }
 

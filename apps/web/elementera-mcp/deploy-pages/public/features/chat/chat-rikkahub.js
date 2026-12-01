@@ -34,11 +34,10 @@ export function inspectRikkaHubConversation(c){
   const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(v);
   if(!id(c.source_window_id??c.sourceWindowId))errors.push('来源 ID 缺失或无效');
   if(!Array.isArray(c.messages)||!c.messages.length||c.messages.length>1200)return [...errors,'每窗须有 1–1200 条消息'];
-  let turns=0,userPending=false;const seen=new Set(),refs=new Set();
+  const seen=new Set(),refs=new Set();
   for(const m of c.messages){
     if(!m||!id(m.id)||seen.has(m.id)||!['user','assistant'].includes(m.role)||typeof m.content!=='string'){errors.push('有无效或重复消息');continue;}
     seen.add(m.id);
-    if(m.role==='user'){turns++;userPending=true;}else{if(!userPending)turns++;userPending=false;}
     const when=m.created_at??m.createdAt;
     if(typeof when!=='string'||!when.trim())errors.push('有缺失的消息时间');
     else if(LOCAL_TIME.test(when)&&Number.isFinite(Date.parse(when+'Z')))errors.push('部分消息时间缺少时区，请先确认原始时区');
@@ -48,8 +47,8 @@ export function inspectRikkaHubConversation(c){
     else attachments.forEach(a=>refs.add(a.id));
     if(!m.content.trim()&&!attachments.length)errors.push('有空消息');
   }
-  if(turns>=400)errors.push('达到 400 轮窗口容量，无法留出续聊空间');
-  if(new TextEncoder().encode(JSON.stringify(c.messages.map(m=>({id:m?.id,content:m?.content,created_at:m?.created_at??m?.createdAt,model_id:m?.model_id??m?.modelId})))).length>1500000)errors.push('正文与元数据超过 1500000 UTF-8 字节；完整状态还需服务端校验');
+  const estimatedBytes=new TextEncoder().encode(JSON.stringify(c.messages.map(m=>({id:m?.id,content:m?.content,created_at:m?.created_at??m?.createdAt,model_id:m?.model_id??m?.modelId})))).length;
+  if(estimatedBytes>1800000)errors.push(`正文与元数据预检 ${estimatedBytes} 字节，超过云端 1800000 字节；保留原件，完整状态以服务端校验为准`);
   const originals=c.attachments??[];
   if(!Array.isArray(originals)||originals.length>40)errors.push('附件原件超过 40 或格式无效');
   else {

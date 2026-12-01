@@ -92,7 +92,9 @@ fun SnowLetterSurface(
             Modifier.creamPaperFrame(
                 color = creamPaperFill(role, appearance, fallbackColor),
                 shape = shape,
-                pressed = pressed
+                pressed = pressed,
+                outlineColor = appearance.palette.border,
+                shadowColor = androidx.compose.ui.graphics.lerp(appearance.palette.surface, appearance.palette.border, .55f)
             )
         }
         cloud -> {

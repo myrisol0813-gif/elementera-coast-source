@@ -1,3 +1,4 @@
+import { requireReplyHeadroom } from './chat-history-capacity.js';
 import { assembleCleanContext } from './context-assemble-clean.js';
 import {
   createConversation,
@@ -145,7 +146,7 @@ function existingTurnByVariantId(state, variantId) {
 
 export async function appendRoomMessage(db, roomType, value = {}) {
   const conversation = await resolveConversation(db, roomType, value.conversation_id);
-  const state = await readConversationState(db, conversation.id);
+  const {state,revision}=await readConversationState(db,conversation.id,{withRevision:true});
   const toolCallId = clip(value.tool_call_id, 160);
   const variantId = toolCallId ? sanitizeId(toolCallId, 'external_user') : sanitizeId(crypto.randomUUID(), 'external_user');
   const existing = existingTurnByVariantId(state, variantId);
@@ -182,9 +183,8 @@ export async function appendRoomMessage(db, roomType, value = {}) {
     assistant: { activeByUserVariant: { 0: 0 }, variantsByUserVariant: { 0: [] } },
   };
   state.turns.push(turn);
-  state.turns = state.turns.slice(-100);
   state.updated_at = createdAt;
-  const saved = await writeConversationState(db, conversation.id, state);
+  const saved=await writeConversationState(db,conversation.id,state,{baseRevision:revision});
   return { conversation: await getConversation(db, conversation.id), state: saved, turn, idempotent: false };
 }
 
@@ -221,6 +221,7 @@ async function sendOfficialRoomMessage(env, roomType, value = {}) {
     };
   }
 
+  await requireReplyHeadroom(db,appended.conversation.id);
   const profile = await readProfile(db);
   const model = clip(value.model || profile.current_chat_model, 180);
   if (!model) {
@@ -280,15 +281,18 @@ async function sendOfficialRoomMessage(env, roomType, value = {}) {
     desk_slip: deskSlip,
     display_author: identityReply.display_author,
   };
-  turn.assistant.variantsByUserVariant['0'] = [assistant];
-  turn.assistant.activeByUserVariant['0'] = 0;
-  const nextState = normalizeState(appended.state);
-  const target = nextState.turns.find((item) => item.id === turn.id);
-  if (target) {
-    target.assistant.variantsByUserVariant['0'] = [assistant];
-    target.assistant.activeByUserVariant['0'] = 0;
+  // Generation may take a long time; append only to the unchanged source branch
+  // in the latest snapshot, not to the pre-generation history.
+  const {state:nextState,revision}=await readConversationState(db,appended.conversation.id,{withRevision:true});
+  const target=nextState.turns.find(item=>item.id===turn.id);
+  const targetUser=target?.user?.variants?.[0];
+  if(!targetUser||targetUser.id!==userVariant.id||targetUser.content!==userVariant.content||
+      target.assistant.variantsByUserVariant['0']?.length){
+    throw Object.assign(new Error('原消息分支已变化；没有覆盖记录，也不会自动重试生成。'),{type:'history_changed',status:409});
   }
-  const saved = await writeConversationState(db, appended.conversation.id, nextState);
+  target.assistant.variantsByUserVariant['0']=[assistant];
+  target.assistant.activeByUserVariant['0']=0;
+  const saved=await writeConversationState(db,appended.conversation.id,nextState,{baseRevision:revision});
   const savedAssistant = saved.turns
     .find((item) => item.id === turn.id)
     ?.assistant?.variantsByUserVariant?.['0']?.[0] || assistant;

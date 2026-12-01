@@ -1,3 +1,4 @@
+import {ensureLegacyArchiveSchema,legacyArchiveColumn,projectLegacyArchiveHistory} from './coast-archive-v2-legacy-media.js';
 import {readDreamArchive,validateDreamMediaOrigin,validateDreamCandidateOrigin} from './dream-tide-archive.js';
 import { safeToolPage } from './coast-archive-v2-tool-audit.js';
 import { ensureChatSchema } from './chat-store.js';
@@ -47,15 +48,16 @@ export async function readArchiveChat(db,conversationId){
   const conversation=await db.prepare(modules.chat.sql+' AND id=?').bind(conversationId).first();
   if(!conversation)throw Object.assign(Error('conversation not found'),{status:404});
   await recoverStaleReplyRuns(db,Date.now(),conversationId);
-  if(conversation.source==='rikkahub')await (await import('./rikkahub-import-store.js')).migrateLegacyRikkaAttachments(db,conversationId);
+  const legacy=conversation.source==='rikkahub';
+  if(legacy)await ensureLegacyArchiveSchema(db);
   // Check the ledger in the same SQL snapshot as the history. Never archive
   // a claimed/pending media slot without the execution state that owns it.
-  const row=await db.prepare("SELECT s.state_json,s.updated_at,EXISTS(SELECT 1 FROM chat_reply_runs r WHERE r.conversation_id=s.conversation_id AND r.status='running') AS reply_active FROM conversation_states s WHERE s.conversation_id=?").bind(conversationId).first();
+  const row=await db.prepare("SELECT s.state_json,s.updated_at,EXISTS(SELECT 1 FROM chat_reply_runs r WHERE r.conversation_id=s.conversation_id AND r.status='running') AS reply_active"+(legacy?", "+legacyArchiveColumn:"")+" FROM conversation_states s WHERE s.conversation_id=?").bind(conversationId).first();
   if(!row)throw Object.assign(Error('conversation history missing'),{status:409});
   if(row.reply_active)throw Object.assign(Error('该窗口正在连续回复，请结束本组后重新导出。'),{status:409,type:'archive_reply_run_active'});
   // Preserve the persisted JSON text, including historical receipt numeric tokens.
   const dream_tide=await readDreamArchive(db,conversationId);
-  return {conversation,history_json:row.state_json,history_updated_at:row.updated_at,...(dream_tide?{dream_tide}:{})};
+  return {conversation,history_json:legacy?await projectLegacyArchiveHistory(db,row,conversationId):row.state_json,history_updated_at:row.updated_at,...(dream_tide?{dream_tide}:{})};
 }
 export async function readArchiveVoice(db,clipId){
   check(id.test(clipId),'invalid voice clip id');await ensureVoiceSchema(db);

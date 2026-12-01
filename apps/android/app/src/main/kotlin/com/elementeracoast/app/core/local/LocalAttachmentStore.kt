@@ -273,7 +273,7 @@ internal fun runLocalManualImageGeneration(store:LocalPersistence,config:LocalPr
         onSaved?.invoke(saved)
         val history=store.readConsistent{requireNotNull(RemoteCacheStore(it,strictReads=true).history(cid))}
         val codec=Json{encodeDefaults=false;explicitNulls=false}
-        return buildJsonObject{put("ok",true);put("attachment",codec.encodeToJsonElement(RemoteAttachment.serializer(),saved.attachment));put("readback",saved.readback.receipt);put("history",codec.encodeToJsonElement(RemoteHistory.serializer(),history.copy(conversationId=cid)))}
+        return buildJsonObject{put("ok",true);put("attachment",codec.encodeToJsonElement(RemoteAttachment.serializer(),saved.attachment));put("readback",saved.readback.receipt);put("history",codec.encodeToJsonElement(RemoteHistory.serializer(),LocalHistoryRevision.receipt(history.copy(conversationId=cid))))}
     }catch(e:Exception){
         store.atomic{s->
             val cache=RemoteCacheStore(s,strictReads=true)

@@ -22,6 +22,7 @@ await writeProfile(db, {
 
 const originalFetch = globalThis.fetch;
 let chatCalls = 0;
+let duringGeneration = null;
 globalThis.fetch = async (input, options = {}) => {
   const url = String(input);
   if (url.includes('/models')) {
@@ -37,6 +38,7 @@ globalThis.fetch = async (input, options = {}) => {
   }
   if (url.includes('/chat/completions')) {
     chatCalls += 1;
+    if(duringGeneration){const callback=duringGeneration;duringGeneration=null;await callback();}
     const payload = JSON.parse(options.body || '{}');
     return new Response(JSON.stringify({
       id: `mock-${chatCalls}`,
@@ -96,6 +98,18 @@ try {
   assert.ok(lighthouse.assistant.usage?.total_tokens > 0);
   assert.ok(lighthouse.assistant.desk_slip);
   assert.equal(chatCalls, 2, 'radio and lighthouse MCP messages should each trigger one API reply');
+
+  // Concurrent ordinary/MCP append during inference must survive the reply commit.
+  const {createConversation}=await import('../functions/chat-store.js');
+  const {appendRoomMessage}=await import('../functions/room-conversation-service.js');
+  const cv=await createConversation(db,'Concurrent room fixture','radio');
+  duringGeneration=()=>appendRoomMessage(db,'radio',{conversation_id:cv.id,text:'concurrent message',tool_call_id:'fixture-concurrent'});
+  const simultaneous=await sendOfficialRadioMessage(env,{conversation_id:cv.id,text:'original question',tool_call_id:'fixture-original'});
+  const finalState=await readConversationState(db,cv.id);
+  assert.equal(finalState.turns.length,2);
+  assert.equal(finalState.turns[0].user.variants[0].content,'original question');
+  assert.equal(finalState.turns[0].assistant.variantsByUserVariant['0'][0].id,simultaneous.assistant.id);
+  assert.equal(finalState.turns[1].user.variants[0].content,'concurrent message');
 
   console.log('mcp-room-turn-receipt: ok');
 } finally {

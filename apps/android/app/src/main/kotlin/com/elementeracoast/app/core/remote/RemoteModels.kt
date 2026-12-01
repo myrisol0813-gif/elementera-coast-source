@@ -112,7 +112,9 @@ data class RemoteHistory(
     val turns: List<RemoteTurn> = emptyList(),
     @SerialName("conversation_id") val conversationId: String? = null,
     // Source database write clock, distinct from the history document clock.
-    @SerialName("archive_storage_updated_at") val archiveStorageUpdatedAt: Long? = null
+    @SerialName("archive_storage_updated_at") val archiveStorageUpdatedAt: Long? = null,
+    // Editing base supplied by the authoritative history response, not a local clock.
+    @SerialName("history_revision") val historyRevision: String? = null
 )
 
 @Serializable

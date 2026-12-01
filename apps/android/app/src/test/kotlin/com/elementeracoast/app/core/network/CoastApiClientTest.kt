@@ -8,6 +8,7 @@ import com.elementeracoast.app.core.remote.RemoteDailyDiaryCreateRequest
 import com.elementeracoast.app.core.remote.RemoteDailyMomentCreateRequest
 import com.elementeracoast.app.core.remote.RemoteDailyProfilePatch
 import com.elementeracoast.app.core.remote.RemoteHistory
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.toList
@@ -35,6 +36,89 @@ class CoastApiClientTest {
     }
 
     @After fun tearDown() { server.shutdown() }
+
+    @Test
+    fun cloudArchiveFailureReportsStageAndCountWithoutPrivateBody() = runBlocking {
+        server.enqueue(jsonResponse("""{"record_modules":["chat"],"detail_modules":{}}"""))
+        val rows=(1..15).joinToString(",") { """{"id":"fixture-$it"}""" }
+        server.enqueue(jsonResponse("""{"items":[$rows],"next_cursor":null}"""))
+        for(i in 1..14)server.enqueue(jsonResponse("""{"conversation":{"id":"fixture-$i"},"history_json":"{}"}"""))
+        server.enqueue(MockResponse().setResponseCode(503).setHeader("CF-Ray","0123456789abcdef-SJC").setBody("private-fixture-body"))
+        val dir=kotlin.io.path.createTempDirectory().toFile()
+        val output=java.io.File(dir,"backup.zip")
+        try {
+            val failure=runCatching {
+                com.elementeracoast.app.core.local.ArchiveV2NativeCollector.collectCloud(api,output,"com.elementeracoast.source")
+            }.exceptionOrNull()
+            assertTrue(failure is com.elementeracoast.app.core.local.ArchiveV2ExportFailure)
+            assertTrue(failure!!.message!!.contains("records:chat:detail"))
+            assertTrue(failure.message!!.contains("已采集 14 项"))
+            assertTrue(failure.message!!.contains("HTTP 503"))
+            assertTrue(failure.message!!.contains("0123456789abcdef-SJC"))
+            assertTrue(!failure.message!!.contains("private-fixture-body"))
+            assertTrue(!output.exists())
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test
+    fun archiveResumeUsesCapacityThenExactManifestAndVerificationReceipts() = runBlocking {
+        val manifest=com.elementeracoast.app.core.local.ArchiveV2Manifest(
+            "elementera-coast-archive",2,"backend","com.elementeracoast.source","2026-01-01T00:00:00Z",
+            com.elementeracoast.app.core.local.ArchiveV2Manifests.modules.map {
+                com.elementeracoast.app.core.local.ArchiveV2Coverage(it,"unavailable",0)
+            },emptyList(),emptyList())
+        server.enqueue(jsonResponse("""{"ok":true,"within_known_limits":true}"""))
+        server.enqueue(jsonResponse("""{"ok":true,"session":{"id":"resume-fixture","resumed":true}}"""))
+        server.enqueue(jsonResponse("""{"ok":true,"verified_objects":0,"all_objects_verified":false}"""))
+        server.enqueue(jsonResponse("""{"ok":true,"verified_objects":1,"all_objects_verified":true,"publication_pending":true}"""))
+        assertTrue(api.archiveV2RestoreCapacity(manifest,"chat","fixture")["within_known_limits"].toString()=="true")
+        assertTrue(api.archiveV2AcquireSession(manifest)["session"].toString().contains("resume-fixture"))
+        api.archiveV2Verification("resume-fixture",manifest)
+        val hash="a".repeat(64)
+        assertTrue(api.archiveV2Verification("resume-fixture",manifest,listOf(hash))["publication_pending"].toString()=="true")
+        val paths=listOf("/api/archive/v2/restore-capacity","/api/archive/v2/sessions/acquire","/api/archive/v2/sessions/resume-fixture/verification","/api/archive/v2/sessions/resume-fixture/verification")
+        for((index,path) in paths.withIndex()){
+            val request=server.takeRequest()
+            assertEquals(path,request.path)
+            assertEquals("POST",request.method)
+            assertEquals(config.origin,request.getHeader("Origin"))
+            val body=request.body.readUtf8()
+            assertTrue(body.contains("\"manifest\""))
+            assertEquals(index==3,body.contains("\"hashes\""))
+            assertTrue(!body.contains("\"confirm\""))
+        }
+    }
+
+    @Test
+    fun requestBudgetsKeepStreamingSeparateFromOrdinaryRequests() {
+        assertEquals(CoastRequestBudget.Ordinary, CoastRequestBudget.forPath("/api/session"))
+        assertEquals(CoastRequestBudget.Ordinary, CoastRequestBudget.forPath("/api/chat/history"))
+        assertEquals(CoastRequestBudget.LongOperation, CoastRequestBudget.forPath("/api/chat/image-generate"))
+        assertEquals(CoastRequestBudget.LongOperation, CoastRequestBudget.forPath("/api/archive/v2/sessions"))
+        assertEquals(CoastRequestBudget.LongOperation, CoastRequestBudget.forPath("/api/memory/soil/organize"))
+        assertEquals(CoastRequestBudget.Streaming, CoastRequestBudget.forPath("/api/chat/reply-sequence", true))
+        assertTrue(CoastRequestBudget.Ordinary.idleSeconds > 0)
+        assertTrue(CoastRequestBudget.LongOperation.totalSeconds > CoastRequestBudget.Ordinary.totalSeconds)
+        assertEquals(0L, CoastRequestBudget.Streaming.totalSeconds)
+    }
+
+    @Test
+    fun cancellingOrdinaryRequestCancelsUnderlyingCall() = runBlocking {
+        val cancelled = java.util.concurrent.CountDownLatch(1)
+        val listener = object : okhttp3.EventListener() {
+            override fun canceled(call: okhttp3.Call) { cancelled.countDown() }
+        }
+        val transport = CoastHttpClient(config, store).client.newBuilder().eventListener(listener).build()
+        val cancellableApi = CoastApiClient(config, transport)
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+        val job = async(kotlinx.coroutines.Dispatchers.IO) { cancellableApi.getSession() }
+        val received = server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS)
+        assertEquals("/api/session", received?.path)
+        job.cancel()
+        job.join()
+        assertTrue(cancelled.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue(job.isCancelled)
+    }
 
     @Test
     fun authenticatedWritesInjectCookieAndOriginWithoutLoggingSecrets() = runBlocking {
@@ -258,4 +342,17 @@ class CoastApiClientTest {
         assertEquals("invalid_reply_sequence_event",(runCatching{api.streamReplyRun(request).toList()}.exceptionOrNull() as? CoastApiException)?.type)
     }
 
+
+    @Test fun historyWritesSendOriginalRevisionNotLocalTimestamp()=runBlocking{
+        val base="a".repeat(64);val next="b".repeat(64)
+        server.enqueue(jsonResponse("""{"ok":true,"history":{"history_revision":"$base","turns":[]}}"""))
+        server.enqueue(jsonResponse("""{"ok":true,"history":{"history_revision":"$next","turns":[]}}"""))
+        val history=api.getHistory("c1")
+        assertEquals(base,history.historyRevision)
+        assertEquals(next,api.putHistory("c1",history.copy(updatedAt="edited-local-clock")).historyRevision)
+        server.takeRequest()
+        val request=server.takeRequest()
+        assertEquals(base,request.getHeader("X-Coast-Base-Revision"))
+        assertTrue(!request.body.readUtf8().contains(base))
+    }
 }

@@ -1,23 +1,23 @@
 // PWA shell cache for the current Coast application surface.
-const CACHE_NAME = 'elementera-coast-source-app-53';
+const CACHE_NAME = 'elementera-coast-source-app-54';
 const CORE = Object.freeze([
   '/',
   '/index.html',
   '/manifest.json',
-  '/public/styles/tokens.css?v=coast-source-app-53',
-  '/public/styles/shell.css?v=coast-source-app-53',
-  '/public/styles/chat.css?v=coast-source-app-53',
-  '/public/styles/calendar.css?v=coast-source-app-53',
-  '/public/styles/library.css?v=coast-source-app-53',
-  '/public/styles/mcp-letter.css?v=coast-source-app-53',
-  '/public/styles/rikkahub.css?v=coast-source-app-53',
-  '/public/styles/features.css?v=coast-source-app-53',
+  '/public/styles/tokens.css?v=coast-source-app-54',
+  '/public/styles/shell.css?v=coast-source-app-54',
+  '/public/styles/chat.css?v=coast-source-app-54',
+  '/public/styles/calendar.css?v=coast-source-app-54',
+  '/public/styles/library.css?v=coast-source-app-54',
+  '/public/styles/mcp-letter.css?v=coast-source-app-54',
+  '/public/styles/rikkahub.css?v=coast-source-app-54',
+  '/public/styles/features.css?v=coast-source-app-54',
   '/public/styles/cross-window.css',
-  '/public/styles/desk.css?v=coast-source-app-53',
-  '/public/styles/dev-hands.css?v=coast-source-app-53',
+  '/public/styles/desk.css?v=coast-source-app-54',
+  '/public/styles/dev-hands.css?v=coast-source-app-54',
   '/public/styles/daily.css',
   '/public/styles/model-metadata.css',
-  '/public/app.js?v=coast-source-app-53',
+  '/public/app.js?v=coast-source-app-54',
   '/public/core/api.js',
   '/public/core/danger.js',
   '/public/core/dom.js',
@@ -39,10 +39,12 @@ const CORE = Object.freeze([
   '/public/features/chat/chat-context.js',
   '/public/features/chat/chat-furniture.js',
   '/public/features/chat/chat-conversations.js',
+  '/public/features/chat/history-recovery.js',
   '/public/features/chat/chat-generation.js',
   '/public/features/chat/chat-reply-sequence.js',
   '/public/features/chat/chat-reply-sequence-generation.js',
   '/public/features/chat/chat-manual-image.js',
+  '/public/features/chat/chat-media-rebase.js',
   '/public/features/chat/chat-local-time.js',
   '/public/features/chat/chat-title-landing.js',
   '/public/features/chat/chat-model-metadata.js',
@@ -136,14 +138,14 @@ async function networkFirst(request) {
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE)));
-  self.skipWaiting();
+  // Let the browser wait for old controlled pages to close naturally.
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(caches.keys().then((keys) => Promise.all(
-    keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)),
+    keys.filter((key) => key.startsWith("elementera-coast-source-app-") && key !== CACHE_NAME).map((key) => caches.delete(key)),
   )));
-  self.clients.claim();
+  // Existing pages keep their controller; never force a mid-session switch.
 });
 
 self.addEventListener('fetch', (event) => {
@@ -155,10 +157,6 @@ self.addEventListener('fetch', (event) => {
     || url.pathname.startsWith('/mcp')
     || url.pathname.startsWith('/.well-known/')
     || ['/login', '/logout', '/mailbox'].includes(url.pathname)) return;
-
-    event.respondWith(networkFirst(request));
-    return;
-  }
 
   if (request.mode === 'navigate') {
     event.respondWith(fetch(request).catch(async () => (

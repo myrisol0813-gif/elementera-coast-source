@@ -118,6 +118,8 @@ class LocalAttachmentArchiveTest {
         cache.putProfile(RemoteProfile(currentImageModel=config.modelId("fixture/paid")))
         assertTrue(runCatching{runLocalManualImageGeneration(store,config.copy(baseUrl="https://other.example/v1"),input,discover,mock)}.isFailure)
         val result=runLocalManualImageGeneration(store,config,input,discover,mock)
+        val receipt=kotlinx.serialization.json.Json{ignoreUnknownKeys=true}.decodeFromJsonElement(com.elementeracoast.app.core.remote.RemoteHistory.serializer(),result.getValue("history"))
+        assertEquals(LocalHistoryRevision.fingerprint(receipt),receipt.historyRevision)
         assertTrue(result["ok"]!!.jsonPrimitive.boolean)
         val reply=cache.history(cid)!!.turns.single().assistant.variantsByUserVariant.getValue("0").single()
         assertEquals("",reply.content);assertEquals("stop",reply.finishReason);assertEquals("assistant1",reply.attachments.single().imageGeneration!!.messageId);assertEquals(0.025,reply.attachments.single().imageGeneration!!.costUsd!!,0.0)

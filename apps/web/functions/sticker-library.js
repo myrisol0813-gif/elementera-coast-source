@@ -1,4 +1,4 @@
-import {ensureChatAttachmentSchema,getChatAttachmentRecord,MAX_ATTACHMENT_BYTES} from './chat-attachments.js';
+import {ensureChatAttachmentSchema,getChatAttachmentRecord,MAX_ATTACHMENT_BYTES,attachmentIntegrityInsert} from './chat-attachments.js';
 import {readConversationState,normalizeState} from './chat-store.js';
 import {attachmentOrigin} from './attachment-origin.js';
 import {prepareGeneratedImageReadback} from './independent-image.js';
@@ -154,6 +154,7 @@ export async function deliverSticker(db,input,{allowSend=false,sequenceId=null}=
   for(let i=0;i<original.bytes.length;i+=chunkSize)stmts.push(query(db,
     'INSERT INTO chat_attachment_chunks (attachment_id,chunk_index,data) SELECT ?,?,? WHERE '+guard,
     [id,Math.floor(i/chunkSize),original.bytes.slice(i,i+chunkSize),...args]));
+  stmts.push(await attachmentIntegrityInsert(db,id,original.bytes,{guard,args}));
   stmts.push(query(db,'UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND '+guard,
     [encoded,stamp,cid,...args]));
   stmts.push(query(db,'UPDATE conversations SET updated_at=? WHERE id=? AND deleted_at IS NULL AND EXISTS (SELECT 1 FROM conversation_states WHERE conversation_id=? AND state_json=?)',
@@ -222,6 +223,7 @@ export async function uploadOwnerSticker(db,{name,mime,description,bytes},{actor
     query(db,"INSERT INTO chat_attachments(id,conversation_id,turn_id,kind,name,mime,size,data,created_at,updated_at) SELECT ?,id,NULL,'image',?,?,?,?,?,? FROM ("+source+")",[aid,safeName,mime,bytes.length,new Uint8Array(),now,now])
   ];
   for(let offset=0;offset<bytes.length;offset+=1500000)stmts.push(query(db,'INSERT INTO chat_attachment_chunks(attachment_id,chunk_index,data) VALUES(?,?,?)',[aid,Math.floor(offset/1500000),bytes.slice(offset,offset+1500000)]));
+  stmts.push(await attachmentIntegrityInsert(db,aid,bytes));
   stmts.push(query(db,"INSERT INTO coast_sticker_library(id,conversation_id,attachment_id,description,author,enabled,created_at,updated_at) SELECT ?,conversation_id,id,?,'owner',1,?,? FROM chat_attachments WHERE id=?",[sid,desc,now,now,aid]));
   await db.batch(stmts);
   const row=await query(db,'SELECT conversation_id FROM chat_attachments WHERE id=?',[aid]).first();

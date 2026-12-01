@@ -173,7 +173,8 @@ export function createSettings({ storage, shell, chat, router, toast, memory, da
       row('导出', '归档 ZIP · 原件与清单', 'settings:export-v2')
       + row('导出 HTML', '离线阅读 ZIP · 解压后打开 index.html', 'settings:export-html')
       + row('导入完整备份', '自动识别 ZIP / 旧版迁移 JSON · 先预览再确认', 'settings:transfer-open')
-      + row('导入外部记录', 'RikkaHub ZIP / JSON · 选择迁入位置', 'chat:import-rikkahub')),
+      + row('导入外部记录', 'RikkaHub ZIP / JSON · 选择迁入位置', 'chat:import-rikkahub')
+      + line('浏览器等待与恢复', '普通聊天与流式请求没有统一的浏览器总等待秒数；实际受连接、服务端和模型供应商限制。断线或超时后先核对窗口及保存提醒，不要直接重发。')),
   }));
 
   router.register('settings-theme', () => ({
@@ -337,7 +338,15 @@ export function createSettings({ storage, shell, chat, router, toast, memory, da
       return;
     }
     if (name === 'logout') {
-      globalThis.location.assign('/logout');
+      if(target.disabled)return;
+      target.disabled=true;
+      try{
+        const receipt=await requestJson('/logout',{method:'POST'});
+        if(receipt.logged_out!==true)throw new Error('logout_unconfirmed');
+        globalThis.location.replace('/login');
+      }catch{
+        toast('尚未确认服务器退出，请联网后重试。聊天与记忆不会被删除。',5200);
+      }finally{target.disabled=false;}
       return;
     }
     if (name === 'export-v2') {

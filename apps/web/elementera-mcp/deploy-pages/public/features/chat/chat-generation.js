@@ -1,6 +1,7 @@
 import { createManualImageSender, prepareAutonomousImageTurn, imageToolSucceeded } from './chat-manual-image.js';
+import { readReservedMediaRebase } from './chat-media-rebase.js';
 import { API, requestJson } from '../../core/api.js';
-import { activeBranch, appendAssistantVariant, appendTurn, updateAssistantVariant } from '../chat-state.js';
+import { activeBranch, onlineHistoryFits, appendAssistantVariant, appendTurn, updateAssistantVariant } from '../chat-state.js';
 import { DEFAULT_MODEL, isImageModel } from './chat-profile.js';
 import { contextMessages as buildContextMessages } from './chat-context.js';
 import { chatRequestContext as buildChatRequestContext } from './chat-request-context.js';
@@ -19,12 +20,8 @@ function soilIsBlank(soil = {}) {
 }
 
 function crossWindowFailureSection(error, deskSlip) {
-  const fromDesk = deskSlip?.cross_window;
-  if (fromDesk && typeof fromDesk === 'object' && fromDesk.mode !== 'off') return fromDesk;
-  const direct = error?.details?.cross_window;
-  if (direct && typeof direct === 'object') return direct;
-  const nested = error?.details?.details?.cross_window;
-  return nested && typeof nested === 'object' ? nested : null;
+  const candidates = [deskSlip?.cross_window, error?.details?.cross_window, error?.details?.details?.cross_window];
+  return candidates.find((section, index) => section && typeof section === 'object' && (index !== 0 || section.mode !== 'off')) || null;
 }
 
 function visibleCrossWindowFailure(error, deskSlip) {
@@ -92,6 +89,7 @@ export function createChatGeneration({
     const targetConversation = runtime.conversations.find((item) => item.id === conversationId);
     if (targetConversation?.room_type === 'lighthouse') return;
     const original = runtime.histories.get(conversationId);
+    if(original&&!onlineHistoryFits(original)){toast('在线窗口剩余容量不足以生成回复，请保留历史并换新窗口。');return false;}
     if(original?.context_settings?.reply_sequence_enabled===true&&['main','radio'].includes(targetConversation?.room_type)&&targetConversation?.source!=='rikkahub')
       return generateSequence(conversationId,turnId,original,{dogtalkSubmission,crossWindowSubmission});
     const appended = appendAssistantVariant(original, turnId, { content: CONNECTING_TEXT });
@@ -119,7 +117,7 @@ export function createChatGeneration({
       ...(dogtalkSubmission ? { dogtalk: dogtalkSubmission } : {}),
       ...(crossWindowSubmission ? { cross_window: crossWindowSubmission } : {}),
     };
-    let patch;
+    let patch, mediaBaseline=null;
     let generated = false;
     let finishReason = '';
     const streamState = {
@@ -132,7 +130,7 @@ export function createChatGeneration({
       deskSlip: null,
     };
     try {
-      await prepareAutonomousImageTurn(runtime,conversationId,appended,payload,saveHistory);
+      mediaBaseline=await prepareAutonomousImageTurn(runtime,conversationId,appended,payload,saveHistory);
       if (streamingEnabled) {
         const streamed = await runChatStreamFlow({
           payload,
@@ -198,6 +196,8 @@ export function createChatGeneration({
 
     runtime.finalizing = true; runtime.finalizingConversationId = conversationId;
     try {
+    const rebased = await readReservedMediaRebase(mediaBaseline, conversationId, {turnId,userId:activeBranch(appended.turn).user.id,messageId:appended.variant.id});
+    if (rebased) setHistory(conversationId, rebased);
     const latest = patchGeneratedVariant(conversationId, turnId, appended, patch, { render: false });
     if (runtime.generation?.controller === controller) runtime.generation = null;
     renderMessages(conversationId);
@@ -242,6 +242,7 @@ export function createChatGeneration({
       display_author: '屋主',
       attachments: attachmentList,
     });
+    if(!onlineHistoryFits(appended.state,runtime.conversations.find(item=>item.id===runtime.currentId)?.room_type!=='lighthouse')){toast('在线窗口剩余容量不足，本条未发送。请保留历史并换新窗口。');return false;}
     setHistory(runtime.currentId, appended.state);
     composerState();
     renderMessages();

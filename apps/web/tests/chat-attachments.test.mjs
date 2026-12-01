@@ -119,6 +119,7 @@ const generatedPng=Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,8
 const savedImage=await saveGeneratedImageOriginal(db,{conversationId:conversation.id,turnId:generatedTurn,messageId:generatedMessage,generated:{bytes:generatedPng,mime:'image/png',provider:'openrouter',requested_model:'fixture/image:free',reported_model:'fixture/image:free',cost_usd:0,prompt:'draw a wolf'},visionSupported:true});
 const savedOriginal=await getChatAttachmentRecord(db,conversation.id,savedImage.attachment.id);
 assert.equal(savedOriginal.turn_id,generatedTurn);
+assert.equal(savedOriginal.integrity,'sha256_verified');
 assert.deepEqual(new Uint8Array(savedOriginal.data),generatedPng);
 assert.equal(savedImage.readback.receipt.status,'prepared');
 assert.equal(savedImage.attachment.image_generation.message_id,generatedMessage);
@@ -141,6 +142,7 @@ await writeProfile(jobDb,{current_image_model:'fixture/missing',model_box:{image
 await assert.rejects(()=>runManualImageGeneration(jobEnv,jobInput,{generate:mockGenerate,discover:mockDiscover}),e=>e.type==='image_model_unavailable');
 await writeProfile(jobDb,{current_image_model:'fixture/paid',model_box:{image:['fixture/paid']}});
 const jobResult=await runManualImageGeneration(jobEnv,jobInput,{generate:mockGenerate,discover:mockDiscover});
+assert.match(jobResult.history.history_revision,/^[a-f0-9]{64}$/);
 assert.equal(jobResult.history.turns[0].assistant.variantsByUserVariant['0'][0].content,'');
 assert.equal(jobResult.history.turns[0].assistant.variantsByUserVariant['0'][0].finish_reason,'stop');
 assert.deepEqual(jobResult.history.turns[0].assistant.variantsByUserVariant['0'][0].attachments,[jobResult.attachment]);
@@ -254,4 +256,157 @@ for(const vision of [true,false,null]){
   const saved=(await readConversationState(jobDb,c.id)).turns[0].assistant.variantsByUserVariant['0'][0];
   assert.equal(saved.attachments.length,1);
   assert.deepEqual(new Uint8Array((await getChatAttachmentRecord(jobDb,c.id,saved.attachments[0].id)).data),generatedPng);
+}
+
+
+{
+  const {privateMediaResponse}=await import('../functions/private-media-response.js');
+  const svg=new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+  for(const mime of ['image/svg+xml','text/html','image/png','image/jpeg','image/webp']){
+    const response=privateMediaResponse(svg,{mime,name:'测试.svg'});
+    assert.equal(response.headers.get('Content-Type'),'application/octet-stream');
+    assert.match(response.headers.get('Content-Disposition'),/^attachment;/);
+    assert.match(response.headers.get('Content-Disposition'),/filename\*=UTF-8''/);
+    assert.match(response.headers.get('Cache-Control'),/no-store/);
+    assert.equal(response.headers.get('X-Content-Type-Options'),'nosniff');
+    assert.equal(response.headers.get('Cross-Origin-Resource-Policy'),'same-origin');
+    assert.match(response.headers.get('Content-Security-Policy'),/sandbox/);
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()),svg);
+  }
+  const png=Uint8Array.from([137,80,78,71,13,10,26,10,0]);
+  const response=privateMediaResponse(png,{mime:'image/png',name:'图.png'});
+  assert.equal(response.headers.get('Content-Type'),'image/png');
+  assert.match(response.headers.get('Content-Disposition'),/^inline;/);
+  assert.match(response.headers.get('Cache-Control'),/no-store/);
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()),png);
+  assert.match(privateMediaResponse(png,{mime:'image/png',allowInline:false}).headers.get('Content-Disposition'),/^attachment;/);
+  const {renderMessageAttachments}=await import('../elementera-mcp/deploy-pages/public/features/chat/chat-attachments.js');
+  const card=renderMessageAttachments([{id:'svg',type:'image',mime:'image/svg+xml',name:'test.svg'}],'fixture');
+  assert.ok(card.includes('download'));
+  assert.ok(!card.includes('<img'));
+}
+
+
+{
+  const faultDb=new D1Database();
+  const cv=await createConversation(faultDb,'attachment integrity fixture','main');
+  const payload=Uint8Array.from([1,2,3,4,5,6]);
+  const file={name:'fixture.bin',type:'application/octet-stream',size:payload.length,arrayBuffer:async()=>payload.slice().buffer};
+  const upload=()=>uploadChatAttachment(faultDb,cv.id,file);
+  const missing=await upload();
+  faultDb.database.prepare('DELETE FROM chat_attachment_chunks WHERE attachment_id=?').run(missing.id);
+  await assert.rejects(()=>getChatAttachmentRecord(faultDb,cv.id,missing.id),e=>e.type==='attachment_read_failed');
+  const shifted=await upload();
+  faultDb.database.prepare('UPDATE chat_attachment_chunks SET chunk_index=1 WHERE attachment_id=?').run(shifted.id);
+  await assert.rejects(()=>getChatAttachmentRecord(faultDb,cv.id,shifted.id),e=>e.type==='attachment_read_failed');
+  const short=await upload();
+  faultDb.database.prepare('UPDATE chat_attachment_chunks SET data=? WHERE attachment_id=?').run(payload.slice(0,3),short.id);
+  await assert.rejects(()=>getChatAttachmentRecord(faultDb,cv.id,short.id),e=>e.type==='attachment_read_failed');
+  const legacy=await upload();
+  faultDb.database.prepare('DELETE FROM chat_attachment_integrity WHERE attachment_id=?').run(legacy.id);
+  faultDb.database.prepare('DELETE FROM chat_attachment_chunks WHERE attachment_id=?').run(legacy.id);
+  faultDb.database.prepare('UPDATE chat_attachments SET data=? WHERE id=?').run(payload,legacy.id);
+  const legacyRow=await getChatAttachmentRecord(faultDb,cv.id,legacy.id);
+  assert.deepEqual(new Uint8Array(legacyRow.data),payload);
+  assert.equal(legacyRow.integrity,'legacy_length_checked');
+  faultDb.database.prepare('UPDATE chat_attachments SET data=? WHERE id=?').run(payload.slice(0,1),legacy.id);
+  await assert.rejects(()=>getChatAttachmentRecord(faultDb,cv.id,legacy.id),e=>e.type==='attachment_read_failed');
+  const count=()=>faultDb.database.prepare('SELECT count(*) AS n FROM chat_attachments').get().n;
+  const before=count();
+  const batch=faultDb.batch.bind(faultDb);
+  let injected=false;
+  faultDb.batch=async statements=>{
+    if(!injected&&statements[0]?.sql.includes('INSERT INTO chat_attachments')){
+      injected=true;
+      return batch([...statements,faultDb.prepare('INSERT INTO missing_fixture_table VALUES (1)').bind()]);
+    }
+    return batch(statements);
+  };
+  await assert.rejects(upload,e=>e.type==='attachment_save_failed');
+  assert.equal(injected,true);
+  assert.equal(count(),before,'failed batch rolls back attachment metadata');
+  faultDb.batch=async statements=>{
+    const result=await batch(statements);
+    if(statements[0]?.sql.includes('INSERT INTO chat_attachments')){
+      const id=statements[0].params[0];
+      faultDb.database.prepare('UPDATE chat_attachment_chunks SET data=? WHERE attachment_id=?').run(Uint8Array.from([6,5,4,3,2,1]),id);
+    }
+    return result;
+  };
+  await assert.rejects(upload,e=>e.type==='attachment_save_failed');
+  assert.equal(count(),before,'same-length corruption is detected at upload readback');
+  faultDb.batch=batch;
+  const good=await upload();
+  const goodRow=await getChatAttachmentRecord(faultDb,cv.id,good.id);
+  assert.deepEqual(new Uint8Array(goodRow.data),payload);
+  assert.equal(goodRow.integrity,'sha256_verified');
+  const fingerprint=faultDb.database.prepare('SELECT sha256,byte_length FROM chat_attachment_integrity WHERE attachment_id=?').get(good.id);
+  assert.match(fingerprint.sha256,/^[a-f0-9]{64}$/);
+  assert.equal(fingerprint.byte_length,payload.length);
+  faultDb.database.prepare('UPDATE chat_attachment_chunks SET data=? WHERE attachment_id=?').run(Uint8Array.from([6,5,4,3,2,1]),good.id);
+  await assert.rejects(()=>getChatAttachmentRecord(faultDb,cv.id,good.id),e=>e.type==='attachment_read_failed');
+  await deleteChatAttachment(faultDb,cv.id,good.id);
+  assert.equal(faultDb.database.prepare('SELECT count(*) AS n FROM chat_attachment_integrity WHERE attachment_id=?').get(good.id).n,0);
+}
+
+{
+  const {bindChatAttachmentsToTurn}=await import('../functions/chat-attachments.js');
+  const stateDb=new D1Database();
+  const cv=await createConversation(stateDb,'publication fixture','main');
+  const original=Uint8Array.from([7,8,9,10]);
+  const file={name:'pending.bin',type:'application/octet-stream',size:original.length,arrayBuffer:async()=>original.slice().buffer};
+  const batch=stateDb.batch.bind(stateDb);
+  let checked=false;
+  stateDb.batch=async statements=>{
+    const result=await batch(statements);
+    if(!checked&&statements[0]?.sql.includes('INSERT INTO chat_attachments')){
+      checked=true;
+      const id=statements[0].params[0];
+      const row=stateDb.database.prepare('SELECT state FROM chat_attachment_integrity WHERE attachment_id=?').get(id);
+      assert.equal(row.state,'staging');
+      await assert.rejects(()=>getChatAttachmentRecord(stateDb,cv.id,id),e=>e.type==='attachment_not_ready');
+      await assert.rejects(()=>listChatAttachmentMetadata(stateDb,cv.id,[id]),e=>e.type==='attachment_not_ready');
+      await assert.rejects(()=>bindChatAttachmentsToTurn(stateDb,cv.id,'not-published',[id]),e=>e.type==='attachment_not_ready');
+    }
+    return result;
+  };
+  const a=await uploadChatAttachment(stateDb,cv.id,file);
+  assert.equal(checked,true);
+  assert.equal(stateDb.database.prepare('SELECT state FROM chat_attachment_integrity WHERE attachment_id=?').get(a.id).state,'ready');
+  stateDb.batch=batch;
+  const b=await uploadChatAttachment(stateDb,cv.id,file);
+  stateDb.database.prepare("UPDATE chat_attachment_integrity SET state='failed' WHERE attachment_id=?").run(b.id);
+  await assert.rejects(()=>getChatAttachmentRecord(stateDb,cv.id,b.id),e=>e.type==='attachment_not_ready');
+  await assert.rejects(()=>bindChatAttachmentsToTurn(stateDb,cv.id,'turn-a',[a.id,b.id]),e=>e.type==='attachment_not_ready');
+  assert.equal((await getChatAttachmentRecord(stateDb,cv.id,a.id)).turn_id,null);
+  stateDb.database.prepare("UPDATE chat_attachment_integrity SET state='ready' WHERE attachment_id=?").run(b.id);
+  await bindChatAttachmentsToTurn(stateDb,cv.id,'turn-a',[a.id,b.id]);
+  assert.equal((await getChatAttachmentRecord(stateDb,cv.id,a.id)).turn_id,'turn-a');
+  assert.equal((await getChatAttachmentRecord(stateDb,cv.id,b.id)).turn_id,'turn-a');
+  await assert.rejects(()=>bindChatAttachmentsToTurn(stateDb,cv.id,'turn-b',[a.id]),e=>e.type==='attachment_already_sent');
+  await assert.rejects(()=>deleteChatAttachment(stateDb,cv.id,a.id),e=>e.type==='attachment_already_sent');
+}
+
+{
+  const {routeChatApi}=await import('../functions/chat-router.js');
+  const uploadDb=new D1Database(), cv=await createConversation(uploadDb,'bounded upload fixture','main');
+  const url='https://coast.test/api/chat/attachments';
+  const send=(body,headers={})=>routeChatApi(new Request(url,{method:'POST',headers:{Origin:'https://coast.test',...headers},body,...(body instanceof ReadableStream?{duplex:'half'}:{})}),{COAST_CHAT_DB:uploadDb});
+  const form=()=>{const f=new FormData();f.set('conversation_id',cv.id);f.set('file',new Blob(['fixture'],{type:'text/plain'}),'fixture.txt');return f;};
+  const extra=form();extra.append('file',new Blob(['other']),'other.txt');
+  assert.equal((await send(extra)).status,400);
+  const unknown=form();unknown.append('extra','unexpected');
+  assert.equal((await send(unknown)).status,400);
+  const duplicate=form();duplicate.append('conversation_id',cv.id);
+  assert.equal((await send(duplicate)).status,400);
+  let cancelled=false;
+  const over=new ReadableStream({start(controller){controller.enqueue(new Uint8Array(10*1024*1024+1));},cancel(){cancelled=true;}});
+  const rejected=await send(over,{'Content-Type':'multipart/form-data; boundary=fixture'});
+  assert.equal(rejected.status,413);
+  assert.equal(cancelled,true);
+  const good=await send(form());
+  assert.equal(good.status,201);
+  const id=(await good.json()).attachment.id;
+  assert.equal(new TextDecoder().decode((await getChatAttachmentRecord(uploadDb,cv.id,id)).data),'fixture');
+  assert.equal(uploadDb.database.prepare('SELECT count(*) AS n FROM chat_attachments').get().n,1);
 }

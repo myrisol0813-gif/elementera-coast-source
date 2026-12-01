@@ -19,9 +19,10 @@ function attachmentCard(attachment, conversationId, { pending = false, stickerSi
   const name = escapeHtml(attachment.name || '附件');
   const meta = escapeHtml(`${attachment.mime || '文件'} · ${sizeLabel(attachment.size)}`);
   const url = attachmentUrl(conversationId, attachment.id);
-  const isSticker=!pending&&attachment.type==='image'&&Boolean(attachment.sticker_delivery?.sticker_id);
+  const raster=attachment.type==='image'&&['image/png','image/jpeg','image/webp','image/gif','image/bmp'].includes(String(attachment.mime||'').toLowerCase());
+  const isSticker=!pending&&raster&&Boolean(attachment.sticker_delivery?.sticker_id);
   if(isSticker)return `<a class="chat-sticker-image" style="--sticker-size:${Number.isSafeInteger(stickerSize)&&stickerSize>=64&&stickerSize<=256?stickerSize:144}px" href="${escapeAttribute(url)}" target="_blank" rel="noopener"><img src="${escapeAttribute(url)}" alt="${name}" loading="lazy"></a>`;
-  const body = attachment.type === 'image'
+  const body = raster
     ? `<img class="chat-attachment-image" src="${escapeAttribute(url)}" alt="${escapeAttribute(attachment.name || '图片附件')}" loading="lazy">`
     : `<span class="chat-attachment-file-icon">${icon('file')}</span>`;
   const text = `<span class="chat-attachment-copy"><strong>${name}</strong><small>${meta}</small></span>`;
@@ -30,7 +31,7 @@ function attachmentCard(attachment, conversationId, { pending = false, stickerSi
     : '';
   const open = pending
     ? `<span class="chat-attachment-card is-pending">${body}${text}${remove}</span>`
-    : `<a class="chat-attachment-card" href="${escapeAttribute(url)}" target="_blank" rel="noopener">${body}${text}</a>`;
+    : `<a class="chat-attachment-card" href="${escapeAttribute(url)}" ${raster?'target="_blank" rel="noopener"':'download'}>${body}${text}</a>`;
   return open;
 }
 
@@ -87,6 +88,7 @@ export function createChatAttachments({ runtime, ui, toast, composerState }) {
     if (!ui.attachmentMenu || !ui.attachmentButton) return;
     const open = runtime.attachmentMenuOpen && !runtime.generation && runtime.composerReady;
     ui.attachmentMenu.hidden = !open;
+    if(open&&!ui.attachmentMenu.querySelector('[data-attachment-limits]')){const note=document.createElement('small');note.dataset.attachmentLimits='';note.textContent='每个文件 ≤8 MiB，每轮 ≤12 个；每次在线上传请求 ≤10 MiB。';ui.attachmentMenu.append(note);}
     ui.attachmentButton.setAttribute('aria-expanded', open ? 'true' : 'false');
   }
 
@@ -125,6 +127,7 @@ export function createChatAttachments({ runtime, ui, toast, composerState }) {
     try {
       for (const file of files.slice(0, remaining)) {
         try {
+          if(file.size>8*1024*1024)throw new Error('单个附件最多 8 MiB，原文件未上传。');
           const attachment = await uploadAttachment(runtime.currentId, file);
           runtime.pendingAttachments.push(attachment);
           renderPending();

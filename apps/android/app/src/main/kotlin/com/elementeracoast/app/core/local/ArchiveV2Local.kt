@@ -152,7 +152,7 @@ internal object ArchiveV2Local {
         val base=selection-extra-setOf("attachments","appearance",ArchiveV2ChatLayout.MODULE)-LocalSideRecords.modules-LocalDogtalkStore.modules
         val layout=ArchiveV2ChatLayout.read(manifest,stage,selection)
         val incomingChatRows=if("chat" in selection)manifest.records.filter{it.module=="chat"}.map{r->
-            val raw=Json.parseToJsonElement(stage.verify(objects.getValue(r.recordObject),1800000).readBytes().decodeToString(throwOnInvalidSequence=true)).jsonObject
+            val raw=Json.parseToJsonElement(stage.verify(objects.getValue(r.recordObject),CoastTransferCodec.MAX_BYTES.toLong()).readBytes().decodeToString(throwOnInvalidSequence=true)).jsonObject
             raw.getValue("data").jsonObject.getValue("conversation").jsonObject
         }else emptyList()
         val dogtalk=ArchiveV2Dogtalk.read(manifest,stage,selection,applicationId)

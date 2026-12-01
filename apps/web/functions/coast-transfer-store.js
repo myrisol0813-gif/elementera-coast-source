@@ -1,3 +1,4 @@
+import { historyBytes, HISTORY_LIMIT_BYTES, historyCapacityMessage } from './chat-history-capacity.js';
 import { ensureChatSchema, listConversations, readConversationState, normalizeState, normalizeProfile, readProfile } from './chat-store.js';
 import { exportDailyTransfer, prepareDailyTransfer } from './coast-transfer-daily.js';
 import { ensureCalendarSchema, listCalendarEntries } from './calendar-store.js';
@@ -66,7 +67,6 @@ export function validatedChat(row,{verifiedMediaGroup=false}={}) {
   require(c.source == null || (typeof c.source === 'string' && c.source.trim() === c.source && c.source.length <= 160), '窗口来源无效。');
   require(c.source_window_id == null || typeof c.source_window_id === 'string', '窗口来源 ID 无效。');
   require(h.version === 4 && h.conversation_id === c.id && Array.isArray(h.turns) && validStamp(h.updated_at), '历史版本、所属窗口或时间无效。');
-  require(h.turns.length <= 400, '目标后端每个窗口最多 400 轮；该窗口未截断。');
   const turnIds = new Set();
   const variantIds = new Set();
   for (const t of h.turns) {
@@ -131,7 +131,8 @@ export function validatedChat(row,{verifiedMediaGroup=false}={}) {
     } else require(identical(raw,next), '目标不能完整保留字段：'+safePath(path));
   };
   compare(h2, normalized, 'history');
-  require(byteLength(JSON.stringify(normalized)) <= 1800000, '目标数据库单窗口记录超过安全大小，未截断。');
+  const historySize=historyBytes(JSON.stringify(normalized));
+  require(historySize<=HISTORY_LIMIT_BYTES,historyCapacityMessage(historySize));
   return { c, state:normalized, storageUpdatedAt:storageUpdatedAt??stamp(normalized.updated_at) };
 }
 function validatedCalendar(row) {

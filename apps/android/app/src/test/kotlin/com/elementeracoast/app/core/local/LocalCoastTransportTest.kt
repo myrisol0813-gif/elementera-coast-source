@@ -269,4 +269,162 @@ class LocalCoastTransportTest {
         assertEquals(200,call(a,root+"/"+pid,"DELETE").first)
         assertEquals(404,call(a,key).first)
     }
+
+    @Test fun staleHistoryWriteCannotReplaceNewLocalRecord(){
+        val store=MemoryLocalPersistence()
+        val first=client(store);val second=client(store)
+        val cid=call(first,"/api/chat/conversations","POST").second.getValue("conversation").jsonObject.getValue("id").jsonPrimitive.content
+        val path="/api/chat/history?conversation_id="+cid
+        fun revision(c:OkHttpClient)=call(c,path).second.getValue("history").jsonObject.getValue("history_revision").jsonPrimitive.content
+        fun put(c:OkHttpClient,base:String,content:String):Int{
+            val body=buildJsonObject{putJsonArray("turns"){add(buildJsonObject{put("id","turn");putJsonObject("user"){putJsonArray("variants"){add(buildJsonObject{put("id","user");put("content",content)})}}})}}.toString()
+            val request=Request.Builder().url("https://"+LocalCoastTransport.HOST+path).header("X-Coast-Base-Revision",base).put(body.toRequestBody(mime)).build()
+            return c.newCall(request).execute().use{it.code}
+        }
+        val old=revision(first);assertEquals(old,revision(second))
+        assertEquals(200,put(first,old,"first saved"))
+        val fresh=revision(second);assertNotEquals(old,fresh)
+        assertEquals(409,put(second,old,"stale replacement"))
+        assertTrue(call(second,path).second.toString().contains("first saved"))
+        assertEquals(fresh,revision(second))
+        assertEquals(200,put(second,fresh,"explicit new edit"))
+        assertTrue(call(first,path).second.toString().contains("explicit new edit"))
+    }
+
+    @Test fun localRepositoryCacheCannotOverwriteCanonicalHistory()=kotlinx.coroutines.runBlocking{
+        val store=MemoryLocalPersistence()
+        val transport=LocalCoastTransport(store)
+        val api=com.elementeracoast.app.core.network.CoastApiClient(
+            com.elementeracoast.app.core.network.CoastApiConfig("https://"+LocalCoastTransport.HOST,transport),client(store))
+        val cid=api.createConversation("cache fence","main").id
+        val cache=com.elementeracoast.app.core.remote.RemoteCacheStore(store,strictReads=true)
+        val repository=com.elementeracoast.app.feature.chat.DefaultChatRepository(api,cache,localAuthority=true)
+        val base=repository.loadHistory(cid)
+        val edit=com.elementeracoast.app.feature.chat.ChatSyncMapper.appendUser(base,"new local record",emptyList()).history
+        repository.cacheHistory(cid,edit)
+        assertEquals(base,repository.cachedHistory(cid))
+        assertTrue(cache.history(cid)!!.turns.isEmpty())
+        val saved=repository.persistHistory(cid,edit)
+        assertEquals("new local record",saved.turns.single().user.variants.single().content)
+        assertEquals(saved,repository.cachedHistory(cid))
+        repository.cacheHistory(cid,base)
+        assertEquals(saved,repository.cachedHistory(cid))
+        val rejected=runCatching{repository.persistHistory(cid,base)}.exceptionOrNull()
+        assertEquals("history_changed",(rejected as com.elementeracoast.app.core.network.CoastApiException).type)
+        assertEquals(saved,repository.cachedHistory(cid))
+    }
+
+    @Test fun pendingHistoryJournalKeepsUnconfirmedAttemptsSeparate(){
+        val store=MemoryLocalPersistence()
+        val journal=PendingHistoryJournal(store)
+        val base=com.elementeracoast.app.core.remote.RemoteHistory(conversationId="c1",historyRevision="a".repeat(64))
+        val first=journal.stage("c1",base)
+        val second=journal.stage("c1",base.copy(updatedAt="newer"))
+        val other=journal.stage("c2",base.copy(conversationId="c2"))
+        val reopened=PendingHistoryJournal(store)
+        assertEquals(listOf(first,second),reopened.list("c1"))
+        val third=journal.stage("c1",base.copy(updatedAt="after review"))
+        reopened.clear("c1",setOf(first.ticket,second.ticket))
+        assertEquals(listOf(third),reopened.list("c1"))
+        assertEquals(listOf(other),reopened.list("c2"))
+        reopened.clear("c1",setOf(first.ticket))
+        assertEquals(listOf(third),reopened.list("c1"))
+        reopened.clear("c1",setOf(third.ticket))
+        assertTrue(reopened.list("c1").isEmpty())
+        assertEquals(listOf(other),reopened.list("c2"))
+        assertTrue(runCatching{journal.stage("c2",base)}.isFailure)
+    }
+
+    @Test fun repositoryRetainsRejectedWriteAndBlocksAutomaticReplay()=kotlinx.coroutines.runBlocking{
+        val store=MemoryLocalPersistence()
+        val pending=MemoryLocalPersistence()
+        val transport=LocalCoastTransport(store)
+        val api=com.elementeracoast.app.core.network.CoastApiClient(
+            com.elementeracoast.app.core.network.CoastApiConfig("https://"+LocalCoastTransport.HOST,transport),client(store))
+        val cid=api.createConversation("pending write","main").id
+        val cache=com.elementeracoast.app.core.remote.RemoteCacheStore(store,strictReads=true)
+        val journal=PendingHistoryJournal(pending)
+        val repo=com.elementeracoast.app.feature.chat.DefaultChatRepository(api,cache,localAuthority=true,pendingJournal=journal)
+        val base=repo.loadHistory(cid)
+        val first=com.elementeracoast.app.feature.chat.ChatSyncMapper.appendUser(base,"saved first").history
+        val saved=repo.persistHistory(cid,first)
+        assertTrue(journal.list(cid).isEmpty())
+        val stale=com.elementeracoast.app.feature.chat.ChatSyncMapper.appendUser(base,"retain this text").history
+        val failure=runCatching{repo.persistHistory(cid,stale)}.exceptionOrNull() as com.elementeracoast.app.core.network.CoastApiException
+        assertEquals("history_changed",failure.type)
+        val reopened=PendingHistoryJournal(pending)
+        val entry=reopened.list(cid).single()
+        assertEquals(stale,entry.history)
+        assertEquals(saved,repo.loadHistory(cid))
+        val retry=runCatching{repo.persistHistory(cid,saved)}.exceptionOrNull() as com.elementeracoast.app.core.network.CoastApiException
+        assertEquals("history_recovery_pending",retry.type)
+        assertEquals(listOf(entry),reopened.list(cid))
+        assertEquals(saved,repo.loadHistory(cid))
+    }
+
+    @Test fun sharedHistoryContractV1RetainsBranchesAndRejectsStaleWrites(){
+        val fixture=javaClass.getResourceAsStream("/history-contract-v1.json")!!.bufferedReader(Charsets.UTF_8).use{json.parseToJsonElement(it.readText()).jsonObject}
+        assertEquals(1,fixture.getValue("contract_version").jsonPrimitive.int)
+        val expected=fixture.getValue("expected").jsonObject
+        val count=fixture.getValue("turn_count").jsonPrimitive.int
+        val users=fixture.getValue("user_variants").jsonArray.map{it.jsonPrimitive.content}
+        val assistants=fixture.getValue("assistant_variants").jsonArray.map{it.jsonPrimitive.content}
+        val time=fixture.getValue("updated_at").jsonPrimitive.content
+        val activeUser=expected.getValue("active_user").jsonPrimitive.int
+        val activeAssistant=expected.getValue("active_assistant").jsonPrimitive.int
+        val store=MemoryLocalPersistence();val a=client(store);val b=client(store)
+        val cid=call(a,"/api/chat/conversations","POST").second.getValue("conversation").jsonObject.getValue("id").jsonPrimitive.content
+        val path="/api/chat/history?conversation_id="+cid
+        fun current(c:OkHttpClient)=call(c,path).second.getValue("history").jsonObject
+        fun revision(h:JsonObject)=h.getValue("history_revision").jsonPrimitive.content
+        val old=revision(current(a))
+        val body=buildJsonObject{
+            put("version",fixture.getValue("history_version"));put("updated_at",time)
+            putJsonArray("turns"){
+                repeat(count){i->add(buildJsonObject{
+                    put("id","fixture-turn-"+i)
+                    putJsonObject("user"){
+                        put("active",activeUser)
+                        putJsonArray("variants"){users.forEachIndexed{j,content->add(buildJsonObject{
+                            put("id","fixture-u-"+i+"-"+j);put("content",content);put("created_at",time)
+                        })}}
+                    }
+                    putJsonObject("assistant"){
+                        putJsonObject("activeByUserVariant"){put("0",0);put("1",activeAssistant)}
+                        putJsonObject("variantsByUserVariant"){assistants.forEachIndexed{j,content->putJsonArray(j.toString()){add(buildJsonObject{
+                            put("id","fixture-a-"+i+"-"+j);put("content",content);put("created_at",time)
+                        })}}}
+                    }
+                })}
+            }
+        }.toString()
+        fun put(c:OkHttpClient,base:String,payload:String):Int{
+            val request=Request.Builder().url("https://"+LocalCoastTransport.HOST+path).header("X-Coast-Base-Revision",base).put(payload.toRequestBody(mime)).build()
+            return c.newCall(request).execute().use{it.code}
+        }
+        assertEquals(200,put(a,old,body))
+        val saved=current(b);val fresh=revision(saved);assertNotEquals(old,fresh)
+        val turns=saved.getValue("turns").jsonArray
+        assertEquals(count,turns.size)
+        assertEquals(expected.getValue("first_turn").jsonPrimitive.content,turns.first().jsonObject.getValue("id").jsonPrimitive.content)
+        assertEquals(expected.getValue("last_turn").jsonPrimitive.content,turns.last().jsonObject.getValue("id").jsonPrimitive.content)
+        var messages=0
+        turns.forEachIndexed{i,element->
+            val t=element.jsonObject;val u=t.getValue("user").jsonObject;val assistant=t.getValue("assistant").jsonObject
+            assertEquals("fixture-turn-"+i,t.getValue("id").jsonPrimitive.content)
+            assertEquals(activeUser,u.getValue("active").jsonPrimitive.int)
+            val variants=u.getValue("variants").jsonArray
+            assertEquals(users,variants.map{it.jsonObject.getValue("content").jsonPrimitive.content})
+            val branches=assistant.getValue("variantsByUserVariant").jsonObject
+            assistants.forEachIndexed{j,content->
+                val variant=branches.getValue(j.toString()).jsonArray.single().jsonObject
+                assertEquals("fixture-a-"+i+"-"+j,variant.getValue("id").jsonPrimitive.content)
+                assertEquals(content,variant.getValue("content").jsonPrimitive.content)
+            }
+            messages+=variants.size+branches.values.sumOf{it.jsonArray.size}
+        }
+        assertEquals(expected.getValue("message_count").jsonPrimitive.int,messages)
+        assertEquals(expected.getValue("stale_write_status").jsonPrimitive.int,put(b,old,"""{"turns":[]}"""))
+        assertEquals(saved,current(client(store)))
+    }
 }

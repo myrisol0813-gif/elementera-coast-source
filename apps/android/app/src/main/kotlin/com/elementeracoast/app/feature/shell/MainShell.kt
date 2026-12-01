@@ -94,6 +94,8 @@ fun MainShell(
     onComposerDraftChange: (String) -> Unit,
     onSend: (String) -> Unit,
     onSendImage: (String) -> Unit = {},
+    onExportRecovery: suspend (String, suspend (String)->Unit)->Unit = {_,_->},
+    onResumeRecovery: (String)->Unit = {},
     onStop: () -> Unit,
     onMessageAction: (MessageAction) -> Unit,
     onOpenActionLog: (Set<String>) -> Unit,
@@ -333,6 +335,8 @@ fun MainShell(
                             onComposerDraftChange = onComposerDraftChange,
                             onSend = onSend,
                             onSendImage = onSendImage,
+                            onExportRecovery = onExportRecovery,
+                            onResumeRecovery = onResumeRecovery,
                             onStop = onStop,
                             onMessageAction = onMessageAction,
                             onOpenActionLog = onOpenActionLog,
@@ -425,7 +429,7 @@ fun MainShell(
         }
         if (showThemeWardrobe) {
             ThemeWardrobeSheet(
-                current = state.theme,
+                store = services.wolf,
                 snowLetterVisuals = snowLetterVisuals,
                 onSnowLetterVisualsChange = { next ->
                     snowLetterBackgroundAlpha = next.chatBackgroundAlpha

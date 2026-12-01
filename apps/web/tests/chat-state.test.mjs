@@ -176,3 +176,79 @@ if(JSON.stringify(splitReplySegments('甲\n'+marker+'\n乙'))!==JSON.stringify([
 if(splitReplySegments('```html\n'+marker+'\n```').length!==1)throw Error('code fence split');
 if(plainReplyText('甲\n'+marker+'\n乙')!=='甲\n\n乙')throw Error('copy marker');
 if(splitReplySegments('甲\n'+marker.slice(0,8),true)[0]!=='甲')throw Error('partial marker flashed');
+
+
+ // Foundations: persistent history must not be treated as a context window.
+const retentionTurns = Array.from({length:1000}, (_, i) => ({
+  id: 'retention-turn-'+i,
+  user:{active:0,variants:[{id:'retention-user-'+i,content:'fixture '+i}]},
+  assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:'retention-reply-'+i,content:'reply '+i}]}}
+}));
+const {normalizeState: normalizeServerHistory}=await import('../functions/chat-store.js');
+for (const count of [400,401,1000]) {
+  const raw={turns:retentionTurns.slice(0,count)};
+  for (const normalize of [normalizeState,normalizeServerHistory]) {
+    const preserved=normalize(raw);
+    assert.deepEqual(preserved.turns.map(t=>t.id),raw.turns.map(t=>t.id),'history IDs must survive normalization');
+    assert.deepEqual(preserved.turns.map(t=>t.user.variants[0].content),raw.turns.map(t=>t.user.variants[0].content));
+  }
+}
+const beyondBoundary=appendTurn({turns:retentionTurns.slice(0,400)},'new turn');
+assert.equal(beyondBoundary.state.turns.length,401);
+assert.equal(beyondBoundary.state.turns[0].id,'retention-turn-0');
+let revisions=appendTurn(createState(),'version 0');
+const revisionTurnId=revisions.turn.id;
+let versionHistory=revisions.state;
+for(let i=0;i<50;i++){
+  if(i>0)versionHistory=editUserVariant(versionHistory,revisionTurnId,'version '+i).state;
+  versionHistory=appendAssistantVariant(versionHistory,revisionTurnId,{content:'reply '+i}).state;
+}
+for(const normalized of [normalizeState(versionHistory),normalizeServerHistory(versionHistory)]){
+  const turn=normalized.turns[0];
+  assert.equal(turn.user.variants.length,50);
+  for(let i=0;i<50;i++){
+    assert.equal(turn.user.variants[i].content,'version '+i);
+    assert.equal(turn.assistant.variantsByUserVariant[String(i)][0].content,'reply '+i);
+  }
+}
+let removed=normalizeState(versionHistory);
+removed.turns[0].user.active=20;
+removed=deleteActiveUserVariant(removed,revisionTurnId);
+assert.equal(removed.turns[0].user.variants[20].content,'version 21');
+assert.equal(removed.turns[0].assistant.variantsByUserVariant['20'][0].content,'reply 21');
+let retries=appendTurn(createState(),'one question');
+let retryHistory=retries.state;
+for(let i=0;i<50;i++)retryHistory=appendAssistantVariant(retryHistory,retries.turn.id,{content:'alternative '+i}).state;
+assert.equal(normalizeState(retryHistory).turns[0].assistant.variantsByUserVariant['0'].length,50);
+assert.equal(normalizeServerHistory(retryHistory).turns[0].assistant.variantsByUserVariant['0'][0].content,'alternative 0');
+
+
+ // The media rebase may adopt only the exact reserved variant's legitimate
+ // new original, never unrelated edits, newly appended turns or branch moves.
+{
+  const {rebaseReservedMedia}=await import('../elementera-mcp/deploy-pages/public/features/chat/chat-media-rebase.js');
+  const date='2026-11-29T00:00:00.000Z',mid='media-reply';
+  const base=normalizeState({history_revision:'a'.repeat(64),updated_at:date,turns:[{
+    id:'media-turn',user:{active:0,variants:[{id:'media-user',content:'draw',created_at:date}]},
+    assistant:{activeByUserVariant:{0:0},variantsByUserVariant:{0:[{id:mid,content:'正在连接当前模型……',created_at:date,finish_reason:'image_tool_ready'}]}}
+  }]});
+  const fresh=structuredClone(base);
+  fresh.history_revision='b'.repeat(64);
+  const target=fresh.turns[0].assistant.variantsByUserVariant['0'][0];
+  target.content='';target.finish_reason='image_saved';
+  target.attachments=[{id:'media-original',type:'image',name:'media.png',mime:'image/png',size:28,storage_key:'chat-attachment:media-original',created_at:date,image_generation:{message_id:mid,provider:'openrouter',requested_model:'fixture/image:free',prompt:'draw',cost_usd:0}}];
+  const identity={turnId:'media-turn',userId:'media-user',messageId:mid};
+  const merged=rebaseReservedMedia(base,fresh,identity);
+  assert.equal(merged.history_revision,fresh.history_revision);
+  assert.equal(merged.turns[0].assistant.variantsByUserVariant['0'][0].attachments[0].id,'media-original');
+  const other=structuredClone(fresh);
+  other.turns[0].user.variants[0].content='different question';
+  assert.equal(rebaseReservedMedia(base,other,identity),null);
+  other.turns[0].user.variants[0].content='draw';
+  other.turns.push({id:'new-turn',user:{variants:[{id:'new-user',content:'new message',created_at:date}]},assistant:{variantsByUserVariant:{0:[]}}});
+  assert.equal(rebaseReservedMedia(base,other,identity),null);
+  assert.equal(rebaseReservedMedia(base,fresh,{...identity,messageId:'wrong'}),null);
+  const foreign=structuredClone(fresh);
+  foreign.turns[0].assistant.variantsByUserVariant['0'][0].attachments[0].image_generation.message_id='other';
+  assert.equal(rebaseReservedMedia(base,foreign,identity),null);
+}

@@ -1,3 +1,4 @@
+import { installHistoryCapacityGuard } from './chat-history-capacity.js';
 import { migrateLegacyRooms } from './room-conversation-migration.js';
 
 const USER_ID = 'owner';
@@ -282,6 +283,7 @@ async function initialize(db, normalizeState) {
   const timestamp = Date.now();
   await run(db, 'INSERT OR IGNORE INTO users (id, created_at, updated_at) VALUES (?, ?, ?)', [USER_ID, timestamp, timestamp]);
   await run(db, 'UPDATE users SET updated_at = ? WHERE id = ?', [timestamp, USER_ID]);
+  await installHistoryCapacityGuard(db);
 }
 
 export async function ensureChatSchema(db, normalizeState) {

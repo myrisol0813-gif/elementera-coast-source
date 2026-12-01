@@ -50,6 +50,7 @@ export async function prepareAutonomousImageTurn(runtime,conversationId,appended
   appended.variant.finish_reason=image?'image_tool_ready':'sticker_tool_ready';
   await saveHistory(conversationId,appended.state);
   if(image){payload.image_tool_enabled=true;payload.image_model_id=image;}
+  return runtime.histories.get(conversationId)||null;
 }
 export function imageToolSucceeded(data){
   return ['image_generate','sticker_send'].includes(data?.name)&&data?.result?.ok===true&&data.result.status==='saved'&&typeof data.result.attachment?.id==='string';
