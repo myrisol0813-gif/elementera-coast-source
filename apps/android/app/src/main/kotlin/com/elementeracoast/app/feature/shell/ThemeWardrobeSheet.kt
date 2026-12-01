@@ -49,10 +49,11 @@ internal fun ThemeWardrobeSheet(
     onDismiss: () -> Unit
 ) {
     val state by store.state.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Box(Modifier.fillMaxWidth().heightIn(max = 640.dp)) {
             com.elementeracoast.app.feature.wolf.AppearanceScreen(
-                state, store, {}, onSelect, snowLetterVisuals, onSnowLetterVisualsChange
+                state, store, { message -> android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show() }, onSelect, snowLetterVisuals, onSnowLetterVisualsChange
             )
         }
     }

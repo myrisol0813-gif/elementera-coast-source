@@ -13,6 +13,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveV2LocalTest {
+    @Test fun localHistoryEnvelopeAboveCloudRowLimitCanPreviewAndRestore() {
+        val root=Files.createTempDirectory("coast-large-local-v2").toFile()
+        try {
+            val source=MemoryLocalPersistence();val target=MemoryLocalPersistence();val cid="large-local-fixture"
+            val cache=RemoteCacheStore(source)
+            cache.putConversations(listOf(com.elementeracoast.app.core.remote.RemoteConversation(cid,"Large local fixture","main")))
+            val history=RemoteHistory(conversationId=cid,turns=(1..40).map { n ->
+                RemoteTurn("turn-$n",user=RemoteUserBranch(variants=listOf(RemoteVariant("msg-$n",content="x".repeat(48000)))))
+            })
+            cache.putHistory(cid,history)
+            val app="com.elementeracoast.source";val zip=File(root,"large.zip")
+            val manifest=ArchiveV2Local.export(source,app,zip)
+            val record=manifest.records.single { it.module=="chat" }
+            assertTrue(manifest.objects.single { it.objectSha256==record.recordObject }.size>1800000)
+            val stage=ArchiveV2Stage(File(root,"stage"),"large")
+            assertEquals(manifest,ArchiveV2ZipReader.stage(zip,stage))
+            assertEquals(1,ArchiveV2Local.restore(manifest,stage,setOf("chat"),app,target,false).counts.getValue("chat").ready)
+            assertNull(RemoteCacheStore(target).history(cid))
+            ArchiveV2Local.restore(manifest,stage,setOf("chat"),app,target,true)
+            assertEquals(history.turns,RemoteCacheStore(target).history(cid)!!.turns)
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun localZipRoundtripUsesRealAtomicRestore() {
         val root=Files.createTempDirectory("coast-local-v2").toFile()
         try {
