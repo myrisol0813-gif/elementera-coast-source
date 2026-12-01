@@ -158,7 +158,17 @@ internal object ArchiveV2Attachments{
             val record=objects.getValue(r.recordObject)
             val raw=Json.parseToJsonElement(stage.verify(record,1800000).readText(Charsets.UTF_8)).jsonObject
             require(raw.keys==setOf("kind","data")&&raw.getValue("kind")==JsonPrimitive("attachment"))
-            val row=raw.getValue("data").jsonObject;LocalAttachmentStore.validate(row)
+            val wire=raw.getValue("data").jsonObject
+            // Backend V2 archives historically included the reader's transient
+            // integrity receipt. It is not a local attachment metadata column.
+            // The staged original is independently checked against every ZIP hash.
+            val row=if(m.workspace=="backend" && "integrity" in wire){
+                val receipt=wire.getValue("integrity")
+                require(receipt is JsonPrimitive && receipt.isString &&
+                    receipt.content in setOf("sha256_verified","legacy_length_checked")){"云端附件校验状态不兼容。"}
+                JsonObject(wire-"integrity")
+            }else wire
+            LocalAttachmentStore.validate(row)
             val cid=row.getValue("conversation_id").jsonPrimitive.content
             require(r.id==row.getValue("id").jsonPrimitive.content&&r.dependencies==listOf("chat/"+cid))
             val d=objects.getValue(r.mediaObjects.single())
