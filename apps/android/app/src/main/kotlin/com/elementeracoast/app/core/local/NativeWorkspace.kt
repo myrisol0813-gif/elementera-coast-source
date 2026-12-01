@@ -22,6 +22,22 @@ object NativeWorkspace {
     fun persistence(context: Context): LocalPersistence =
         localStore ?: SharedPreferencesLocalPersistence(context)
 
+    internal fun memoryInventory(context:Context):String {
+        val store = requireNotNull(localStore) { "本机工作区未打开。" }
+        return store.readConsistent {
+            val rows = LocalMemoryStore(it).snapshot().entries
+            fun field(row:kotlinx.serialization.json.JsonObject,key:String) =
+                (row[key] as? kotlinx.serialization.json.JsonPrimitive)?.content
+            fun summary(type:String):String {
+                val all=rows.filter { field(it,"entry_type")==type }
+                val deleted=all.count { it["deleted_at"]!=kotlinx.serialization.json.JsonNull }
+                val hidden=all.count { it["deleted_at"]==kotlinx.serialization.json.JsonNull && field(it,"status") !in setOf("active","dormant") }
+                return "${all.size} 条（删除标记 $deleted 条，隐藏状态 $hidden 条）"
+            }
+            "本机原始记忆 "+summary("memory")+" · 种子 "+summary("seed")
+        }
+    }
+
     fun localSelected(context:Context):Boolean=context.applicationContext.getSharedPreferences(PREFS,Context.MODE_PRIVATE).getBoolean(KEY,false)
 
     @Synchronized fun initialize(context: Context) {

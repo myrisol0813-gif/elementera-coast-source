@@ -65,7 +65,8 @@ internal object ArchiveV2ChatLayout {
         val parts=combine("partitions","id");val projects=combine("projects","id")
         val pm=combine("partition_memberships","conversation_id");val qm=combine("project_memberships","conversation_id")
         val assigned=(rows(value,"partition_memberships")+rows(value,"project_memberships")).map{it.s("conversation_id")}
-        require(assigned.all{it in liveMain&&it !in conflicts}){"请先恢复所属主聊天窗口，且窗口不得存在冲突。"}
+        require(assigned.all{it in liveMain}){"聊天组织缺少所属主聊天窗口；请同时恢复聊天。"}
+        require(assigned.none{it in conflicts}){"聊天组织关联的原窗口存在内容冲突，不覆盖。"}
         require(pm.map{it.s("conversation_id")}.toSet().intersect(qm.map{it.s("conversation_id")}.toSet()).isEmpty()){"目标窗口归属冲突，不覆盖。"}
         val incoming=value.getValue("rikkahub_tombstones").jsonArray.map{it.jsonPrimitive.content}.toSet()
         require(incoming.intersect(liveSources).isEmpty()){"已删除迁入来源与目标现有窗口冲突。"}

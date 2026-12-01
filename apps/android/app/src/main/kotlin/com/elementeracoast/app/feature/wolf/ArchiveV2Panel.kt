@@ -78,7 +78,7 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
                     pendingFile=file
                     status="已采集 "+manifest.records.size+" 项"
                     save.launch("elementera-coast-v2-"+DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").format(LocalDateTime.now())+".zip")
-                }catch(e:CancellationException){throw e}catch(e:Exception){busy=false;exportFailure=if(e is com.elementeracoast.app.core.local.ArchiveV2ExportFailure)e.message.orEmpty() else "V2 导出未完成；请检查设备空间或归档校验。";onSnackbar(exportFailure)}
+                }catch(e:CancellationException){throw e}catch(e:Exception){busy=false;exportFailure=if(e is com.elementeracoast.app.core.local.ArchiveV2ExportFailure)e.message.orEmpty() else if(localMode)com.elementeracoast.app.core.local.localArchiveExportFailure(e) else "V2 导出未完成；请检查设备空间或归档校验。";onSnackbar(exportFailure)}
             }
         }
         WolfRow("导出 HTML",if(htmlBusy)"正在导出…" else "离线阅读 ZIP · 解压后打开 index.html"){
@@ -113,10 +113,11 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
         text={
             Column(Modifier.heightIn(max=440.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
                 Text("来源："+input.manifest.workspace+" · "+input.manifest.records.size+" 项记录")
+                if(localMode) Text("全量迁入建议保留所有可选模块。分项恢复需保留关联窗口及其原件；已有不同内容的画像不会被覆盖。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 input.manifest.modules.forEach { m->
                     val label=v2Labels[m.module]?:m.module
                     if(m.module in available) Row(verticalAlignment=Alignment.CenterVertically){
-                        Checkbox(m.module in selected,enabled=!busy&&preview==null,onCheckedChange={selected=if(it)selected+m.module else selected-m.module});Text("$label · "+m.count)
+                        Checkbox(m.module in selected,enabled=!busy&&preview==null,onCheckedChange={selected=if(it)selected+m.module else selected-m.module;failure=""});Text("$label · "+m.count)
                     } else Text("$label · "+m.count+" · "+if(m.coverage=="unavailable")"未采集" else if(m.module=="chat"&&choices.any { it.kind=="chat" })"可逐窗口恢复" else if(m.module=="library"&&choices.any { it.kind=="book" })"可逐本恢复" else if(choices.any { it.kind==m.module })"可逐项恢复" else "本次不恢复")
                 }
                 if(!localMode&&choices.isNotEmpty()) {
@@ -129,6 +130,9 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
                     Text(if(committed)"已确认写入；请重新打开海岸刷新资料及外观。" else "预检通过。只写入所选记录；外观为明确选择后的设置替换，其他记录不覆盖。")
                     if(localMode)p.forEach { (k,v)->if(v is JsonObject){
                         Text((v2Labels[k]?:k)+" · 新增 "+v["ready"]+" · 已有 "+v["existing"]+" · 冲突 "+v["conflicts"])
+                        (v["conflict_fields"] as? JsonObject)?.let { fields ->
+                            Text("冲突字段（仅数量，不含正文）："+fields.entries.joinToString(" · "){(field,count)->"$field $count"},style=MaterialTheme.typography.bodySmall)
+                        }
                         v["archived_only"]?.let{Text("其中 "+it+" 条旧快照仅保留历史原件，不重新关联消息或注入上下文。")}
                     } }
                     else if(p["scope"]?.jsonPrimitive?.contentOrNull=="device_basic_settings")Text("仅替换当前设备的基本设置；背景、字体、账号和供应商密钥不变，不上传。")

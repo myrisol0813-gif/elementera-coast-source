@@ -8,6 +8,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LocalMemoryArchiveTest {
+    @Test fun existingThirteenWithTwelveTombstonesReportsFieldCountsWithoutOverwriting(){
+        val dir=Files.createTempDirectory("memory-conflict-fields").toFile()
+        try{
+            val app="com.elementeracoast.source"
+            val from=MemoryLocalPersistence()
+            val source=LocalMemoryStore(from)
+            val ids=(1..13).map{source.save(null,RemoteMemoryEntryWriteRequest("memory","Fixture $it","Fixture life core",status="active")).id}
+            val zip=File(dir,"archive.zip")
+            val manifest=ArchiveV2Local.export(from,app,zip)
+            val stage=ArchiveV2Stage(dir,"verified")
+            ArchiveV2ZipReader.stage(zip,stage)
+            val target=MemoryLocalPersistence()
+            val local=LocalMemoryStore(target)
+            val selected=setOf("memory_entries")
+            ArchiveV2Local.restore(manifest,stage,selected,app,target,true)
+            ids.take(12).forEach(local::delete)
+            val before=local.snapshot()
+            val preview=ArchiveV2Local.restore(manifest,stage,selected,app,target,false).counts.getValue("memory_entries")
+            assertEquals(0,preview.ready)
+            assertEquals(13,preview.existing)
+            assertEquals(12,preview.conflicts)
+            assertEquals(12,preview.conflictFields["deleted_at"])
+            assertEquals(1,local.entries("memory").size)
+            assertEquals(before,local.snapshot())
+            ArchiveV2Local.restore(manifest,stage,selected,app,target,true)
+            assertEquals(before,local.snapshot())
+        }finally{dir.deleteRecursively()}
+    }
+
     @Test fun manualMemorySurvivesArchiveAndConfirmedCandidatesOnlyEnterRecall(){
         val root=Files.createTempDirectory("memory-v2").toFile()
         try{
