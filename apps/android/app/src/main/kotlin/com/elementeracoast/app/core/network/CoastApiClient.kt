@@ -791,7 +791,8 @@ class CoastApiClient(
                 } else message = error.jsonPrimitive.contentOrNull ?: message
             }
         }
-        return CoastApiException(coastErrorKind(response.code, type), type, message, response.code)
+        val ray = response.header("CF-Ray")?.takeIf { it.matches(Regex("[a-fA-F0-9]{16,32}(-[A-Z]{3})?")) }
+        return CoastApiException(coastErrorKind(response.code, type), type, message, response.code, requestReference = ray)
     }
 
     private fun asApiException(error: Throwable): CoastApiException = when (error) {

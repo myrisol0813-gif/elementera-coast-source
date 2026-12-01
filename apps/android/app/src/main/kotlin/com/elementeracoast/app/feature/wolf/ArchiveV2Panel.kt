@@ -26,6 +26,7 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
     var busy by remember { mutableStateOf(false) }
     var legacyUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var status by remember { mutableStateOf("") }
+    var exportFailure by remember { mutableStateOf("") }
     var pendingFile by remember { mutableStateOf<File?>(null) }
     var incoming by remember { mutableStateOf<ArchiveV2Operations.Imported?>(null) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -70,14 +71,14 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
     Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
         WolfRow("导出","海岸归档 ZIP · 原件与清单"){
             if(!allowed||busy||legacyUri!=null||incoming!=null)return@WolfRow
-            busy=true;status="准备归档"
+            busy=true;status="准备归档";exportFailure=""
             scope.launch{
                 try{
                     val (file,manifest)=operations.export{n,b->scope.launch { status="已采集 $n 项 · $b 字节" }}
                     pendingFile=file
                     status="已采集 "+manifest.records.size+" 项"
                     save.launch("elementera-coast-v2-"+DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").format(LocalDateTime.now())+".zip")
-                }catch(e:CancellationException){throw e}catch(e:Exception){busy=false;onSnackbar("V2 导出未完成；原资料未修改。")}
+                }catch(e:CancellationException){throw e}catch(e:Exception){busy=false;exportFailure=if(e is com.elementeracoast.app.core.local.ArchiveV2ExportFailure)e.message.orEmpty() else "V2 导出未完成；请检查设备空间或归档校验。";onSnackbar(exportFailure)}
             }
         }
         WolfRow("导出 HTML",if(htmlBusy)"正在导出…" else "离线阅读 ZIP · 解压后打开 index.html"){
@@ -90,6 +91,7 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
         Text(if(localMode)"本机不受云端单窗口 D1 容量限制；旧恢复副本可能仍留在应用私有目录，暂不自动清理；目前没有安全的手动清理入口，请勿删除应用数据。外部导出文件请自行管理。" else "在线恢复：单条记录最多 1,800,000 字节；每聊天组最多 80 项、16 MiB；暂存 24 小时。超限保留原包。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         Text("在线请求等待：普通空闲60秒/总120秒；长操作空闲300秒/总600秒；流式空闲300秒、无固定总时长。超时不代表服务端未写入，请核对后再操作。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         if(busy)Text(status.ifBlank { "处理中…" },style=MaterialTheme.typography.bodySmall)
+        if(exportFailure.isNotBlank())Text(exportFailure,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
         Text("归档范围以清单为准；尚未接通的模块不会恢复。HTML 仅用于阅读。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
     legacyUri?.let { uri -> TransferPanel(archive,localMode,allowed,onSnackbar,uri){legacyUri=null} }

@@ -38,6 +38,29 @@ class CoastApiClientTest {
     @After fun tearDown() { server.shutdown() }
 
     @Test
+    fun cloudArchiveFailureReportsStageAndCountWithoutPrivateBody() = runBlocking {
+        server.enqueue(jsonResponse("""{"record_modules":["chat"],"detail_modules":{}}"""))
+        val rows=(1..15).joinToString(",") { """{"id":"fixture-$it"}""" }
+        server.enqueue(jsonResponse("""{"items":[$rows],"next_cursor":null}"""))
+        for(i in 1..14)server.enqueue(jsonResponse("""{"conversation":{"id":"fixture-$i"},"history_json":"{}"}"""))
+        server.enqueue(MockResponse().setResponseCode(503).setHeader("CF-Ray","0123456789abcdef-SJC").setBody("private-fixture-body"))
+        val dir=kotlin.io.path.createTempDirectory().toFile()
+        val output=java.io.File(dir,"backup.zip")
+        try {
+            val failure=runCatching {
+                com.elementeracoast.app.core.local.ArchiveV2NativeCollector.collectCloud(api,output,"com.elementeracoast.source")
+            }.exceptionOrNull()
+            assertTrue(failure is com.elementeracoast.app.core.local.ArchiveV2ExportFailure)
+            assertTrue(failure!!.message!!.contains("records:chat:detail"))
+            assertTrue(failure.message!!.contains("已采集 14 项"))
+            assertTrue(failure.message!!.contains("HTTP 503"))
+            assertTrue(failure.message!!.contains("0123456789abcdef-SJC"))
+            assertTrue(!failure.message!!.contains("private-fixture-body"))
+            assertTrue(!output.exists())
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test
     fun archiveResumeUsesCapacityThenExactManifestAndVerificationReceipts() = runBlocking {
         val manifest=com.elementeracoast.app.core.local.ArchiveV2Manifest(
             "elementera-coast-archive",2,"backend","com.elementeracoast.source","2026-01-01T00:00:00Z",
