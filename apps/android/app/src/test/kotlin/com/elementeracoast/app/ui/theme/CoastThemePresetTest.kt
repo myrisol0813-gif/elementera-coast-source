@@ -7,7 +7,7 @@ import org.junit.Test
 
 class CoastThemePresetTest {
     @Test fun wardrobeContainsNamedPresetsWithDefaultFirst() {
-        assertEquals(16, CoastThemePreset.entries.size)
+        assertEquals(17, CoastThemePreset.entries.size)
         assertEquals(CoastThemePreset.CoastDefault, CoastThemePreset.entries.first())
         assertEquals(
             listOf(
@@ -26,7 +26,8 @@ class CoastThemePresetTest {
                 "紫色梦潮",
                 "奶油纸牌",
                 "苔原",
-                "自动配色"
+                "自动配色",
+                "光碟机"
             ),
             CoastThemePreset.entries.map { it.label }
         )
@@ -44,6 +45,7 @@ class CoastThemePresetTest {
     @Test fun newPresetsPersistByStableName() {
         assertEquals(CoastThemePreset.Tundra, CoastThemePreset.fromStored("Tundra"))
         assertEquals(CoastThemePreset.Automatic, CoastThemePreset.fromStored("Automatic"))
+        assertEquals(CoastThemePreset.Orbit, CoastThemePreset.fromStored("Orbit"))
     }
 
     @Test fun materialCardsInheritEverySelectedPalette() {

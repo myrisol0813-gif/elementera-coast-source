@@ -35,17 +35,25 @@ class LocalPortraitArchiveTest {
             assertNull(LocalPortraitStore(target).read(module))
             ArchiveV2Local.restore(manifest.copy(workspace="backend"),stage,selected,app,target,true)
             val local=LocalPortraitStore(target)
-            assertEquals(document,local.read(module))
+            val archived = local.read(module)!!
+            assertEquals(JsonObject(root + ("write_mode" to JsonPrimitive("read_only"))), archived.root)
+            assertEquals(listOf(JsonObject(candidate + ("base_revision" to JsonNull))), archived.candidates)
+            assertEquals(listOf(JsonObject(revision + ("source_model" to JsonPrimitive("")))), archived.revisions)
             assertEquals(source.read("user_portrait"),local.read("user_portrait"))
             assertEquals(3,ArchiveV2Local.restore(manifest,stage,selected,app,target,true).counts.getValue(module).existing)
             val context=LocalKnowledgeStore(target).context(listOf(RemoteChatMessage("user","hello")),1800,"main_chat")
             assertEquals("正式原文",context.receipt.globalExcerpt.content)
             assertTrue(context.receipt.globalExcerpt.delivered)
             assertFalse(context.messages.any{it.content.contains("候选正文")})
-            local.confirm(module,"candidate1",RemoteGlobalExcerptConfirmRequest("confirm","修改后确认","user"))
+            val confirmation = RemoteGlobalExcerptConfirmRequest("confirm","修改后确认","user")
+            assertTrue(runCatching{local.confirm(module,"candidate1",confirmation)}.isFailure)
+            assertEquals(archived, local.read(module))
+            local.patch(module,buildJsonObject{put("write_enabled",true)})
+            val fresh = local.propose(module,"新版候选","rewrite","原始理由","old-window","old-message","fixture",expectedRevision=2)
+            local.confirm(module,fresh,confirmation)
             val updated=local.read(module)!!
             assertEquals(3,updated.root.getValue("revision").jsonPrimitive.int)
-            assertEquals("修改后确认",local.body(module));assertTrue(updated.candidates.isEmpty())
+            assertEquals("修改后确认",local.body(module));assertEquals(1,updated.candidates.size)
             assertEquals("old-message",updated.revisions.last().getValue("source_message_id").jsonPrimitive.content)
             assertTrue(runCatching{ArchiveV2Local.restore(manifest,stage,selected,app,target,true)}.isFailure)
             assertTrue(runCatching{local.patch(module,buildJsonObject{put("action","clear");put("expected_revision",2)})}.isFailure)
@@ -53,7 +61,7 @@ class LocalPortraitArchiveTest {
             assertEquals("",local.body(module));assertEquals(3,local.read(module)!!.revisions.size)
             assertTrue(runCatching{LocalPortraitStore.validate(document.copy(revisions=emptyList()))}.isFailure)
             val reexport=File(dir,"updated.zip");val next=ArchiveV2Local.export(target,app,reexport)
-            assertEquals(4,next.records.count{it.module==module})
+            assertEquals(5,next.records.count{it.module==module})
         }finally{dir.deleteRecursively()}
     }
 }
