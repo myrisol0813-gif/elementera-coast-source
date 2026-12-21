@@ -1,3 +1,5 @@
+import { recordChannel } from './records-device.js';
+import { encodeSseEvent } from './stream-format.js';
 import { attachImageTool } from './chat-image-tool.js';
 import { attachStickerTools } from './chat-sticker-tool.js';
 import { assembleCleanContext } from './context-assemble-clean.js';
@@ -5,7 +7,7 @@ import { resolveChatAttachmentsForModel, applyChatAttachmentsToMessages, attachm
 import { ChatStoreError, getConversation, readConversationState, sanitizeId } from './chat-store.js';
 import { json, methodNotAllowed, readJson, sameOrigin } from './http.js';
 import { saveModelEcho } from './model-metadata-api.js';
-import { acquireReplyRun,reserveReplyStep,claimReplyStep,reserveReplyMedia,commitReplyStep,settleReplyRun,recoverStaleReplyRuns,canonicalReplyContext,isReplyRunActive,nativePlanRun,nativePlanClaim,reserveNativePlanTool,finishNativePlanTool,refreshReplyClaim } from './chat-reply-run.js';
+import { acquireReplyRun,reserveReplyStep,claimReplyStep,commitReplyStep,settleReplyRun,recoverStaleReplyRuns,canonicalReplyContext,isReplyRunActive,nativePlanRun,nativePlanClaim,reserveNativePlanTool,finishNativePlanTool,refreshReplyClaim } from './chat-reply-run.js';
 import { prepareReplyGroupDogtalk } from './dogtalk-store.js';
 import {acquireSingleChatRun,heartbeatSingleChatRun,releaseSingleChatRun,recoverSingleChatRuns,hasSingleChatClaim,isSingleChatRunActive} from './chat-single-run.js';
 
@@ -91,11 +93,11 @@ export async function routeNativeSingleChatRun(request,env){
   if(value.action==='release')return json({ok:await releaseSingleChatRun(db,claim)});
   throw new ChatStoreError('native_single_action_invalid','无效的普通聊天执行操作。',400);
 }
-async function contextFromRequest(env, value, { preview = false, group = null } = {}) {
+async function contextFromRequest(env, value, { preview = false, group = null, signal, emit } = {}) {
   const conversationId = sanitizeId(value.conversation_id || '', 'conversation');
   const turnId = sanitizeId(value.source_turn_id || '', 'turn');
   const room = await getConversation(env.COAST_CHAT_DB, conversationId);
-  if (room.room_type === 'lighthouse') throw new ChatStoreError('lighthouse_generation_disabled', '灯塔不触发聊天模型。', 409);
+  if (room.room_type === 'lighthouse') throw new ChatStoreError('lighthouse_generation_disabled', 'MCP 对话区不触发聊天模型。', 409);
   const history = await readConversationState(env.COAST_CHAT_DB, conversationId);
   assertConversationTurn(history, turnId);
   if(!group)await assertNativeSingleClaim(env,conversationId,value.native_single_claim);
@@ -113,7 +115,11 @@ async function contextFromRequest(env, value, { preview = false, group = null } 
     const previous=group.claim.previous[0]?.desk_slip?.dogtalk;
     groupDogtalk=group.claim.index>0?(previous?.delivered&&previous.context?{context:previous.context,selected:true,reason:'same_group'}:null):preview?null:await prepareReplyGroupDogtalk(env.COAST_CHAT_DB,{conversationId,turnId,user:userTurn.user.variants[userTurn.user.active||0]});
   }
+  const db=env.COAST_CHAT_DB;
+  const owns=()=>group?nativePlanClaim(db,group.identity,group.model,value.message_id):hasSingleChatClaim(db,conversationId,value.native_single_claim);
+  const recordsDevice=group||value.native_single_claim?recordChannel(db,value,signal,emit,owns):null;
   let assembled = await assembleCleanContext(env, {
+    recordsDevice,
     conversationId, sourceTurnId:turnId, messages,
     lastUser: messages.at(-1), settings: chatSettings(value.settings),
     localDate: value.local_date, localDateTime: value.local_datetime,
@@ -127,9 +133,9 @@ async function contextFromRequest(env, value, { preview = false, group = null } 
   assembled=await attachImageTool(env,assembled,{
     conversationId,turnId,messageId:String(value.message_id||''),roomType:room.room_type,
     chatModel:model,enabled:value.image_tool_enabled===true&&typeof value.image_model_id==='string'&&!!value.image_model_id,
-    expectedImageModel:value.image_model_id??null,visionOverride:true,sequenceId:group?.identity.sequenceId??null
+    expectedImageModel:value.image_model_id??null,visionOverride:true,sequenceId:group?.identity.sequenceId??null,singleClaim:group?null:value.native_single_claim??null
   });
-  if(!group||group.claim.toolBudget>0)assembled=await attachStickerTools(env,assembled,{conversationId,turnId,messageId:String(value.message_id||''),roomType:room.room_type,sequenceId:group?.identity.sequenceId??null});
+  if(!group||group.claim.toolBudget>0)assembled=await attachStickerTools(env,assembled,{conversationId,turnId,messageId:String(value.message_id||''),roomType:room.room_type,sequenceId:group?.identity.sequenceId??null,singleClaim:group?null:value.native_single_claim??null,chatModel:model});
   return { assembled, conversationId, turnId, model };
 }
 
@@ -167,7 +173,9 @@ export async function executeNativeChatGptTool(request, env) {
   // A smaller body cap breaks every tool in longer conversations before execution.
   const value=await readJson(request, BODY_BYTES);
   const group=value.reply_sequence_id?await nativeGroupClaim(env,value):null;
-  const {assembled}=await contextFromRequest(env, value, {preview:true,group});
+  let emit;
+  const controller=new AbortController();
+  const {assembled}=await contextFromRequest(env,value,{preview:true,group,signal:controller.signal,emit:(event,data)=>emit(event,data)});
   const call=value.tool_call;
   const name=String(call?.function?.name||'').trim();
   if(!name||String(call?.function?.arguments||'').length>32000) {
@@ -177,6 +185,23 @@ export async function executeNativeChatGptTool(request, env) {
     throw new ChatStoreError('tool_unavailable','模型请求的工具不在本轮允许清单中。',403);
   }
   if(group&&!await reserveNativePlanTool(env.COAST_CHAT_DB,group.identity,group.model,value.message_id,String(call?.id||''),name,value.tool_index))throw new ChatStoreError('native_plan_tool_claim_lost','工具额度不足、重复调用或预约已变化；没有再次执行。',409);
+  if(name.startsWith('records_')){
+    const abort=()=>controller.abort();
+    if(request.signal.aborted)abort();else request.signal.addEventListener('abort',abort,{once:true});
+    const encoder=new TextEncoder();
+    const stream=new ReadableStream({
+      async start(output){
+        emit=(event,data)=>output.enqueue(encoder.encode(encodeSseEvent(event,data)));
+        try{emit('native_tool_result',await (await execute()).json());}
+        catch(error){if(!controller.signal.aborted)output.error(error);}
+        finally{request.signal.removeEventListener('abort',abort);try{output.close();}catch{}}
+      },
+      cancel(){abort();}
+    });
+    return new Response(stream,{headers:{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store, no-transform'}});
+  }
+  return execute();
+  async function execute(){
   try {
     const result=await assembled.executeTool({
       id:String(call?.id||'').slice(0,128),
@@ -200,6 +225,7 @@ export async function executeNativeChatGptTool(request, env) {
     });
   } finally {
     if(group&&!await finishNativePlanTool(env.COAST_CHAT_DB,group.identity,group.model,value.message_id,String(call?.id||'')))throw new ChatStoreError('native_plan_tool_unconfirmed','工具完成回执未确认；不会自动重试。',409);
+  }
   }
 }
 
@@ -277,15 +303,9 @@ export async function routeNativeReplySequence(request,env){
   if(action==='next'){
     const mid=value.message_id,index=value.index;
     if(!await reserveReplyStep(db,identity,mid,index)||!await claimReplyStep(db,identity,mid))throw new ChatStoreError('native_plan_claim_lost','下一条预约未确认；未发起模型调用。',409);
-    let claim=await nativePlanClaim(db,identity,model,mid);
+    const claim=await nativePlanClaim(db,identity,model,mid);
     const turn=claim.state.turns.find(t=>t.id===identity.turnId),active=turn.user.variants[turn.user.active];
-    const cfg=claim.state.context_settings;
     const image=claim.toolBudget>0&&value.image_tool_enabled===true;
-    const sticker=claim.toolBudget>0&&(cfg.sticker_send_enabled||cfg.sticker_add_enabled);
-    if(image||sticker){
-      if(!await reserveReplyMedia(db,identity,mid,model,{image,sticker}))throw new ChatStoreError('reply_media_reservation_lost','媒体预约未确认。',409);
-      claim=await nativePlanClaim(db,identity,model,mid);
-    }
     const group={identity,model,claim};
     const envelope={...value,model:slug,message_id:mid,image_tool_enabled:image};
     const {assembled}=await contextFromRequest(env,envelope,{preview:index>0,group});

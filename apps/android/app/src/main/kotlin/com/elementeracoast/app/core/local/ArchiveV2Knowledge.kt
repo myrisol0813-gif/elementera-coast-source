@@ -39,7 +39,7 @@ internal object ArchiveV2Knowledge {
         for(module in LocalPortraitStore.modules){
             val d=portraits.read(module)?:continue
             for((kind,items) in listOf(module to listOf(d.root),module+"_candidates" to d.candidates,module+"_revisions" to d.revisions)){
-                items.forEach{result.add(Row(module,identity(kind,it.str("id")),it,kind))}
+                items.forEach{result.add(Row(module,identity(kind,it.str("id")),if(kind=="self_portrait")JsonObject(it-"write_mode")else it,kind))}
             }
         }
         val soils=LocalSoilStore(store).read()
@@ -135,15 +135,27 @@ internal object ArchiveV2Knowledge {
         for(module in selection.intersect(LocalPortraitStore.modules)){
             val group=rows.filter{it.module==module}
             if(group.isEmpty())continue
-            val root=group.single{it.kind==module}.data
-            val document=LocalPortraitStore.Document(root,group.filter{it.kind==module+"_candidates"}.map{it.data}.sortedBy{it.str("id")},group.filter{it.kind==module+"_revisions"}.map{it.data}.sortedBy{it.getValue("revision").jsonPrimitive.int})
-            LocalPortraitStore.validate(document)
+            val rawRoot=group.single{it.kind==module}.data
+            require(module!="self_portrait"||"write_mode" !in rawRoot){"归档不能携带自主授权。"}
+            val root=rawRoot
+            val document=LocalPortraitStore.normalize(module,LocalPortraitStore.Document(root,group.filter{it.kind==module+"_candidates"}.map{it.data}.sortedBy{it.str("id")},group.filter{it.kind==module+"_revisions"}.map{it.data}.sortedBy{it.getValue("revision").jsonPrimitive.int}))
+            LocalPortraitStore.validate(document,module)
             val old=portraits.read(module)
-            val same=old!=null&&old.root==document.root&&old.candidates.sortedBy{it.str("id")}==document.candidates&&old.revisions.sortedBy{it.getValue("revision").jsonPrimitive.int}==document.revisions
-            val blank=old==null||old.root.str("body").isEmpty()&&old.root.getValue("revision").jsonPrimitive.int==1&&old.root.getValue("write_enabled").jsonPrimitive.int==1&&old.root["created_at"]==old.root["updated_at"]&&old.candidates.isEmpty()&&old.revisions.isEmpty()
+            val self=module=="self_portrait"
+            fun identityRoot(root:JsonObject)=if(self)JsonObject(root.filterKeys{it in setOf("id","body","revision","created_at")})else root
+            val same=old!=null&&identityRoot(old.root)==identityRoot(document.root)&&old.candidates.sortedBy{it.str("id")}==document.candidates&&old.revisions.sortedBy{it.getValue("revision").jsonPrimitive.int}==document.revisions
+            val blank=old==null||old.root.str("body").isEmpty()&&old.root.getValue("revision").jsonPrimitive.int==1&&(self||old.root.getValue("write_enabled").jsonPrimitive.int==1&&old.root["created_at"]==old.root["updated_at"])&&old.candidates.isEmpty()&&old.revisions.isEmpty()
             require(same||blank){if(module=="user_portrait") "目标用户画像已有不同正文、历史或设置；请取消勾选用户画像，原归档保留。" else "目标自我画像已有不同正文、历史或设置；请取消勾选自我画像，原归档保留。"}
             counts[module]=LocalRestoreCount(if(same)0 else group.size,if(same)group.size else 0,0)
-            if(write&&!same)portraits.write(module,document)
+            if(write&&!same){
+                val configured=self&&old!=null&&(old.root["created_at"]!=old.root["updated_at"]||LocalPortraitStore.mode(old.root)!="candidate")
+                val restored=if(configured&&old!=null)document.copy(root=JsonObject(document.root+mapOf(
+                    "write_mode" to JsonPrimitive(LocalPortraitStore.mode(old.root)),
+                    "write_enabled" to old.root.getValue("write_enabled"),
+                    "updated_at" to JsonPrimitive(maxOf(System.currentTimeMillis(),old.root.getValue("updated_at").jsonPrimitive.long+1,document.root.getValue("updated_at").jsonPrimitive.long+1))
+                )))else document
+                portraits.write(module,restored)
+            }
         }
         if(selection.any{it in LocalSoilStore.modules}){
             val soil=LocalSoilStore(store);val old=soil.read()
@@ -155,11 +167,11 @@ internal object ArchiveV2Knowledge {
                 val matched=incoming.filter{LocalSoilStore.identity(module,it) in byId}
                 for(v in fresh){
                     val cid=v.str("conversation_id")
-                    require(cid in parents&&cid !in conflictingParents){"思维壤关联原窗口缺失或存在冲突。"}
-                    val h=requireNotNull(histories[cid]){"思维壤关联原聊天历史缺失。"}
+                    require(cid in parents&&cid !in conflictingParents){"整理纸条关联原窗口缺失或存在冲突。"}
+                    val h=requireNotNull(histories[cid]){"整理纸条关联原聊天历史缺失。"}
                     if(module=="thinking_soil_history"){
                         val turn=h.turns.find{it.id==v.str("turn_id")}
-                        require(turn!=null&&turn.assistant.variantsByUserVariant.values.flatten().any{it.id==v.str("assistant_message_id")}){"思维壤快照找不到原助手消息。"}
+                        require(turn!=null&&turn.assistant.variantsByUserVariant.values.flatten().any{it.id==v.str("assistant_message_id")}){"整理纸条快照找不到原助手消息。"}
                     }
                 }
                 counts[module]=LocalRestoreCount(fresh.size,matched.size,matched.count{byId[LocalSoilStore.identity(module,it)]!=it})

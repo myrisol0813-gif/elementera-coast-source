@@ -7,6 +7,8 @@ import com.elementeracoast.app.core.remote.RemoteChatMessage
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -341,7 +343,8 @@ class LocalProviderClient(private val http: OkHttpClient = OkHttpClient.Builder(
                         val budgetAllows=sequence==null||echo.metadata("stop").usage?.totalTokens?.let{it<sequence.tokenBudget}==true
                         val result=if(budgetAllows&&TurnToolPolicy.canExecute(callsMade,limit)){
                             callsMade++
-                            session.execute(part.id.toString(),part.name.toString(),part.arguments.toString())
+                            val job=currentCoroutineContext()
+                            session.executeWhileActive(part.id.toString(),part.name.toString(),part.arguments.toString()){job.isActive}
                         }else com.elementeracoast.app.core.remote.RemoteNativeToolResult(ok=false,output=TurnToolPolicy.LIMIT_RECEIPT,deskSlip=session.receipt)
                         history.add(buildJsonObject{put("role","tool");put("tool_call_id",part.id.toString());put("content",result.output)})
                         send(LocalProviderEvent.Tool(part.id.toString(),part.name.toString(),result))

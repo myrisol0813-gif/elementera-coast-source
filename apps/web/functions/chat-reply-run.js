@@ -103,35 +103,21 @@ export async function refreshReplyClaim(db,identity,messageId,now=Date.now()){
   return changes(await stmt(db,`UPDATE chat_reply_runs SET updated_at=MAX(updated_at,?) WHERE sequence_id=? AND conversation_id=? AND turn_id=? AND user_variant_id=? AND status='running' AND pending_id=? AND pending_state='claimed'`,
     now,identity.sequenceId,identity.conversationId,identity.turnId,identity.userVariantId,messageId).run());
 }
-async function withClaimHeartbeat(db,identity,messageId,invoke){
-  let pending=null;
+async function withClaimHeartbeat(db,identity,messageId,invoke,signal){
+  if(signal?.aborted)throw new DOMException('Aborted','AbortError');
+  let pending=null,stop;
+  const cancelled=new Promise((_,reject)=>{
+    stop=()=>reject(new DOMException('Aborted','AbortError'));
+    signal?.addEventListener('abort',stop,{once:true});
+  });
   const timer=setInterval(()=>{
     if(pending)return;
     // A temporarily unavailable database must not cause a second provider
     // call. The final canonical commit still requires the actual claim.
     pending=refreshReplyClaim(db,identity,messageId).catch(()=>false).finally(()=>{pending=null;});
   },HEARTBEAT_MS);
-  try{return await invoke();}
-  finally{clearInterval(timer);if(pending)await pending;}
-}
-// Materialize a media reservation only for the currently claimed step.
-// It is not a committed group member until commitReplyStep promotes it.
-// Existing media transactions may attach verified originals to this exact ID.
-export async function reserveReplyMedia(db,identity,messageId,modelId,{image=false,sticker=false}={}){
-  ids(messageId);
-  if(!image&&!sticker)return false;
-  const row=await rowFor(db,identity);
-  if(!row||row.status!=='running'||row.pending_id!==messageId||row.pending_state!=='claimed')return false;
-  const {raw,state}=await source(db,identity.conversationId);
-  const {turn,key,list}=branch(state,identity.turnId,identity.userVariantId);
-  if(!state.context_settings.reply_sequence_enabled||list.length>=20||state.turns.some(t=>[...t.user.variants,...Object.values(t.assistant.variantsByUserVariant).flat()].some(v=>v.id===messageId)))return false;
-  if(sticker&&!image&&!state.context_settings.sticker_send_enabled&&!state.context_settings.sticker_add_enabled)return false;
-  const stamp=Date.now();
-  const slot={id:messageId,content:'',created_at:new Date(stamp).toISOString(),model_id:modelId,generation_source:'chat',finish_reason:image?'image_tool_ready':'sticker_tool_ready'};
-  turn.assistant.variantsByUserVariant[key]=[...list,slot];
-  state.updated_at=new Date(stamp).toISOString();
-  return changes(await stmt(db,`UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=? AND EXISTS(SELECT 1 FROM chat_reply_runs WHERE sequence_id=? AND status='running' AND pending_id=? AND pending_state='claimed' AND receipts_json=?) AND EXISTS(SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL)`,
-    JSON.stringify(normalizeState(state)),stamp,identity.conversationId,raw,identity.sequenceId,messageId,row.receipts_json,identity.conversationId).run());
+  try{return await Promise.race([invoke(),cancelled]);}
+  finally{signal?.removeEventListener('abort',stop);clearInterval(timer);if(pending)await pending;}
 }
 export async function commitReplyStep(db,identity,messageId,variant,receipt){
   ids(messageId);
@@ -220,7 +206,10 @@ export async function recoverStaleReplyRuns(db,now=Date.now(),conversationId=nul
       // A deleted/removed window must not prevent recovery of other windows.
       // If an active source changed, leave it for explicit inspection.
       const live=await stmt(db,'SELECT id FROM conversations WHERE id=? AND deleted_at IS NULL',row.conversation_id).first();
-      if(live)throw error;
+      // A stale claim whose original branch was removed or changed can no
+      // longer commit. Settle only that exact expired ledger row; never edit
+      // the replacement branch or retry the provider.
+      if(live&&!['reply_run_branch_changed','reply_run_window_unavailable'].includes(error?.type))throw error;
       if(changes(await stmt(db,`UPDATE chat_reply_runs SET status='interrupted',updated_at=? WHERE sequence_id=? AND status='running' AND updated_at=?`,now,row.sequence_id,row.updated_at).run()))recovered++;
     }
   }
@@ -301,7 +290,8 @@ export async function executeDurableReplyRun(db,identity,budget,{invoke,emit=()=
       if(signal?.aborted){status='cancelled';break;}
       emit('reply_begin',{message_id:messageId,index});
       const state=await readConversationState(db,identity.conversationId);
-      const result=await withClaimHeartbeat(db,identity,messageId,()=>invoke({identity,messageId,...claim,state,signal},chunk=>emit('reply_delta',{message_id:messageId,content:chunk})));
+      const result=await withClaimHeartbeat(db,identity,messageId,()=>invoke({identity,messageId,...claim,state,signal},chunk=>{if(!signal?.aborted)emit('reply_delta',{message_id:messageId,content:chunk});}),signal);
+      if(signal?.aborted){status='cancelled';break;}
       const committed=await commitReplyStep(db,identity,messageId,result.variant,result.receipt);
       if(!committed)fail('reply_commit_unconfirmed','回复未确认写入；不会重放。');
       saved++;
@@ -310,7 +300,7 @@ export async function executeDurableReplyRun(db,identity,budget,{invoke,emit=()=
       if(!committed.receipt.continue_requested)break;
       if(!claim.mayContinue){status='limit_reached';break;}
     }
-  }catch(error){status=signal?.aborted?'cancelled':'failed';failure=error;}
+  }catch(error){status=signal?.aborted?'cancelled':'failed';if(!signal?.aborted)failure=error;}
   if(!await settleReplyRun(db,identity,status))fail('reply_settle_unconfirmed','整组状态未确认，请刷新窗口；不会重试。');
   return {status,saved,...(failure?{error_type:String(failure.type||'reply_failed'),message:String(failure.message||'连续回复中断。').slice(0,1200)}:{})};
 }

@@ -61,6 +61,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.elementeracoast.app.core.model.orbitModelLabel
+import com.elementeracoast.app.ui.theme.orbitActive
 import com.elementeracoast.app.core.model.modelDisplayName
 import com.elementeracoast.app.feature.chatgpt.ChatGptAccountModel
 import com.elementeracoast.app.feature.chatgpt.ChatGptConnectState
@@ -166,7 +168,7 @@ fun ModelQuickPicker(
                 } else OnlineVoiceInfo()
             } else {
             Text(
-                if (localMode) "本机供应商和已授权的 ChatGPT 套餐均可选用；在模型箱管理 Key 与 URL。" else "海岸 / OpenRouter 与官端 ChatGPT 套餐均可设为当前聊天模型。官端套餐参数按官方能力生效。",
+                if (localMode) "本机供应商和已授权的 ChatGPT 套餐均可选用；在模型箱管理 Key 与 URL。" else "前端 / OpenRouter 与官端 ChatGPT 套餐均可设为当前聊天模型。官端套餐参数按官方能力生效。",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium
             )
@@ -178,7 +180,10 @@ fun ModelQuickPicker(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text("当前模型 · 推理强度", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                Text(currentName, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    if (orbitActive) orbitModelLabel(currentModel, localMode, providerNames[localProviderId(currentModel)]) else currentName,
+                    style = MaterialTheme.typography.titleMedium
+                )
                 Text(
                     if (options.isEmpty()) "模型目录没有提供确切档位 · 保持默认"
                     else "按当前模型目录提供的档位选择；首格为模型默认",
@@ -209,7 +214,7 @@ fun ModelQuickPicker(
                 QuickChannelCard("Codex", channel == LocalModelChannel.Codex, Modifier.weight(1f)) {
                     channel = LocalModelChannel.Codex; query = ""; openGroups = emptySet()
                 }
-                QuickChannelCard(if (localMode) "自有供应商" else "海岸 · OpenRouter", channel == LocalModelChannel.Provider, Modifier.weight(1f)) {
+                QuickChannelCard(if (localMode) "自有供应商" else "前端 · OpenRouter", channel == LocalModelChannel.Provider, Modifier.weight(1f)) {
                     channel = LocalModelChannel.Provider; query = ""; openGroups = emptySet()
                 }
             }

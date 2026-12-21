@@ -3,7 +3,7 @@ import { MEMORY_FILTER_KINDS, MEMORY_ROUTES } from './memory/memory-constants.js
 import {
   fetchCustomInstructionsRequest,
   fetchUserPortraitRequest,
-  fetchGlobalExcerptRequest,
+  fetchSelfPortraitRequest,
   fetchEntriesRequest,
   fetchPocketsRequest,
   fetchSoilRequest,
@@ -12,7 +12,7 @@ import {
 } from './memory/memory-client.js';
 import { createMemoryActions } from './memory/memory-actions.js';
 import { createLibraryViews, normalizeFilterState } from './memory/memory-library-view.js';
-import { createGlobalExcerptViews, createUserPortraitViews } from './memory/memory-global-excerpt-view.js';
+import { createSelfPortraitViews, createUserPortraitViews } from './memory/memory-global-excerpt-view.js';
 import { createPocketViews } from './memory/memory-pocket-view.js';
 import { createSoilViews, emptySoil } from './memory/memory-soil-view.js';
 
@@ -31,7 +31,7 @@ export function createMemory({ chat, router, toast, storage }) {
     },
     customInstructions: null,
     userPortrait: null,
-    globalExcerpt: null,
+    selfPortrait: null,
     vectorStatus: null,
     soilChains: new Map(),
   };
@@ -118,9 +118,9 @@ export function createMemory({ chat, router, toast, storage }) {
     return runtime.userPortrait;
   }
 
-  async function fetchGlobalExcerpt() {
-    runtime.globalExcerpt = await fetchGlobalExcerptRequest();
-    return runtime.globalExcerpt;
+  async function fetchSelfPortrait() {
+    runtime.selfPortrait = await fetchSelfPortraitRequest();
+    return runtime.selfPortrait;
   }
 
   async function fetchVectorStatus() {
@@ -142,7 +142,7 @@ export function createMemory({ chat, router, toast, storage }) {
   const pocketViews = createPocketViews({ currentPockets });
   const libraryViews = createLibraryViews({ runtime, currentId, currentPockets, chat });
   const userPortraitViews = createUserPortraitViews({ runtime });
-  const globalExcerptViews = createGlobalExcerptViews({ runtime });
+  const selfPortraitViews = createSelfPortraitViews({ runtime });
 
   router.register('thought-soil', soilViews.soilView);
   router.register('thought-soil-edit', soilViews.soilEditView);
@@ -153,8 +153,8 @@ export function createMemory({ chat, router, toast, storage }) {
   router.register('memory-vector-status', libraryViews.vectorStatusView);
   router.register('user-portrait', userPortraitViews.userPortraitView);
   router.register('user-portrait-edit', userPortraitViews.userPortraitEditView);
-  router.register('global-excerpt', globalExcerptViews.globalExcerptView);
-  router.register('global-excerpt-edit', globalExcerptViews.globalExcerptEditView);
+  router.register('self-portrait', selfPortraitViews.selfPortraitView);
+  router.register('self-portrait-edit', selfPortraitViews.selfPortraitEditView);
 
   const actions = createMemoryActions({
     runtime,
@@ -170,7 +170,7 @@ export function createMemory({ chat, router, toast, storage }) {
     fetchEntries,
     fetchCustomInstructions,
     fetchUserPortrait,
-    fetchGlobalExcerpt,
+    fetchSelfPortrait,
     fetchVectorStatus,
   });
 

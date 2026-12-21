@@ -1,23 +1,25 @@
 // PWA shell cache for the current Coast application surface.
-const CACHE_NAME = 'elementera-coast-source-app-54';
+const CACHE_NAME = 'elementera-coast-source-app-55';
 const CORE = Object.freeze([
   '/',
   '/index.html',
   '/manifest.json',
-  '/public/styles/tokens.css?v=coast-source-app-54',
-  '/public/styles/shell.css?v=coast-source-app-54',
-  '/public/styles/chat.css?v=coast-source-app-54',
-  '/public/styles/calendar.css?v=coast-source-app-54',
-  '/public/styles/library.css?v=coast-source-app-54',
-  '/public/styles/mcp-letter.css?v=coast-source-app-54',
-  '/public/styles/rikkahub.css?v=coast-source-app-54',
-  '/public/styles/features.css?v=coast-source-app-54',
+  '/public/styles/tokens.css?v=coast-source-app-55',
+  '/public/styles/shell.css?v=coast-source-app-55',
+  '/public/styles/chat.css?v=coast-source-app-55',
+  '/public/styles/calendar.css?v=coast-source-app-55',
+  '/public/styles/library.css?v=coast-source-app-55',
+  '/public/styles/mcp-letter.css?v=coast-source-app-55',
+  '/public/styles/rikkahub.css?v=coast-source-app-55',
+  '/public/styles/features.css?v=coast-source-app-55',
   '/public/styles/cross-window.css',
-  '/public/styles/desk.css?v=coast-source-app-54',
-  '/public/styles/dev-hands.css?v=coast-source-app-54',
+  '/public/styles/desk.css?v=coast-source-app-55',
+  '/public/styles/dev-hands.css?v=coast-source-app-55',
+  '/public/styles/coast-motion.css?v=coast-source-app-55',
+  '/public/styles/coast-deck.css?v=coast-source-app-55',
   '/public/styles/daily.css',
   '/public/styles/model-metadata.css',
-  '/public/app.js?v=coast-source-app-54',
+  '/public/app.js?v=coast-source-app-55',
   '/public/core/api.js',
   '/public/core/danger.js',
   '/public/core/dom.js',
@@ -66,6 +68,7 @@ const CORE = Object.freeze([
   '/public/features/library-reader.js',
   '/public/features/daily.js',
   '/public/features/daily/daily-actions.js',
+  '/public/features/daily/daily-records-view.js',
   '/public/features/daily/daily-constants.js',
   '/public/features/daily/daily-diaries-view.js',
   '/public/features/daily/daily-format.js',
@@ -104,6 +107,16 @@ const CORE = Object.freeze([
   '/public/core/archive-v2-zip.js',
   '/public/features/settings-archive-v2.js',
   '/public/features/shell.js',
+  '/public/features/coast-deck.js',
+  '/public/features/records-ui.js',
+  '/public/features/records-contract.js',
+  '/public/features/records-player.js',
+  '/public/features/records-tools.js',
+  '/public/features/records-media.js',
+  '/public/features/records-archive.js',
+  '/public/records/daisy-catalog.json',
+  '/public/records/daisy-formant.wav',
+  '/public/records/daisy-electronic.wav',
   '/public/features/sidebar-search.js',
   '/public/features/vault.js',
   '/public/features/tools.js',
@@ -117,6 +130,23 @@ const CORE = Object.freeze([
   '/public/icons/icon-maskable-512.png',
   '/public/media/model-partner-default-avatar.jpg',
 ]);
+
+function ownerPage(url){return !['/login','/logout','/mailbox'].includes(new URL(url).pathname);}
+async function authBoundary(event,url){
+    const response=await fetch(event.request);
+    const changed=response.ok||response.type==='opaqueredirect'||response.redirected;
+    const notify=changed&&(
+      url.pathname==='/logout'||url.pathname==='/api/session/revoke-all'||
+      (url.pathname==='/login'&&event.request.method==='POST')||
+      (url.pathname==='/mailbox'&&response.ok&&!response.redirected)||
+      ['/api/mailbox/login','/api/mailbox/register'].includes(url.pathname));
+    if(notify){
+      const windows=await self.clients.matchAll({type:'window',includeUncontrolled:true});
+      for(const client of windows)if(client.id!==event.clientId&&ownerPage(client.url))
+        client.postMessage({type:'coast:owner-session-changed'});
+    }
+    return response;
+}
 
 async function putCurrentCache(request, response) {
   if (!response?.ok) return;
@@ -150,9 +180,13 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const request = event.request;
-  if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if(url.pathname==='/login'||url.pathname==='/logout'||url.pathname==='/mailbox'||
+     (request.method==='POST'&&['/api/session/revoke-all','/api/mailbox/login','/api/mailbox/register','/api/mailbox/logout'].includes(url.pathname))){
+    event.respondWith(authBoundary(event,url));return;
+  }
+  if (request.method !== 'GET') return;
   if (url.pathname.startsWith('/api/')
     || url.pathname.startsWith('/mcp')
     || url.pathname.startsWith('/.well-known/')

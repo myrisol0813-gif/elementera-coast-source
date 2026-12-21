@@ -1,3 +1,5 @@
+import { recordIcon } from './records-ui.js';
+import { createDailyRecordsView } from './daily/daily-records-view.js';
 import { escapeHtml } from '../core/dom.js';
 import { icon } from '../core/icons.js';
 import { createDailyClient } from './daily-client.js';
@@ -109,11 +111,11 @@ export function createDaily({ storage, router, toast, chat }) {
       })
       .finally(() => {
         state.loadPromise = null;
-        if (currentDailyRoute()) router.refresh().catch(() => undefined);
+        if (currentDailyRoute() && router.current().name !== 'records') router.refresh().catch(() => undefined);
       });
     return state.loadPromise;
   }
-  function ensureLoad() { if (!state.loaded && !state.loadPromise) void startLoad(); }
+  function ensureLoad() { if (router.current()?.name !== 'records' && !state.loaded && !state.loadPromise) void startLoad(); }
 
   function syncNotice() {
     if (state.sync === 'loading' || state.sync === 'idle') {
@@ -158,6 +160,7 @@ export function createDaily({ storage, router, toast, chat }) {
       ['vault', '文件库', '媒体归档与收藏', 'book'],
       ['calendar', '日历', '公历日程与纪念日', 'calendar'],
       ['library', '书房', '翻书、划线与批注', 'book'],
+      ['records', '唱片机', '歌曲、歌单与收藏', 'queue'],
       ['pets', '休憩箱', '还在准备休憩箱', 'heart'],
       ['widgets', '未来小组件', '以后再慢慢长出来', 'plus'],
     ];
@@ -165,7 +168,7 @@ export function createDaily({ storage, router, toast, chat }) {
       title: '小组件',
       subtitle: state.sync === 'server' ? '朋友圈与日记' : '正在同步日常资料',
       className: 'daily-panel',
-      body: `${syncNotice()}<section class="daily-grid">${entries.map(([route, title, subtitle, iconName]) => `<button type="button" data-action="daily:${route}"><span>${icon(iconName)}</span><strong>${title}</strong><small>${subtitle}</small></button>`).join('')}</section>`,
+      body: `${syncNotice()}<section class="daily-grid">${entries.map(([route, title, subtitle, iconName]) => `<button type="button" data-action="daily:${route}"><span>${route==='records'?recordIcon(iconName):icon(iconName)}</span><strong>${title}</strong><small>${subtitle}</small></button>`).join('')}</section>`,
     };
   }
 
@@ -178,6 +181,8 @@ export function createDaily({ storage, router, toast, chat }) {
     };
   }
 
+  const {recordsView,recordAction}=createDailyRecordsView({router,toast,getRoot:()=>root});
+  router.register('records',recordsView);
   router.register('daily-home', dailyHomeView);
   router.register('moments', moments.momentsView);
   router.register('moments-compose', moments.momentComposeView);
@@ -189,7 +194,7 @@ export function createDaily({ storage, router, toast, chat }) {
     if (context.eventType !== 'click' || context.namespace !== 'daily') return false;
     return { preventDefault: true };
   }
-  function handleEvent(_event, context) { return actions.handleAction(context.name, context.target); }
+  function handleEvent(_event, context) { if(context.name==='records')return router.open('records');if(context.name.startsWith('record-'))return recordAction(context.name,context.target);return actions.handleAction(context.name, context.target); }
   function mount(context = {}) {
     root = context.overlayRoot || globalThis.document?.querySelector?.('#overlayRoot') || null;
     const current = router.current?.();

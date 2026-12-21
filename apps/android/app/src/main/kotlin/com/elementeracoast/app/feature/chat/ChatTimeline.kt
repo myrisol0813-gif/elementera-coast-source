@@ -17,6 +17,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +61,7 @@ private fun messageDateLabel(value: String?): String =
 private fun messageTimeLabel(value: String?): String =
     localMessageDateTime(value)?.format(CHAT_TIME_FORMATTER).orEmpty()
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun ChatTimeline(
     conversationId: String,
@@ -77,19 +84,25 @@ internal fun ChatTimeline(
     onOpenActionLog: (Set<String>) -> Unit,
     onOpenThoughtSoil: (ThoughtSoilSnapshot) -> Unit,
     modifier: Modifier = Modifier,
-    onOpenHistoryDesk:(ChatMessage)->Unit={}
+    onOpenHistoryDesk:(ChatMessage)->Unit={},
+    returnFocus: ChatSearchFocus?=null,
+    historyLoading:Boolean=false,
 ) {
     val listState = rememberLazyListState()
     val streamingIndex = messages.indexOfFirst { it.id == streamingMessageId }
     val streamingLength = messages.getOrNull(streamingIndex)?.text?.length ?: 0
     val latestAssistantIndex = messages.indexOfLast { it.role == MessageRole.Assistant }
-    val targetIndex = if (searchFocus?.conversationId == conversationId)
-        messages.indexOfFirst { it.remoteVariantId == searchFocus.messageId } else -1
-    LaunchedEffect(conversationId, messages.size, streamingMessageId, streamingLength,
-        thoughtSoil?.revision, searchFocus?.requestId, targetIndex) {
-        val target = if (targetIndex >= 0) targetIndex
-            else if (streamingIndex >= 0) streamingIndex else messages.lastIndex
-        if (target >= 0) listState.scrollToItem(target)
+    val focus=(searchFocus?:returnFocus)?.takeIf{it.conversationId==conversationId}
+    val targetIndex=focus?.let{f->messages.indexOfFirst{it.remoteVariantId==f.messageId}}?:-1
+    // Exact source/return navigation is independent of soil and tail refreshes.
+    LaunchedEffect(conversationId,focus?.requestId,targetIndex,historyLoading){
+        if(targetIndex>=0&&!historyLoading)listState.scrollToItem(targetIndex)
+    }
+    LaunchedEffect(conversationId,messages.size,streamingMessageId,streamingLength,thoughtSoil?.revision,focus?.requestId){
+        if(focus==null){
+            val target=if(streamingIndex>=0)streamingIndex else messages.lastIndex
+            if(target>=0)listState.scrollToItem(target)
+        }
     }
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -102,7 +115,12 @@ internal fun ChatTimeline(
         }
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxWidth().widthIn(max = CoastChatTokens.TimelineMaxWidth),
+            modifier = Modifier.fillMaxWidth().widthIn(max = CoastChatTokens.TimelineMaxWidth).testTag("chat_timeline").semantics{
+                testTagsAsResourceId=true;contentDescription="聊天时间线"
+                stateDescription="mode="+(if(searchFocus==null)"canonical" else "preview")+";loading="+historyLoading+
+                    ";target="+targetIndex+";first="+listState.firstVisibleItemIndex+";offset="+listState.firstVisibleItemScrollOffset+
+                    ";last="+(listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1)+";total="+listState.layoutInfo.totalItemsCount
+            },
             contentPadding = PaddingValues(
                 start = CoastChatTokens.TimelineHorizontalPadding,
                 end = CoastChatTokens.TimelineHorizontalPadding,
@@ -114,11 +132,12 @@ internal fun ChatTimeline(
             itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
                 val isSearchMatch = targetIndex == index && searchFocus?.conversationId == conversationId
                 Column(
-                    modifier = if (isSearchMatch) Modifier
-                        .background(
+                    modifier = Modifier.testTag("chat_variant_"+(message.remoteVariantId?:message.id.toString())).then(
+                        if (isSearchMatch) Modifier.background(
                             MaterialTheme.colorScheme.primary.copy(alpha = .09f),
                             androidx.compose.foundation.shape.RoundedCornerShape(15.dp)
                         ).padding(vertical = 4.dp) else Modifier
+                    )
                 ) {
                     val dateKey = messageDateKey(message.createdAtLabel)
                     val previousDateKey = messages.getOrNull(index - 1)?.let { messageDateKey(it.createdAtLabel) }.orEmpty()

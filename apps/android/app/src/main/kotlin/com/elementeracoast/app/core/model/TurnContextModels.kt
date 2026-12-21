@@ -3,7 +3,8 @@ package com.elementeracoast.app.core.model
 data class TurnDeskReceipt(
     val summary: String,
     val comfort: String,
-    val sections: List<TurnDeskSection>
+    val sections: List<TurnDeskSection>,
+    val notebook:com.elementeracoast.app.core.remote.RemoteDeskNotebook?=null
 )
 
 data class TurnDeskSection(

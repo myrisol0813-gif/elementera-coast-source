@@ -26,7 +26,7 @@ internal fun MessageItem(
     onPlayVoice: (String) -> Unit,
     onEdit: (ChatMessage) -> Unit,
     onAction: (MessageAction) -> Unit,
-    onFootprint: (ChatMessage) -> Unit
+    onFootprint: (ChatMessage) -> Unit,
 ) {
     when (message.role) {
         MessageRole.User -> UserMessage(

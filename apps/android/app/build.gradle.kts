@@ -23,6 +23,7 @@ val sourceTourEnabled = providers.gradleProperty("SOURCE_TOUR_ENABLED")
     .orElse("true")
     .map { it.equals("true", ignoreCase = true) }
 
+
 android {
     namespace = "com.elementeracoast.app"
     compileSdk = 34
@@ -32,8 +33,8 @@ android {
         minSdk = 26
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 34
-        versionCode = 62
-        versionName = "0.2.60-source"
+        versionCode = 63
+        versionName = "0.2.61-source"
         buildConfigField("String", "COAST_API_BASE_URL", "\"${sourceApiBaseUrl.get()}\"")
         buildConfigField("String", "SOURCE_PREVIEW_PASSWORD_HINT", "\"${sourcePreviewPasswordHint.get()}\"")
         buildConfigField("boolean", "SOURCE_TOUR_ENABLED", sourceTourEnabled.get().toString())
@@ -86,6 +87,8 @@ android {
 }
 
 dependencies {
+    implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-session:1.4.1")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
     val composeBom = platform("androidx.compose:compose-bom:2024.09.02")
     implementation(composeBom)
@@ -93,6 +96,7 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("androidx.activity:activity-compose:1.9.2")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.6")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.6")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
     implementation("androidx.compose.ui:ui")
@@ -172,6 +176,7 @@ val prepareCoastEmbedding by tasks.registering {
     }
 }
 android.sourceSets.getByName("main").assets.srcDir(coastEmbeddingAssets)
+
 tasks.matching { it.name in setOf("preBuild", "preDebugBuild", "preReleaseBuild") }.configureEach {
     dependsOn(prepareCoastEmbedding)
 }

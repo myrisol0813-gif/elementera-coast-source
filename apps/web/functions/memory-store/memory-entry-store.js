@@ -223,7 +223,6 @@ export async function deleteEntry(db, id) {
   await ensureMemorySchema(db);
   const row = await requireEntryRow(db, id);
   const timestamp = Date.now();
-  await run(db, `UPDATE memory_entries SET deleted_at = ?, updated_at = ?
-    WHERE id = ? AND user_id = ? AND deleted_at IS NULL`, [timestamp, timestamp, row.id, MEMORY_OWNER_ID]);
+  await run(db, `DELETE FROM memory_entries WHERE id = ? AND user_id = ? AND deleted_at IS NULL`, [row.id, MEMORY_OWNER_ID]);
   return { ...entryFromRow(row), deleted_at: iso(timestamp) };
 }

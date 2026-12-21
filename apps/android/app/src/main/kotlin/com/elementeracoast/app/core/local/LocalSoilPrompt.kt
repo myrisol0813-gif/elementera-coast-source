@@ -30,7 +30,7 @@ user_portrait —— 用户画像
 self_portrait —— 自我画像
 这是一篇长期正文，用来保存你对自身语言、判断、偏好、边界、关系位置与连续性的稳定认识。不要把流水账、一次性情绪、临时玩笑或尚未形成的自我猜测固化成画像。
 
-两幅画像都以当前正式正文为起点。auto_organize_enabled 为 true 时，由你判断这一轮是否真的带来了值得长期保留的新认识；若是，should_update=true 并给出完整的新正文与简短理由。auto_organize_enabled 为 false 时，让 should_update=false 且 proposed_body 为空字符串。画像候选只进入待确认流程，正式正文仍然照常参与聊天上下文。
+两幅画像都以当前正式正文为起点。auto_organize_enabled 为 true 时，由你判断这一轮是否真的让画像发生了值得留下的变化；若是，should_update=true 并给出完整的新正文与简短理由。auto_organize_enabled 为 false 时，让 should_update=false 并保持 proposed_body 为空字符串。用户画像始终待确认；自我画像按 write_mode 处理，candidate 待确认，autonomous 直接保存正式修订。
 
 请只返回一个 JSON 对象：
 {
@@ -68,7 +68,7 @@ self_portrait —— 自我画像
 最近上下文本身会继续递给聊天模型；current_text 只保留在这些最近消息逐渐滑出后仍需要承接的内容。
 old_current_text 与 old_afterthoughts 是上一版桌面，可自由保留、压缩、改写或让其退出。
 source_refs 可以只选择真正相关的 turn_id；如果不需要精确指向，可返回空数组，系统会补上本轮来源。
-整理结果只提出候选。记忆、种子与两幅画像都必须经过各自的确认流程后才成为正式内容。
+整理结果只提出候选。记忆、种子、用户画像待确认；自我画像遵循实际写入模式。
 
 整理输入结构：
 """.trimStart('\n')

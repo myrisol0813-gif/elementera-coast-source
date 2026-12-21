@@ -41,7 +41,7 @@ function registerServiceWorker() {
   const notifyUpdate = () => {
     if (serviceWorkerUpdateNotified) return;
     serviceWorkerUpdateNotified = true;
-    toast('新版本已准备好。请先完成并保存当前工作，关闭全部海岸页面后重新打开即可更新。', 8000);
+    toast('新版本已准备好。请先完成并保存当前工作，关闭全部前端页面后重新打开即可更新。', 8000);
   };
   // A worker changing controller must never reload a live draft or generation.
   return navigator.serviceWorker.register('/service-worker.js', { scope: '/' }).then(async (registration) => {
@@ -139,6 +139,9 @@ const eventSpine = createEventSpine({
 });
 
 async function boot() {
+  navigator.serviceWorker?.addEventListener('message',event=>{
+    if(event.data?.type==='coast:owner-session-changed')globalThis.location.replace('/login');
+  });
   const serviceWorkerReady = registerServiceWorker();
   hydrateIconSlots();
   await eventSpine.mount({ router, shell, overlayRoot });

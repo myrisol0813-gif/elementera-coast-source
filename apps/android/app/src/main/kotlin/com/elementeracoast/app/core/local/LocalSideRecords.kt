@@ -41,12 +41,48 @@ internal class LocalSideRecords(private val store:LocalPersistence) {
         require(row.digest==ArchiveV2Chunks.digest(b)&&size(row)==b.size.toLong())
         store.putBinary(binaryKey(requireNotNull(row.digest)),b);require(bytes(row).contentEquals(b))
     }
-    fun removeConversation(cid:String){
-        val old=rows();val removed=old.filter{it.kind in setOf("voice","vault_treasures")&&it.data.optional("conversation_id")==cid||it.kind=="vault_media_labels"&&it.data.str("source_key").startsWith("image:$cid:")}
-        require(old.none{it.kind=="library_notes"&&it.data.optional("conversation_id")==cid}){"书房笔记仍引用原窗口，不能删除。"}
-        save(old-removed.toSet())
-        val retained=(old-removed.toSet()).mapNotNull{it.digest}.toSet()
-        removed.mapNotNull{it.digest}.filter{it !in retained}.distinct().forEach{store.remove(binaryKey(it))}
+    fun removeReferences(cid:String,files:Set<String>,messages:Set<String>,turns:Set<String>,shared:Set<String>){
+        val old=rows()
+        val saved=old.filter{it.kind=="vault_treasures"&&it.data.optional("kind")=="audio"}.map{it.data.str("source_id")}.toSet()
+        val next=old.mapNotNull{row->
+            val v=row.data
+            when {
+                row.kind=="vault_media_labels"&&v.str("source_key").startsWith("image:$cid:")&&v.str("source_key").removePrefix("image:$cid:") in files->null
+                row.kind !in setOf("voice","vault_treasures")||v.optional("conversation_id")!=cid->row
+                v.optional("turn_id") !in turns&&v.optional("message_id") !in messages->row
+                row.kind=="voice"&&row.id in shared->row
+                row.kind=="voice"&&row.id !in saved->null
+                else->row.copy(data=JsonObject(v+mapOf("turn_id" to JsonNull,"message_id" to JsonNull)))
+            }
+        }
+        if(next!=old){
+            save(next)
+            val retained=next.mapNotNull{it.digest}.toSet()
+            old.mapNotNull{it.digest}.filterNot{it in retained}.distinct().forEach{store.remove(binaryKey(it))}
+        }
+    }
+    fun removeConversation(cid:String,owner:String,keptAttachments:Set<String>){
+        val old=rows()
+        val treasures=old.filter{it.kind=="vault_treasures"&&it.data.optional("conversation_id")==cid}
+        val voices=treasures.filter{it.data.str("kind")=="audio"}.map{it.data.str("source_id")}.toSet()
+        val next=old.mapNotNull{r->
+            val v=r.data
+            when {
+                r.kind=="vault_treasures"&&v.optional("conversation_id")==cid ->
+                    r.copy(data=JsonObject(v+mapOf("conversation_id" to JsonPrimitive(owner),"source_key" to JsonPrimitive(v.str("kind")+":"+owner+":"+v.str("source_id")),"turn_id" to JsonNull,"message_id" to JsonNull)))
+                r.kind=="voice"&&v.optional("conversation_id")==cid ->
+                    if(v.str("id") in voices||v.optional("source")=="dream_tide"&&v.optional("turn_id")==null)
+                        r.copy(data=JsonObject(v+mapOf("conversation_id" to JsonPrimitive(owner),"turn_id" to JsonNull,"message_id" to JsonNull))) else null
+                r.kind=="vault_media_labels"&&v.str("source_key").startsWith("image:$cid:") ->
+                    v.str("source_key").removePrefix("image:$cid:").let{aid->if(aid in keptAttachments)r.copy(data=JsonObject(v+("source_key" to JsonPrimitive("image:$owner:$aid"))))else null}
+                r.kind=="library_notes"&&v.optional("conversation_id")==cid ->
+                    r.copy(data=JsonObject(v+mapOf("conversation_id" to JsonNull,"source_turn_id" to JsonNull)))
+                else -> r
+            }
+        }
+        save(next)
+        val retained=next.mapNotNull{it.digest}.toSet()
+        old.mapNotNull{it.digest}.filter{it !in retained}.distinct().forEach{store.remove(binaryKey(it))}
     }
     fun clips(cid:String)=rows().filter{it.kind=="voice"&&it.data.str("conversation_id")==cid}.sortedBy{it.data.number("created_at")}.map{it.data}
     fun audio(id:String):Row?=rows().find{it.kind=="voice"&&it.id==id}
@@ -123,9 +159,11 @@ internal class LocalSideRecords(private val store:LocalPersistence) {
         val next=row.copy(data=JsonObject(row.data+mapOf("body" to JsonPrimitive(body.trim()),"kind" to JsonPrimitive(if(row.data.str("kind")=="highlight")"annotation" else row.data.str("kind")),"updated_at" to JsonPrimitive(System.currentTimeMillis()))))
         save(old.map{if(it.key==row.key)next else it});return wireNote(next.data)
     }
-    fun treasureRows(kind:String,q:String,cid:String,tid:String,cursor:Int):JsonObject{
-        val selected=rows().filter{it.kind=="vault_treasures"}.map{it.data}.filter{(kind=="all"||it.str("kind")==kind)&&(cid.isEmpty()||it.str("conversation_id")==cid)&&(tid.isEmpty()||it.optional("turn_id")==tid)&&(q.isEmpty()||listOf(it.str("excerpt"),it.str("notes")).any{t->t.contains(q,true)})}.sortedByDescending{it.number("updated_at")}
-        return page(selected.map(::treasureWire),cursor)
+    fun treasureRows(kind:String,q:String,cid:String,tid:String,cursor:Int,targetId:String=""):JsonObject{
+        val visibleSourceIds=if(targetId.isNotEmpty())RemoteCacheStore(store,strictReads=true).conversations().filter{it.deletedAt==null}.map{it.id}.toSet()else emptySet()
+        val selected=rows().filter{it.kind=="vault_treasures"}.map{it.data}.filter{(targetId.isEmpty()||it.str("id")==targetId&&it.str("conversation_id") in visibleSourceIds)&&(kind=="all"||it.str("kind")==kind)&&(cid.isEmpty()||it.str("conversation_id")==cid)&&(tid.isEmpty()||it.optional("turn_id")==tid)&&(q.isEmpty()||listOf(it.str("excerpt"),it.str("notes")).any{t->t.contains(q,true)})}.sortedByDescending{it.number("updated_at")}
+        val detached=RemoteCacheStore(store,strictReads=true).conversations().filter{it.source=="saved_materials"}.map{it.id}.toSet()
+        return page(selected.map{JsonObject(treasureWire(it)+("detached" to JsonPrimitive(it.str("conversation_id") in detached)))},cursor)
     }
     fun media(kind:String,q:String,cursor:Int):JsonObject{
         val all=rows();val treasures=all.filter{it.kind=="vault_treasures"}.associateBy{it.data.str("source_key")}
@@ -137,7 +175,7 @@ internal class LocalSideRecords(private val store:LocalPersistence) {
             val k=v.optional("kind")?:"audio";val cid=v.str("conversation_id");val id=v.str("id");val key="$k:$cid:$id";val treasure=treasures[key]?.data
             val origin=if(k=="audio")AttachmentOrigin("assistant",v.optional("message_id"),if(v.optional("message_id")!=null)"linked" else if(v.optional("source")=="dream_tide")"unlinked" else "turn_only")else if(id.startsWith("att_dream_")&&v.optional("turn_id")==null)AttachmentOrigin("assistant",null,"unlinked") else attachmentOrigin(histories.getOrPut(cid){cache.history(cid)},v)
             buildJsonObject{
-                put("id",id);put("source_id",id);put("kind",k);put("conversation_id",cid);put("turn_id",v["turn_id"]?:JsonNull);put("message_id",origin.messageId?.let(::JsonPrimitive)?:JsonNull);put("role",origin.role?.let(::JsonPrimitive)?:JsonNull);put("origin_status",origin.status)
+                put("id",id);put("source_id",id);put("kind",k);put("conversation_id",cid);put("turn_id",v["turn_id"]?:JsonNull);put("message_id",origin.messageId?.let(::JsonPrimitive)?:JsonNull);put("role",origin.role?.let(::JsonPrimitive)?:JsonNull);put("origin_status",origin.status);put("detached",cache.conversations().any{it.id==cid&&it.source=="saved_materials"})
                 val mediaName=v.optional("name")?:if(v.optional("source")=="dream_tide")"自主活动语音" else "语音"
                 put("name",mediaName);put("display_name",labels[key]?.data?.optional("display_name")?:mediaName);put("source_text",v.optional("text").orEmpty());put("size",v["size"]?:v.getValue("audio_bytes"));put("created_at",v.getValue("created_at"));put("treasure_id",treasure?.get("id")?:JsonNull);put("notes",treasure?.get("notes")?:JsonPrimitive(""))
             }
@@ -286,7 +324,7 @@ internal class LocalSideRecords(private val store:LocalPersistence) {
 internal object ArchiveV2SideRecords{
     data class Item(val row:LocalSideRecords.Row,val descriptor:ArchiveV2Object?,val file:File?)
     fun read(m:ArchiveV2Manifest,stage:ArchiveV2Stage,selection:Set<String>,app:String):List<Item>{
-        require("vault" !in selection||m.applicationId==app){"拾潮原始身份暂需同应用恢复。"}
+        require("vault" !in selection||m.applicationId==app){"收藏原始身份暂需同应用恢复。"}
         val objects=m.objects.associateBy{it.objectSha256}
         return m.records.filter{it.module in selection.intersect(LocalSideRecords.modules)&&!(it.module=="vault"&&it.id.startsWith("vault_stickers:"))}.map{r->
             val raw=Json.parseToJsonElement(stage.verify(objects.getValue(r.recordObject),1800000).readBytes().decodeToString(throwOnInvalidSequence=true)).jsonObject
@@ -301,7 +339,7 @@ internal object ArchiveV2SideRecords{
             Item(row,d,f)
         }
     }
-    fun apply(items:List<Item>,selection:Set<String>,target:LocalPersistence,histories:Map<String,RemoteHistory>,conflicts:Set<String>,attachments:List<JsonObject>,soil:List<JsonObject>,write:Boolean):Map<String,LocalRestoreCount>{
+    fun apply(items:List<Item>,selection:Set<String>,target:LocalPersistence,histories:Map<String,RemoteHistory>,conflicts:Set<String>,attachments:List<JsonObject>,soil:List<JsonObject>,write:Boolean,detachedOwners:Set<String> = emptySet()):Map<String,LocalRestoreCount>{
         val store=LocalSideRecords(target);val old=store.rows();val byKey=old.associateBy{it.key}
         val incoming=items.map{it.row}
         require(incoming.all{byKey[it.key]==null||byKey[it.key]==it}){"目标已存在不同资料，不覆盖。"}
@@ -318,8 +356,13 @@ internal object ArchiveV2SideRecords{
                 if(v.getValue("source").jsonPrimitive.content=="dream_tide"&&mid!=null)require(h.turns.any{t->t.id==tid&&t.turnType=="dream_tide"&&t.assistant.variantsByUserVariant.values.flatten().any{it.id==mid&&row.id in it.voiceIds}}){"自主语音的正式消息引用缺失。"}
             }else if(row.kind=="vault_treasures"){
                 val kind=v.getValue("kind").jsonPrimitive.content;val id=v.getValue("source_id").jsonPrimitive.content
-                val src=LocalSideRecords.source(kind,requireNotNull(cid),id,histories.getValue(cid),next,attachments,soil)
-                require(src.turn==v["turn_id"]?.jsonPrimitive?.contentOrNull&&src.message==v["message_id"]?.jsonPrimitive?.contentOrNull&&src.role==v.getValue("role").jsonPrimitive.content){"拾潮原始位置不一致。"}
+                if(cid in detachedOwners){
+                    require(v["turn_id"]==JsonNull&&v["message_id"]==JsonNull&&histories.getValue(requireNotNull(cid)).turns.isEmpty())
+                    if(kind in setOf("audio","image","file"))LocalSideRecords.source(kind,requireNotNull(cid),id,histories.getValue(cid),next,attachments,soil)
+                }else{
+                    val src=LocalSideRecords.source(kind,requireNotNull(cid),id,histories.getValue(cid),next,attachments,soil)
+                    require(src.turn==v["turn_id"]?.jsonPrimitive?.contentOrNull&&src.message==v["message_id"]?.jsonPrimitive?.contentOrNull&&src.role==v.getValue("role").jsonPrimitive.content){"收藏原始位置不一致。"}
+                }
                 require(next.count{it.kind=="vault_treasures"&&it.data["source_key"]==v["source_key"]}==1)
             }else if(row.kind=="vault_media_labels"){
                 require(attachments.any{a->a["kind"]==JsonPrimitive("image")&&v["source_key"]==JsonPrimitive("image:"+a["conversation_id"]?.jsonPrimitive?.content+":"+a["id"]?.jsonPrimitive?.content)}){"原图片缺失。"}

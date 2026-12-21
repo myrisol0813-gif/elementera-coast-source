@@ -1,3 +1,4 @@
+import { recordsPlayer } from './records-player.js';
 import { chooseImage, downloadFile, escapeAttribute, escapeHtml, q, timestampLabel } from '../core/dom.js';
 import { API, requestJson } from '../core/api.js';
 import { shortModelName } from '../core/model-format.js';
@@ -58,7 +59,7 @@ function sizeLabel(bytes) {
 export function auditFullArchiveCompleteness(archive) {
   const warnings = [];
   if (archive?.format !== 'elementera-coast-full-archive' || archive?.version !== 1) {
-    warnings.push('文件格式或版本不符合完整海岸包约定');
+    warnings.push('文件格式或版本不符合完整前端包约定');
   }
   if (!Array.isArray(archive?.chat?.conversations)) {
     warnings.push('缺少完整聊天窗口目录');
@@ -159,8 +160,8 @@ export function createSettings({ storage, shell, chat, router, toast, memory, da
     subtitle: '前端本机显示',
     className: 'settings-panel',
     body: group('外观',
-      row('主题', '八种可选外观 · 含暖苔信笺', 'settings:theme')
-      + row('用户气泡颜色', '屋主消息气泡', 'settings:bubble')
+      row('主题', '九种可选外观 · 含光碟机', 'settings:theme')
+      + row('气泡颜色', '当前主题的消息气泡', 'settings:bubble')
       + row('重点色', '橙色 / 金色 / 蓝色 / 粉色', 'settings:accent')
       + row('文字气质', '经典宋体 / 柔和现代 / 手札', 'settings:font')),
   }));
@@ -170,7 +171,8 @@ export function createSettings({ storage, shell, chat, router, toast, memory, da
     subtitle: '完整前端与当前窗口 · 本机导入导出',
     className: 'settings-panel',
     body: group('资料归档',
-      row('导出', '归档 ZIP · 原件与清单', 'settings:export-v2')
+      '<label class="feature-row"><input id="backup-record-audio" type="checkbox">附带本机导入的音频原件（默认只含曲库资料与封面）</label>'
+      + row('导出', '资料归档 ZIP · 原件与清单', 'settings:export-v2')
       + row('导出 HTML', '离线阅读 ZIP · 解压后打开 index.html', 'settings:export-html')
       + row('导入完整备份', '自动识别 ZIP / 旧版迁移 JSON · 先预览再确认', 'settings:transfer-open')
       + row('导入外部记录', 'RikkaHub ZIP / JSON · 选择迁入位置', 'chat:import-rikkahub')
@@ -189,6 +191,7 @@ export function createSettings({ storage, shell, chat, router, toast, memory, da
       ['sage', '苔原绿', '安静的草地与苔藓'],
       ['blush', '薄暮粉', '夕照中的浅粉'],
       ['warm-moss', '暖苔信笺', '暖白纸页 · 浅苔绿色块'],
+      ['orbit', '光碟机', '镭射光碟与机械小键盘 · 从侧栏打开'],
     ].map(([value, title, subtitle]) => row(
       title, subtitle, 'settings:set-theme',
       `class="theme-choice" data-value="${value}" aria-pressed="${preferences().theme === value}"`,
@@ -207,11 +210,13 @@ export function createSettings({ storage, shell, chat, router, toast, memory, da
     ).join('')),
   }));
 
-  router.register('settings-bubble', () => ({
-    title: '用户气泡颜色',
-    subtitle: '屋主消息气泡',
-    body: group('气泡', row('默认', '跟随主题', 'settings:set-bubble', 'data-value=""') + row('冷蓝灰', '#eaf0f7', 'settings:set-bubble', 'data-value="#eaf0f7"') + row('浅粉灰', '#f5e8ee', 'settings:set-bubble', 'data-value="#f5e8ee"') + row('淡金灰', '#f1ead8', 'settings:set-bubble', 'data-value="#f1ead8"')),
-  }));
+  router.register('settings-bubble', () => {
+    const prefs=preferences(), orbit=prefs.theme==='orbit';
+    const choices=[['','默认 · 跟随当前配色'],['#eaf0f7','冷蓝灰'],['#f5e8ee','浅粉灰'],['#f1ead8','淡金灰'],['#d0e2d7','浅苔绿'],['#fff9eb','奶油白']];
+    const rows=(role,selected)=>(orbit?choices:choices.slice(0,4)).map(([value,label])=>row(label,value||'原色',orbit?'settings:set-orbit-bubble':'settings:set-bubble',`data-role="${role}" data-value="${value}" aria-pressed="${selected===value}"`)).join('');
+    return {title:'气泡颜色',subtitle:orbit?'光碟机 · 独立于机壳和背景':'用户消息气泡',
+      body:orbit?group('用户气泡',rows('user',prefs.orbitUserBubble))+group('模型气泡',rows('assistant',prefs.orbitAssistantBubble)):group('用户气泡',rows('user',prefs.userBubble))};
+  });
 
   router.register('settings-accent', () => ({
     title: '重点色',
@@ -245,15 +250,16 @@ export function createSettings({ storage, shell, chat, router, toast, memory, da
   });
 
 
+  const recordExport=()=>({music:()=>recordsPlayer().library(),includeAudio:document.querySelector('#backup-record-audio')?.checked===true});
   async function exportHtml() {
     toast('正在采集已验证的 V2 资料…', 3000);
     const signature = preferences().ownerSignature || preferences().ownerName || '屋主';
     const prefs=preferences();
     const safeRunKeys=['recentTurns','contextBudget','outputLength','maxOutputTokens','creativity','streamingEnabled','soilBudget','seedCooldownTurns','worldbookEnabled','worldbookLimit','memoryLimit','toolCallLimit','replySequenceMaxMessages','replySequenceToolBudget','replySequenceTokenBudget'];
     const run_control=Object.fromEntries(Object.entries(storage.read().runControl||{}).filter(([key,value])=>safeRunKeys.includes(key)&&['string','number','boolean'].includes(typeof value)));
-    const device={exported_from:'pwa',current_app_version:currentAppVersion(),signature,theme:prefs.theme,userBubble:prefs.userBubble,accent:prefs.accent,run_control};
-    const result=await saveOfflineV2({applicationId:'com.elementeracoast.source',filename:`elementera-coast-offline-${timestampLabel()}.zip`,ownerLabel:signature,device});
-    toast('离线海岸已导出 · 原件 '+result.mediaCount+' 个'+(result.warnings.length?' · 有缺失，请查看 manifest.json':' · 解压后打开 index.html'),6500);
+    const device={exported_from:'pwa',current_app_version:currentAppVersion(),signature,theme:prefs.theme,userBubble:prefs.userBubble,orbitCase:prefs.orbitCase,orbitUserBubble:prefs.orbitUserBubble,orbitAssistantBubble:prefs.orbitAssistantBubble,accent:prefs.accent,run_control};
+    const result=await saveOfflineV2({...recordExport(),applicationId:'com.elementeracoast.source',filename:`elementera-coast-offline-${timestampLabel()}.zip`,ownerLabel:signature,device});
+    toast('离线资料已导出 · 原件 '+result.mediaCount+' 个'+(result.warnings.length?' · 有缺失，请查看 manifest.json':' · 解压后打开 index.html'),6500);
   }
 
   function importJson() {
@@ -312,6 +318,12 @@ export function createSettings({ storage, shell, chat, router, toast, memory, da
       shell.setTheme(target.dataset.value);
       return router.refresh();
     }
+    if (name === 'set-orbit-bubble') {
+      const role=target.dataset.role, value=target.dataset.value||'';
+      if(!['user','assistant'].includes(role)|| (value&&!/^#[0-9a-f]{6}$/i.test(value)))return;
+      storage.update(state=>{state.preferences[role==='user'?'orbitUserBubble':'orbitAssistantBubble']=value;});
+      shell.applyPreferences();return router.refresh();
+    }
     if (name === 'set-bubble') {
       storage.update((state) => { state.preferences.userBubble = target.dataset.value || ''; });
       shell.applyPreferences();
@@ -351,7 +363,7 @@ export function createSettings({ storage, shell, chat, router, toast, memory, da
     }
     if (name === 'export-v2') {
       try {
-        const manifest=await saveArchiveV2({applicationId:'com.elementeracoast.source',filename:`elementera-coast-v2-${timestampLabel()}.zip`,deviceBasic:storage.read().runControl});
+        const manifest=await saveArchiveV2({...recordExport(),applicationId:'com.elementeracoast.source',filename:`elementera-coast-v2-${timestampLabel()}.zip`,deviceBasic:storage.read().runControl});
         toast('V2 已生成 · '+manifest.records.length+' 条记录；覆盖范围详见清单，尚非全量恢复包。',6500);
       } catch(error) { if(error.name!=='AbortError')toast('V2 导出失败：'+error.message,6500); }
       return;

@@ -4,6 +4,7 @@ import com.elementeracoast.app.core.local.*
 import com.elementeracoast.app.core.model.CrossWindowRequest
 import com.elementeracoast.app.core.network.CoastApiErrorKind
 import com.elementeracoast.app.core.network.CoastApiException
+import com.elementeracoast.app.core.remote.RemoteNotebookSettings
 import com.elementeracoast.app.core.remote.RemoteHistory
 import com.elementeracoast.app.core.remote.RemoteRealityContext
 import kotlinx.coroutines.flow.Flow
@@ -77,16 +78,13 @@ internal class LocalDirectChatRepository(
                 val policy=if(plan)LocalInputBudget.resolve(context,output,false,null) else requireNotNull(resolved).let{(provider,model)->
                     client.inputBudget(provider,model,context,output,claim.mayContinue||claim.tools>0&&(cfg.localModelToolsEnabled||cfg.localModelWriteEnabled||cfg.crossWindowAuto))}
                 val prepared=withContext(Dispatchers.IO){
-                    knowledge.context(ChatSyncMapper.contextMessages(claim.history,tid,recent),policy.comfort,knowledge.surfaceFor(cid),cid,attachmentIds,tid,request.crossWindow,request.realityContext?:RemoteRealityContext(),policy,groupDogtalk=if(index==0)null else deliveredDogtalk)
+                    knowledge.context(ChatSyncMapper.contextMessages(claim.history,tid,recent),policy.comfort,knowledge.surfaceFor(cid),cid,attachmentIds,tid,request.crossWindow,(request.realityContext?:RemoteRealityContext()).let{if(index==0)it else it.copy(foregroundInput=null)},policy,groupDogtalk=if(index==0)null else deliveredDogtalk,modelId=request.model)
                 }
                 if(index==0)deliveredDogtalk=prepared.receipt.dogtalk.context.takeIf{prepared.receipt.dogtalk.delivered}.orEmpty()
                 val previous=withContext(Dispatchers.IO){localReplyPreviousMedia(store,cid,claim.previous,policy.vision)}
                 val image=if(claim.tools>0&&request.imageToolEnabled)withContext(Dispatchers.IO){
-                    knowledge.imageTool(cid,tid,request.userVariantId,mid,providers,policy.vision,seq)
-                        ?:throw CoastApiException(CoastApiErrorKind.Request,"local_image_unavailable","所选本机生图模型或写入授权不可用。")
+                    knowledge.imageTool(cid,tid,request.userVariantId,mid,providers,policy.vision,seq,request.model)
                 }else null
-                val sticker=claim.tools>0&&cfg.localModelWriteEnabled&&(cfg.stickerAddEnabled||cfg.stickerSendEnabled&&cfg.localModelToolsEnabled)
-                if(image!=null||sticker)require(withContext(Dispatchers.IO){ledger.reserveMedia(cid,seq,mid,request.model,image!=null)}){"媒体预约未确认。"}
                 val session=if(claim.tools>0)withContext(Dispatchers.IO){knowledge.toolSession(cid,tid,request.crossWindow,prepared.receipt,request.model,policy.wireLimit,image,mid,seq)}else null
                 var content="";var done:LocalProviderEvent.Done?=null;var planStopReason:String?=null
                 val runs=mutableListOf<RemoteFurnitureRun>()
@@ -115,7 +113,7 @@ internal class LocalDirectChatRepository(
                         }).collect{event->
                             when(event){
                                 is com.elementeracoast.app.feature.chatgpt.NativeChatEvent.Delta->{content+=event.text;emit(ReplyRunEvent.Delta(mid,event.text))}
-                                is com.elementeracoast.app.feature.chatgpt.NativeChatEvent.Tool->ToolActivityBus.publish(event.id,event.name,event.ok)
+                                is com.elementeracoast.app.feature.chatgpt.NativeChatEvent.Tool->ToolActivityBus.publish(event.id,event.name,event.ok,cid,event.name)
                                 is com.elementeracoast.app.feature.chatgpt.NativeChatEvent.Completed->{
                                     content=event.text
                                     planStopReason=event.sequenceStopReason
@@ -134,7 +132,7 @@ internal class LocalDirectChatRepository(
                     LocalSequenceControl(claim.mayContinue,claim.tools,claim.tokens,policy.wireLimit),previous.first).collect{event->
                     when(event){
                         is LocalProviderEvent.Delta->{content+=event.text;emit(ReplyRunEvent.Delta(mid,event.text))}
-                        is LocalProviderEvent.Tool->{runs.addAll(event.result.furnitureRuns);ToolActivityBus.publish(event.id,event.name,event.result.ok)}
+                        is LocalProviderEvent.Tool->{runs.addAll(event.result.furnitureRuns);ToolActivityBus.publish(event.id,event.name,event.result.ok,cid,event.name)}
                         is LocalProviderEvent.Done->{done=event}
                     }
                 }}
@@ -143,9 +141,10 @@ internal class LocalDirectChatRepository(
                 val receipt=LocalReplyRunStore.Usage(mid,finished.ordinaryToolCalls,finished.metadata?.usage?.totalTokens,finished.continueRequested)
                 val variant=RemoteVariant(mid,content,Instant.now().toString(),modelId=request.model,finishReason=finished.reason,generationSource="chat",
                     furnitureRuns=runs,deskSlip=(session?.receipt?:prepared.receipt).copy(replySequencePrevious=previous.second,archivedJson=null),usage=finished.metadata?.usage,modelEcho=finished.metadata?.copy(usage=null))
-                val result=withContext(Dispatchers.IO){ledger.commit(cid,seq,variant,receipt)}
+                val result=withContext(Dispatchers.IO){currentCoroutineContext().ensureActive();ledger.commit(cid,seq,variant,receipt)}
                     ?:throw CoastApiException(CoastApiErrorKind.Request,"reply_commit_unconfirmed","回复未确认写入；不会自动重放。")
                 val canonical=result.first
+                withContext(Dispatchers.IO){runCatching{store.readConsistent{s->LocalRestJournal(s).observe(cid,canonical)}}}
                 val savedVariant=canonical.turns.single{it.id==tid}.assistant.variantsByUserVariant.getValue(source.user.active.toString()).single{it.id==mid}
                 saved++
                 emit(ReplyRunEvent.Committed(mid,index,LocalHistoryRevision.receipt(canonical),savedVariant))
@@ -179,16 +178,15 @@ internal class LocalDirectChatRepository(
         val policy=try{client.inputBudget(provider,model,contextBudget,maxOutputTokens,switches.localModelToolsEnabled||switches.localModelWriteEnabled||switches.crossWindowAuto)}catch(e:IllegalArgumentException){
             throw CoastApiException(CoastApiErrorKind.Request,"local_context_budget",e.message.orEmpty())
         }
-        val prepared=try{knowledge.context(messages,policy.comfort,knowledge.surfaceFor(conversationId),conversationId,attachmentIds,turnId,crossWindow.toRemote(),realityContext,policy)}catch(e:IllegalArgumentException){
+        val prepared=try{knowledge.context(messages,policy.comfort,knowledge.surfaceFor(conversationId),conversationId,attachmentIds,turnId,crossWindow.toRemote(),realityContext,policy,modelId=modelId)}catch(e:IllegalArgumentException){
             throw CoastApiException(CoastApiErrorKind.Request,"local_context_budget",e.message.orEmpty())
         }
         val source=historyWithUser.turns.firstOrNull{it.id==turnId}
         val uid=source?.user?.variants?.getOrNull(source.user.active)?.id.orEmpty()
         val mid=ChatSyncMapper.nextAssistantVariantId(historyWithUser,turnId)
-        val image=if(uid.isNotBlank())knowledge.imageTool(conversationId,turnId,uid,mid,providers,policy.vision)else null
+        val image=if(uid.isNotBlank())knowledge.imageTool(conversationId,turnId,uid,mid,providers,policy.vision,replyModel=modelId)else null
         val stickerEnabled=uid.isNotBlank()&&knowledge.surfaceFor(conversationId) in setOf("main_chat","radio")&&switches.localModelWriteEnabled&&(switches.stickerAddEnabled||switches.stickerSendEnabled&&switches.localModelToolsEnabled)
         val mediaReserved=image!=null||stickerEnabled
-        if(mediaReserved)history.persistHistory(conversationId,ChatSyncMapper.appendAssistant(historyWithUser,turnId,"",modelId,if(image!=null)"image_tool_ready"else "sticker_tool_ready",assistantVariantId=mid))
         val session=try{knowledge.toolSession(conversationId,turnId,crossWindow.toRemote(),prepared.receipt,modelId,policy.wireLimit,image,mid)}catch(e:IllegalArgumentException){throw CoastApiException(CoastApiErrorKind.Request,"local_tool_budget",e.message.orEmpty())}
         val runs=mutableListOf<com.elementeracoast.app.core.remote.RemoteFurnitureRun>()
         var content = ""
@@ -198,14 +196,15 @@ internal class LocalDirectChatRepository(
                 is LocalProviderEvent.Delta -> { content += event.text; emit(ChatProgress.Delta(event.text)) }
                 is LocalProviderEvent.Tool -> {
                     runs.addAll(event.result.furnitureRuns)
-                    ToolActivityBus.publish(event.id,event.name,event.result.ok)
+                    ToolActivityBus.publish(event.id,event.name,event.result.ok,conversationId,event.name)
                 }
                 is LocalProviderEvent.Done -> {
                     if (content.isBlank()&&image?.saved!=true&&session?.stickerSaved!=true) throw CoastApiException(CoastApiErrorKind.Model, "local_empty_reply", "供应商没有返回可显示的文字。")
-                    val next = if(mediaReserved)ChatSyncMapper.completeReservedAssistant(history.loadHistory(conversationId),turnId,uid,mid,content,modelId,event.reason,runs,session?.receipt?:prepared.receipt,echo=event.metadata)
+                    val next = if(mediaReserved)ChatSyncMapper.finishMediaCapableReply(historyWithUser,history.loadHistory(conversationId),turnId,uid,mid,content,modelId,event.reason,runs,session?.receipt?:prepared.receipt,echo=event.metadata)
                     else ChatSyncMapper.appendAssistant(
                         history = ChatSyncMapper.clearUserFailure(historyWithUser, turnId), turnId = turnId,
                         content = content, modelId = modelId, finishReason = event.reason,furnitureRuns=runs,deskSlip=session?.receipt?:prepared.receipt,modelEcho=event.metadata)
+                    currentCoroutineContext().ensureActive()
                     val saved = history.persistHistory(conversationId, next)
                     completed = true
                     emit(ChatProgress.Completed(saved, modelId, event.reason,TurnDeskMapper.toUi(session?.receipt?:prepared.receipt)))

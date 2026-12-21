@@ -26,7 +26,7 @@ const DANGER_ACTIONS = Object.freeze({
   }),
   'chat:delete-conversation': Object.freeze({
     title: '删除这个聊天窗口？',
-    message: '这个窗口会从侧边栏移除。其他窗口不会受到影响。',
+    message: '将永久删除这个窗口的消息和独占附件。独立收藏、共享资料和已有备份会保留。',
     confirmText: '删除窗口',
     cancelText: '取消',
     dangerLevel: 'danger',
@@ -61,7 +61,7 @@ const DANGER_ACTIONS = Object.freeze({
   }),
   'memory:entry-delete': Object.freeze({
     title: '删除这条记忆内容？',
-    message: '删除后它会从对应库中移除，并不再参与召回。',
+    message: '将永久删除该条目并移出召回。已有聊天和外部备份会保留。',
     confirmText: '删除',
     cancelText: '取消',
     dangerLevel: 'danger',
@@ -94,6 +94,9 @@ const DANGER_ACTIONS = Object.freeze({
     cancelText: '取消',
     dangerLevel: 'warning',
   }),
+  'daily:record-delete': Object.freeze({title:'删除这首本地曲目？',message:'将移除本机副本或引用、封面、歌词、曲评和歌单中的关联。外部原文件会保留。',confirmText:'删除',cancelText:'取消',dangerLevel:'danger'}),
+  'daily:record-playlist-delete': Object.freeze({title:'删除这个歌单？',message:'仅删除歌单，曲目与曲评会保留。',confirmText:'删除',cancelText:'取消',dangerLevel:'danger'}),
+  'daily:record-playlist-remove': Object.freeze({title:'从歌单移除这首曲目？',message:'曲库内的音频与曲评会保留。',confirmText:'移除',cancelText:'取消',dangerLevel:'warning'}),
   'daily:delete-comment': Object.freeze({
     title: '删除这条评论吗？',
     message: '删除后只移除这条评论，不影响碳硅圈正文。',

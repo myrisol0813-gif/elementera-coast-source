@@ -2,7 +2,7 @@ import {ensureChatAttachmentSchema,getChatAttachmentRecord,MAX_ATTACHMENT_BYTES,
 import {readConversationState,normalizeState} from './chat-store.js';
 import {attachmentOrigin} from './attachment-origin.js';
 import {prepareGeneratedImageReadback} from './independent-image.js';
-import {canUseReplyMedia,replyMediaGuard} from './reply-media-guard.js';
+import {canUseReplyMedia,replyMediaGuard,mediaBranchKey} from './reply-media-guard.js';
 
 export class StickerError extends Error {
   constructor(type,message,status=400){super(message);this.type=type;this.status=status;}
@@ -34,7 +34,7 @@ async function sourceRow(db,cid,aid){
     WHERE a.id=? AND a.conversation_id=? AND a.kind='image'
     AND c.user_id='owner' AND c.deleted_at IS NULL AND c.conversation_kind='chat'`,[aid,cid]).first();
 }
-async function verifiedOriginal(db,cid,aid){
+export async function verifiedStickerOriginal(db,cid,aid){
   const row=await sourceRow(db,cid,aid);
   if(!row||!mimeTypes.has(row.mime)||Number(row.size)<=0||Number(row.size)>MAX_ATTACHMENT_BYTES)
     fail('sticker_source_unavailable','找不到可用的原始图片。',404);
@@ -54,7 +54,7 @@ export async function registerSticker(db,input,{actor,allowModelAdd=false,conver
   const cid=identifier(input.conversation_id),aid=identifier(input.attachment_id),description=cleanDescription(input.description);
   if(actor==='assistant'&&cid!==conversationId)fail('sticker_add_denied','不能从其他窗口擅自添加素材。',403);
   await ensureStickerLibrarySchema(db);
-  const {row}=await verifiedOriginal(db,cid,aid);
+  const {row}=await verifiedStickerOriginal(db,cid,aid);
   if(actor==='assistant'){
     const state=await readConversationState(db,cid),origin=attachmentOrigin(state,row);
     const variant=state.turns.flatMap(t=>Object.values(t.assistant.variantsByUserVariant).flat()).find(v=>v.id===origin.messageId);
@@ -64,9 +64,10 @@ export async function registerSticker(db,input,{actor,allowModelAdd=false,conver
   const now=Date.now(),id='sticker_'+crypto.randomUUID();
   // Assistant registration never overwrites a human description or re-enables a disabled asset.
   await query(db,`INSERT INTO coast_sticker_library(id,conversation_id,attachment_id,description,author,enabled,created_at,updated_at)
-    VALUES(?,?,?,?,?,1,?,?) ON CONFLICT(conversation_id,attachment_id) DO NOTHING`,[id,cid,aid,description,actor,now,now]).run();
+    SELECT ?,?,?,?,?,1,?,? WHERE EXISTS(SELECT 1 FROM chat_attachments a JOIN conversations c ON c.id=a.conversation_id WHERE a.id=? AND a.conversation_id=? AND c.user_id='owner' AND c.deleted_at IS NULL) ON CONFLICT(conversation_id,attachment_id) DO NOTHING`,[id,cid,aid,description,actor,now,now,aid,cid]).run();
   const record=await query(db,`SELECT s.*,a.mime,a.size FROM coast_sticker_library s JOIN chat_attachments a
     ON a.id=s.attachment_id AND a.conversation_id=s.conversation_id WHERE s.conversation_id=? AND s.attachment_id=?`,[cid,aid]).first();
+  if(!record)fail('sticker_source_unavailable','原窗口已删除，未登记迟到素材。',409);
   return publicEntry(record);
 }
 export async function setStickerEnabled(db,id,enabled,{actor}={}){
@@ -99,7 +100,7 @@ export async function resolveStickerOriginal(db,id,{allowSend=false}={}){
   await ensureStickerLibrarySchema(db);
   const entry=await query(db,'SELECT * FROM coast_sticker_library WHERE id=? AND enabled=1',[identifier(id)]).first();
   if(!entry)fail('sticker_unavailable','素材已停用或不存在。',404);
-  const {row,bytes}=await verifiedOriginal(db,entry.conversation_id,entry.attachment_id);
+  const {row,bytes}=await verifiedStickerOriginal(db,entry.conversation_id,entry.attachment_id);
   return {id:entry.id,description:entry.description,name:row.name,mime:row.mime,bytes,sourceConversationId:entry.conversation_id,sourceAttachmentId:entry.attachment_id,sourceRevision:entry.updated_at};
 }
 
@@ -107,11 +108,11 @@ export async function resolveStickerOriginal(db,id,{allowSend=false}={}){
  * This internal operation is not an upload endpoint or a provider request.
  * The caller must supply trusted current-window permission and reserve the reply.
  * Repeated selection of the same sticker on that reply returns its original receipt. */
-export async function deliverSticker(db,input,{allowSend=false,sequenceId=null}={}){
+export async function deliverSticker(db,input,{allowSend=false,sequenceId=null,singleClaim=null,lazyBranch=null,replyModel=''}={}){
   if(allowSend!==true)fail('sticker_send_denied','当前窗口未允许发送表情包。',403);
   const cid=identifier(input.conversation_id),tid=identifier(input.turn_id),uid=identifier(input.user_variant_id);
   const mid=identifier(input.message_id),sid=identifier(input.sticker_id);
-  const capability={conversationId:cid,turnId:tid,userId:uid,messageId:mid,sequenceId};
+  const capability={conversationId:cid,turnId:tid,userId:uid,messageId:mid,sequenceId,singleClaim};
   if(!await canUseReplyMedia(db,capability))fail('reply_run_active','当前媒体请求不属于已领取的回复任务。',409);
   const original=await resolveStickerOriginal(db,sid,{allowSend});
   const snap=await query(db,`SELECT s.state_json FROM conversation_states s JOIN conversations c ON c.id=s.conversation_id
@@ -120,7 +121,14 @@ export async function deliverSticker(db,input,{allowSend=false,sequenceId=null}=
   if(!snap)fail('sticker_target_unavailable','找不到当前回复。',404);
   const state=normalizeState(JSON.parse(snap.state_json)),turn=state.turns.find(t=>t.id===tid);
   const index=turn?.user?.variants?.findIndex(v=>v.id===uid)??-1;
-  const target=index<0?null:turn.assistant.variantsByUserVariant[String(index)]?.find(v=>v.id===mid);
+  const branch=index<0?[]:turn.assistant.variantsByUserVariant[String(index)]||[];
+  let target=branch.find(v=>v.id===mid);
+  const lazy=!target&&index>=0&&lazyBranch!==null&&branch.length<20&&mediaBranchKey(turn,mid)===lazyBranch&&!state.turns.some(t=>[...t.user.variants,...Object.values(t.assistant.variantsByUserVariant).flat()].some(v=>v.id===mid));
+  if(lazy){
+    target={id:mid,content:'',created_at:new Date().toISOString(),model_id:replyModel,finish_reason:'sticker_tool_ready',generation_source:'chat'};
+    turn.assistant.variantsByUserVariant[String(index)]=[...branch,target];
+    turn.assistant.activeByUserVariant[String(index)]=branch.length;
+  }
   if(state.context_settings?.sticker_send_enabled!==true)fail('sticker_send_denied','当前窗口未允许发送表情包。',403);
   if(!target||target.hidden||turn.user.variants[index]?.hidden||turn.user.active!==index||
     !['sticker_tool_ready','sticker_saved','image_tool_ready','image_saved'].includes(target.finish_reason))
@@ -200,7 +208,7 @@ export async function removeOwnerSticker(db,id,{actor}={}){
   return {deleted:result.meta?.changes===1,original_preserved:true};
 }
 
-export async function verifyStickerArchiveOriginal(db,cid,aid){await verifiedOriginal(db,identifier(cid),identifier(aid));}
+export async function verifyStickerArchiveOriginal(db,cid,aid){await verifiedStickerOriginal(db,identifier(cid),identifier(aid));}
 
 /** Upload a new original without manufacturing any chat messages.
  * The archive-only source reuses the attachment/zip pipeline. Its identifier is
@@ -227,7 +235,7 @@ export async function uploadOwnerSticker(db,{name,mime,description,bytes},{actor
   stmts.push(query(db,"INSERT INTO coast_sticker_library(id,conversation_id,attachment_id,description,author,enabled,created_at,updated_at) SELECT ?,conversation_id,id,?,'owner',1,?,? FROM chat_attachments WHERE id=?",[sid,desc,now,now,aid]));
   await db.batch(stmts);
   const row=await query(db,'SELECT conversation_id FROM chat_attachments WHERE id=?',[aid]).first();
-  const saved=await verifiedOriginal(db,row.conversation_id,aid);
+  const saved=await verifiedStickerOriginal(db,row.conversation_id,aid);
   if(saved.bytes.length!==bytes.length||saved.bytes.some((v,i)=>v!==bytes[i]))fail('sticker_original_mismatch','素材原件读回校验失败。',500);
   return {id:sid,description:desc,author:'owner',mime,size:bytes.length,enabled:true,conversation_id:row.conversation_id,attachment_id:aid};
 }

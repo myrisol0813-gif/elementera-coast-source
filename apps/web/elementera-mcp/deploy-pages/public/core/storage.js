@@ -75,6 +75,9 @@ function defaults() {
     preferences: {
       theme: 'light',
       userBubble: '',
+      orbitCase: 0,
+      orbitUserBubble: '',
+      orbitAssistantBubble: '',
       accent: '',
       fontMode: 'classic',
       ownerName: '屋主',
@@ -188,6 +191,9 @@ function normalize(value) {
     preferences: {
       theme: String(value?.preferences?.theme || base.preferences.theme),
       userBubble: String(value?.preferences?.userBubble || ''),
+      orbitCase: [0,1,2,3,4].includes(value?.preferences?.orbitCase) ? value.preferences.orbitCase : 0,
+      orbitUserBubble: /^#[0-9a-f]{6}$/i.test(value?.preferences?.orbitUserBubble || '') ? value.preferences.orbitUserBubble.toLowerCase() : '',
+      orbitAssistantBubble: /^#[0-9a-f]{6}$/i.test(value?.preferences?.orbitAssistantBubble || '') ? value.preferences.orbitAssistantBubble.toLowerCase() : '',
       accent: String(value?.preferences?.accent || ''),
       fontMode: ['classic', 'soft', 'note'].includes(value?.preferences?.fontMode) ? value.preferences.fontMode : 'classic',
       ownerName: String(value?.preferences?.ownerName || base.preferences.ownerName).slice(0, 80),

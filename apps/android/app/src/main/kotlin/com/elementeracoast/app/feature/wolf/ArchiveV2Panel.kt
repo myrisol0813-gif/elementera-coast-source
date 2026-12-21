@@ -19,7 +19,7 @@ import java.io.File
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
-private val v2Labels=mapOf("chat_layout" to "聊天组织（项目、分区及迁入标识）","chat" to "聊天","calendar" to "日历","daily" to "日常","model_profile" to "模型资料","attachments" to "附件","voice" to "语音","thinking_soil" to "思维壤","thinking_soil_history" to "思维壤历史","dogtalk_records" to "私人草稿","dogtalk_snapshots" to "历史快照","memory_entries" to "记忆","memory_pockets" to "候选","user_portrait" to "用户画像","self_portrait" to "自我画像","worldbook" to "世界书","custom_instructions" to "自定义","vault" to "拾潮","library" to "书房","appearance" to "设备外观与基本设置","tools" to "工具")
+private val v2Labels=mapOf("rest_journal" to "普通摘录","chat_layout" to "聊天组织（项目、分区及迁入标识）","chat" to "聊天","calendar" to "日历","daily" to "日常","model_profile" to "模型资料","attachments" to "附件","voice" to "语音","thinking_soil" to "整理纸条","thinking_soil_history" to "整理纸条历史","dogtalk_records" to "私人草稿","dogtalk_snapshots" to "历史快照","memory_entries" to "记忆","memory_pockets" to "候选","user_portrait" to "用户画像","self_portrait" to "自我画像","worldbook" to "世界书","custom_instructions" to "自定义","vault" to "收藏","library" to "书房","appearance" to "设备外观与基本设置","tools" to "工具")
 @Composable
 internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchiveRepository,localMode:Boolean,allowed:Boolean,onSnackbar:(String)->Unit,htmlBusy:Boolean,onExportHtml:()->Unit){
     val context=LocalContext.current;val scope=rememberCoroutineScope()
@@ -37,6 +37,8 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
     var stagedChoice by remember { mutableStateOf<ArchiveV2Operations.Choice?>(null) }
     var preview by remember { mutableStateOf<JsonObject?>(null) }
     var committed by remember { mutableStateOf(false) }
+    var musicOnly by remember{mutableStateOf(false)}
+    var includeAudio by remember(operations){mutableStateOf(operations.includeAudio)}
     var failure by remember { mutableStateOf("") }
     val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")){uri->
         val file=pendingFile;pendingFile=null
@@ -62,14 +64,18 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
                 if(!isZip){legacyUri=uri;return@launch}
                 val input=operations.open(uri)
                 choices=operations.cloudChoices(input);chosen=choices.firstOrNull{it.blocked==null}
-                incoming=input;selected=operations.localModules(input.manifest)-"appearance"
+                musicOnly=false;incoming=input;selected=operations.localModules(input.manifest)-"appearance"
                 session=null;stagedChoice=null;uploaded=false;preview=null;committed=false;failure=""
             }catch(e:CancellationException){throw e}catch(e:Exception){onSnackbar("无法读取 V2 ZIP：格式、空间或完整性校验失败。")}
             finally{busy=false}
         }
     }
     Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-        WolfRow("导出","海岸归档 ZIP · 原件与清单"){
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Checkbox(includeAudio,enabled=!busy&&!htmlBusy,onCheckedChange={includeAudio=it;operations.includeAudio=it})
+            Text("附带本机导入的音频原件（默认仅曲库资料与封面）")
+        }
+        WolfRow("导出","资料归档 ZIP · 原件与清单"){
             if(!allowed||busy||legacyUri!=null||incoming!=null)return@WolfRow
             busy=true;status="准备归档";exportFailure=""
             scope.launch{
@@ -113,6 +119,15 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
         text={
             Column(Modifier.heightIn(max=440.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
                 Text("来源："+input.manifest.workspace+" · "+input.manifest.records.size+" 项记录")
+                if(input.manifest.records.any{it.module=="rest_journal"})Text("旧归档中的普通摘录可恢复；已下架功能的内容不会恢复。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                if(input.manifest.records.any{it.module=="appearance"&&it.id==com.elementeracoast.app.feature.records.RecordArchive.ID}){
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Checkbox(musicOnly,enabled=!busy&&preview==null&&session==null,onCheckedChange={musicOnly=it;failure=""})
+                        Text("单独恢复本机唱片柜与播放设置，不上传")
+                    }
+                    Text("唱片柜需单独勾选。确认后合并曲库、替换播放偏好与队列，保持暂停。")
+                }
+                if(!musicOnly){
                 if(localMode) Text("全量迁入建议保留所有可选模块。分项恢复需保留关联窗口及其原件；已有不同内容的画像不会被覆盖。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 input.manifest.modules.forEach { m->
                     val label=v2Labels[m.module]?:m.module
@@ -126,9 +141,11 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
                         RadioButton(chosen==item,enabled=!busy&&preview==null&&item.blocked==null,onClick={chosen=item});Text((if(item.kind=="book")"书房" else v2Labels[item.kind]?:item.kind)+" · "+item.title+(item.blocked?.let{" · "+it}?:""))
                     }}
                 }
+                }
                 preview?.let { p->
-                    Text(if(committed)"已确认写入；请重新打开海岸刷新资料及外观。" else "预检通过。只写入所选记录；外观为明确选择后的设置替换，其他记录不覆盖。")
-                    if(localMode)p.forEach { (k,v)->if(v is JsonObject){
+                    Text(if(committed)"已确认写入；请重新打开前端刷新资料及外观。" else "预检通过。只写入所选记录；外观为明确选择后的设置替换，其他记录不覆盖。")
+                    if(musicOnly)Text("曲目 "+p["tracks"]+" · 歌单 "+p["playlists"]+" · 需重新定位 "+p["missing"]+" 首")
+                    else if(localMode)p.forEach { (k,v)->if(v is JsonObject){
                         Text((v2Labels[k]?:k)+" · 新增 "+v["ready"]+" · 已有 "+v["existing"]+" · 冲突 "+v["conflicts"])
                         (v["conflict_fields"] as? JsonObject)?.let { fields ->
                             Text("冲突字段（仅数量，不含正文）："+fields.entries.joinToString(" · "){(field,count)->"$field $count"},style=MaterialTheme.typography.bodySmall)
@@ -140,20 +157,21 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
                     else if(p["scope"]?.jsonPrimitive?.contentOrNull=="portrait_group")Text("候选 "+p["candidates"]+" · 历史 "+p["revisions"])
                     else if(p["scope"]?.jsonPrimitive?.contentOrNull=="record_only")Text("新增 "+p["ready"]+" · 已有 "+p["existing"])
                     else if(p["scope"]?.jsonPrimitive?.contentOrNull=="book_only")Text("章节 "+p["chapters"]+" · 批注 "+p["notes"])
-                    else Text("聊天："+p["turns"]+" 轮 · 附件 "+p["attachments"]+" · 语音 "+p["voices"]+" · 思维壤 "+p["soils"]+" · 快照 "+p["snapshots"])
+                    else Text("聊天："+p["turns"]+" 轮 · 附件 "+p["attachments"]+" · 语音 "+p["voices"]+" · 整理纸条 "+p["soils"]+" · 快照 "+p["snapshots"])
                 }
                 if(busy)Text(status.ifBlank { "处理中…" })
                 if(failure.isNotBlank())Text(failure,color=MaterialTheme.colorScheme.error)
             }
         },
         confirmButton={
-            TextButton(enabled=!busy&&(committed||allowed&&(if(localMode)selected.isNotEmpty() else chosen?.let{it.blocked==null}==true)),onClick={
+            TextButton(enabled=!busy&&(committed||allowed&&(musicOnly||if(localMode)selected.isNotEmpty() else chosen?.let{it.blocked==null}==true)),onClick={
                 if(committed){dismiss();return@TextButton}
                 busy=true;failure=""
                 scope.launch{
                     try{
                         val confirm=preview!=null
-                        if(localMode)preview=operations.localRestore(input,selected,confirm)
+                        if(musicOnly)preview=operations.restoreMusic(input,confirm)
+                        else if(localMode)preview=operations.localRestore(input,selected,confirm)
                         else {
                             val choice=requireNotNull(chosen)
                             if(choice.kind=="appearance"){
@@ -186,11 +204,11 @@ internal fun ArchiveV2Panel(operations:ArchiveV2Operations,archive:GlobalArchive
                             }
                         }
                         if(confirm)committed=true
-                    }catch(e:CancellationException){throw e}catch(e:Exception){failure=if(localMode)com.elementeracoast.app.core.local.localArchiveRestoreFailure(e,preview!=null) else "操作未完成："+(e.message?.take(160)?:"资料校验或写入失败。")}
+                    }catch(e:CancellationException){throw e}catch(e:Exception){failure=if(localMode&&!musicOnly)com.elementeracoast.app.core.local.localArchiveRestoreFailure(e,preview!=null) else "操作未完成："+(e.message?.take(160)?:"资料校验或写入失败。")}
                     finally{busy=false}
                 }
-            }){Text(if(committed)"关闭并清理暂存" else if(preview!=null)"确认恢复" else if(localMode||chosen?.kind=="appearance")"预览" else "上传并预览")}
+            }){Text(if(committed)"关闭并清理暂存" else if(preview!=null)"确认恢复" else if(localMode||musicOnly||chosen?.kind=="appearance")"预览" else "上传并预览")}
         },
-        dismissButton={if(committed&&!localMode)TextButton(enabled=!busy,onClick={choices=choices.filter { it!=chosen };chosen=choices.firstOrNull{it.blocked==null};committed=false;preview=null;failure=""}){Text("继续恢复其他资料")} else if(!committed)TextButton(enabled=!busy,onClick={if(preview!=null){preview=null;failure=""}else dismiss()}){Text(if(preview!=null)"返回选择" else "取消并清理")}}
+        dismissButton={if(committed&&!localMode&&!musicOnly)TextButton(enabled=!busy,onClick={choices=choices.filter { it!=chosen };chosen=choices.firstOrNull{it.blocked==null};committed=false;preview=null;failure=""}){Text("继续恢复其他资料")} else if(!committed)TextButton(enabled=!busy,onClick={if(preview!=null){preview=null;failure=""}else dismiss()}){Text(if(preview!=null)"返回选择" else "取消并清理")}}
     )
 }

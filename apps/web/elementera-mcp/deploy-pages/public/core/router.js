@@ -23,6 +23,13 @@ export function createRouter(root, { onOpen = () => {}, onClose = () => {} } = {
       root.hidden = true;
       root.replaceChildren();
       delete root.dataset.route;
+      delete root.dataset.motion;
+      if (previous && !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        root.ownerDocument?.querySelector?.('#app .main-panel')?.animate?.(
+          [{ opacity: .58, translate: '-9px 0' }, { opacity: 1, translate: '0 0' }],
+          { duration: 165, easing: 'ease-out' },
+        );
+      }
       root.className = 'app-overlay';
       renderedRoute = null;
       onClose();
@@ -36,6 +43,8 @@ export function createRouter(root, { onOpen = () => {}, onClose = () => {} } = {
     if (token !== renderToken) return;
     root.hidden = false;
     root.dataset.route = current.name;
+    if (reason === 'refresh') delete root.dataset.motion;
+    else root.dataset.motion = reason;
     root.className = `app-overlay ${view.className || ''}`.trim();
     root.innerHTML = `<section class="feature-panel">
       <header class="feature-head">

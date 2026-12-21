@@ -7,15 +7,14 @@ import kotlinx.serialization.json.*
 internal class LocalImageTool(
     private val store:LocalPersistence, private val resolveProvider:(String)->LocalProviderConfig?,
     private val cid:String,private val tid:String,private val uid:String,val messageId:String,
-    private val selected:String,private val vision:Boolean?,private val sequenceId:String?=null
+    private val selected:String,private val vision:Boolean?,private val sequenceId:String?=null,private val lazySource:RemoteTurn?=null,private val replyModel:String?=null
 ){
     private var attempted=false
     var saved=false; private set
     private var continuation:JsonObject?=null
     fun takeContinuation():List<JsonObject> = listOfNotNull(continuation).also{continuation=null}
     fun sameTurn(before:RemoteTurn,after:RemoteTurn):Boolean {
-        fun withoutTarget(t:RemoteTurn)=t.copy(assistant=t.assistant.copy(variantsByUserVariant=t.assistant.variantsByUserVariant.mapValues{(_,v)->v.filterNot{it.id==messageId}}))
-        return withoutTarget(before)==withoutTarget(after)
+        return sameMediaSource(before,after,messageId)
     }
     fun execute(input:JsonObject):JsonObject{
         require(input.keys==setOf("prompt"))
@@ -26,8 +25,15 @@ internal class LocalImageTool(
         val config=resolveProvider(selected)
         val result=runLocalManualImageGeneration(store,config,buildJsonObject{
             put("conversation_id",cid);put("turn_id",tid);put("user_variant_id",uid);put("message_id",messageId);put("prompt",prompt)
-        },modelTool=true,visionSupported=vision,expectedModel=selected,onSaved={r->saved=true;continuation=r.readback.continuationMessage},sequenceId=sequenceId)
+        },modelTool=true,visionSupported=vision,expectedModel=selected,onSaved={r->saved=true;continuation=r.readback.continuationMessage},sequenceId=sequenceId,lazySource=lazySource,replyModel=replyModel)
         val a=result.getValue("attachment").jsonObject
         return buildJsonObject{put("ok",true);put("status","saved");put("attachment",JsonObject(a.filterKeys{it in setOf("id","type","mime","size")}));put("readback",result.getValue("readback"))}
     }
+}
+
+internal fun sameMediaSource(before:RemoteTurn,after:RemoteTurn,mid:String):Boolean {
+    fun strip(t:RemoteTurn)=t.copy(assistant=t.assistant.copy(
+        variantsByUserVariant=t.assistant.variantsByUserVariant.mapValues{(_,v)->v.filterNot{it.id==mid}},
+        activeByUserVariant=before.assistant.activeByUserVariant))
+    return strip(before)==strip(after)
 }

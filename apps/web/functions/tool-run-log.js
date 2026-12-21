@@ -62,6 +62,7 @@ function compact(value, depth = 0) {
 }
 
 export function summarizeToolValue(toolKey, value) {
+  if (String(toolKey).startsWith('records.')) return JSON.stringify({privacy:'content_redacted',ok:value?.ok});
   if (String(toolKey).startsWith('mailbox.')) {
     const object = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
     const safeCounts = {};

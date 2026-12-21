@@ -33,6 +33,9 @@ internal fun FeatureLandingScreen(
     messages: List<ChatMessage>,
     onBackToChat: () -> Unit,
     onOpenSearchHit: (ChatSearchHit) -> Unit,
+    openRecords:Boolean=false,
+    onRecordsOpened:()->Unit={},
+    onOpenDeck:()->Unit={},
     onRefresh: () -> Unit,
     onUpdateModelPartnerAvatar: (String) -> Unit,
     onSelectModel: (String) -> Unit,
@@ -62,6 +65,7 @@ internal fun FeatureLandingScreen(
                 onRefreshCoast = onRefresh,
                 onBackToChat = onBackToChat,
                 onOpenSource = onOpenSearchHit,
+                openRecords = openRecords, onRecordsOpened=onRecordsOpened, onOpenDeck=onOpenDeck,
                 onActionLogged = onLocalActionLogged,
                 onSnackbar = onPlaceholder
             )
@@ -73,6 +77,7 @@ internal fun FeatureLandingScreen(
                 openPendingInitially = openMemoryPending,
                 onPendingOpenConsumed = onMemoryPendingConsumed,
                 onBackToChat = onBackToChat,
+                onOpenSource = onOpenSearchHit,
                 onActionLogged = onLocalActionLogged,
                 onSnackbar = onPlaceholder
             )

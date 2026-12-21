@@ -28,3 +28,153 @@
   overflow-wrap: anywhere;
   opacity: .72;
 }
+
+/* Orbit record room. The cream case, sea-glass display and orange key follow the deck. */
+.rp-panel {
+  --sea:#183743; --foam:#b2ecda; --fire:#ff9466; --paper:#faf6ec; --label:#516d72; --sleeve:#ebe9dc;
+  color:var(--sea); background:var(--paper); color-scheme:light;
+}
+.rp-panel .feature-panel { max-width:680px; background:inherit; min-width:0; grid-template-columns:minmax(0,1fr) }
+.rp-panel .feature-head { background:inherit; color:inherit; border:none; grid-template-columns:46px minmax(0,1fr) 46px; text-align:center }
+.rp-panel .feature-head h1 { color:inherit; font-size:18px }
+.rp-panel .feature-head p { color:var(--label); font-size:12px }
+.rp-panel .feature-head p:empty,.rp-panel [hidden] { display:none!important }
+.rp-panel button,.rp-panel .feature-head .feature-back {
+  appearance:none; background:transparent; color:inherit; font:inherit; font-size:14px; font-weight:600; border:0;
+  display:inline-flex; justify-content:center; align-items:center; gap:8px; padding:0 12px; min-height:44px; min-width:44px;
+  cursor:pointer; border-radius:16px; touch-action:manipulation; box-shadow:none; -webkit-tap-highlight-color:transparent;
+}
+.rp-panel button:active { background:#82a6a433 }
+.rp-panel button:disabled { opacity:.4; cursor:default }
+.rp-panel :is(button,input,textarea):focus-visible { outline:3px solid #ed8652; outline-offset:1px }
+.rp-panel .ec-note,.rp-panel .feature-back svg { display:block; width:24px; height:24px; flex:none }
+.rp-panel button:has(>svg:only-child) { padding:0 }
+.rp-panel button[data-action="daily:record-favorite"][aria-pressed=true] svg path { fill:#eb7547; stroke:#eb7547 }
+.rp-panel .feature-body { color:inherit!important; padding:12px max(14px,var(--safe-right)) max(20px,var(--safe-bottom)) max(14px,var(--safe-left)); min-width:0 }
+.rp-view,.rp-view *,.rp-footer,.rp-footer * { box-sizing:border-box; min-width:0 }
+.rp-view h2 { margin:0; font-size:19px; letter-spacing:.02em; overflow-wrap:anywhere }
+.rp-view p { color:var(--label); margin:6px 0; line-height:1.65; font-size:14px; white-space:pre-wrap; overflow-wrap:anywhere }
+.rp-view small { font-size:12px; color:var(--label); font-weight:500 }
+.rp-view .rp-row,.rp-heading,.rp-song,.rp-seek,.rp-controls,.rp-switch,.rp-full-actions { display:flex; align-items:center }
+.rp-view .rp-row { gap:4px; flex-wrap:wrap; justify-content:space-between }
+.rp-heading { justify-content:space-between; margin:14px 0 6px }
+.rp-heading>button { color:#286362 }
+.rp-switch { padding:3px; border-radius:24px; background:var(--sleeve) }
+.rp-switch button { min-height:38px; border-radius:22px; padding-inline:16px }
+.rp-switch [aria-pressed=true],.rp-view button.rp-primary { background:var(--sea); color:var(--paper); box-shadow:0 2px 4px #0b222e20 }
+.rp-view .rp-primary { padding:0 20px; border-radius:25px }
+.rp-panel button.rp-danger,.rp-error { color:#a93d22 }
+.rp-error:not(:empty) { font-size:14px; padding:10px; background:#ffe5d8; border-radius:12px; overflow-wrap:anywhere }
+.rp-song { border-radius:16px; min-height:66px; padding:2px 0; border-bottom:1px solid #36535512 }
+.rp-song[aria-current=true] { background:#d5eee3 }
+.rp-panel .rp-track { min-width:0; padding:6px 8px; flex:1; text-align:left; justify-content:start; gap:10px }
+.rp-track>span:not(.rp-disc) { display:grid; grid-template-columns:minmax(0,1fr); flex:1; gap:4px }
+.rp-track :is(b,small),.rp-full .rp-title>* { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; line-height:1.38 }
+.rp-track b { font-size:15px }
+.rp-panel .rp-manage { width:100%; padding:16px; background:var(--sleeve); margin-top:20px; font-size:16px }
+.rp-manage b { flex:1; text-align:left }
+.rp-disc { display:block; position:relative; overflow:hidden; flex:none; width:44px; aspect-ratio:1; border-radius:100%;
+  background:conic-gradient(#aac9c9,#fff7e3,#bcd7d7,#ffdfbc,var(--foam),#aac9c9); box-shadow:inset 0 0 0 1px #fff6,0 2px 6px #112c372a }
+.rp-disc:after { content:""; position:absolute; inset:42%; border-radius:50%; background:var(--sea); box-shadow:0 0 0 2px #fff8 }
+.rp-disc img,#records-frame img { display:block; position:absolute; inset:0; width:100%; height:100%; object-fit:cover; pointer-events:none }
+.rp-view .rp-hero,.rp-panel .rp-footer { background:var(--sea); color:var(--paper)!important; padding:16px; border-radius:26px }
+.rp-hero { background:linear-gradient(142deg,#295463,var(--sea) 70%)!important; box-shadow:0 8px 18px #1637411f }
+.rp-panel .rp-hero .rp-track { width:100%; padding:0; gap:14px }
+.rp-hero .rp-disc,.rp-editor .rp-disc { width:clamp(64px,20vw,88px) }
+.rp-hero b { font-size:18px }
+.rp-view b[data-now-title] { text-overflow:clip }
+.rp-view b[data-now-title] span { display:inline-block }
+.rp-hero small,.rp-full small,.rp-seek time { color:var(--foam) }
+.rp-seek { gap:10px; min-height:42px }
+.rp-seek time { font:12px ui-monospace,monospace; flex:none }
+.rp-panel input[type=range] {
+  appearance:none; width:100%; height:38px; border:none; box-shadow:none; padding:0; margin:0; cursor:pointer; touch-action:pan-y;
+  background:linear-gradient(to right,var(--fire) var(--played,0%),#72909688 0) center/100% 4px no-repeat
+}
+.rp-panel input[type=range]::-webkit-slider-thumb { appearance:none; border-radius:100%; height:15px; width:15px; background:var(--fire); box-shadow:0 2px 5px #0a242855 }
+.rp-controls { justify-content:space-between; gap:0 }
+.rp-controls .ec-note { width:25px; height:25px }
+.rp-controls [data-action="daily:record-toggle"] { width:56px; height:56px; color:var(--sea); background:var(--fire); border-radius:50%; box-shadow:0 3px 0 #0f2735 }
+.rp-controls [data-action="daily:record-toggle"] svg { width:30px; height:30px }
+.rp-panel .rp-footer { padding:4px 20px max(10px,var(--safe-bottom)); border-radius:22px 22px 0 0 }
+.rp-panel.rp-full-page {
+  --sea:var(--rp-low,#351f32); --foam:var(--rp-light,#ffe4d5); --fire:var(--rp-glow,#ffc49e);
+  background:linear-gradient(158deg,var(--rp-top,#783e52),var(--sea) 78%); color:var(--paper);
+}
+.rp-full-page .feature-panel {
+  background:radial-gradient(ellipse at 42% 31%,color-mix(in srgb,var(--fire) 27%,transparent),transparent 51%),
+    radial-gradient(ellipse at 96% 87%,color-mix(in srgb,var(--rp-top) 55%,transparent),transparent 52%);
+}
+.rp-full-page .feature-head { background:transparent }
+.rp-panel .rp-skies { border:0; border-radius:24px; padding:16px; width:min(80vw,320px); color:var(--paper); background:var(--sea); box-shadow:0 12px 64px #0e021a70 }
+.rp-skies::backdrop { background:#120b1a77 }
+.rp-panel .rp-skies h2 { margin:4px 0 14px; text-align:center }
+.rp-panel .rp-skies button { display:flex; width:100%; min-height:50px; gap:16px; justify-content:start }
+.rp-skies i { width:32px; height:32px; border-radius:50%; border:1px solid #fff6 }
+.rp-panel .rp-skies [aria-pressed=true] { background:#fff1 }
+.rp-skies [aria-pressed=true]::after { content:'✓'; margin-left:auto; color:var(--fire) }
+.rp-panel .rp-skies form button { justify-content:center; color:var(--foam) }
+.rp-full-page .feature-body { padding-top:0; padding-bottom:max(16px,var(--safe-bottom)) }
+.rp-full-page .feature-head { color:var(--foam) }
+.rp-full-page .feature-head h1 { font-size:13px; letter-spacing:.12em }
+.rp-full-page .rp-view,.rp-crop-page .rp-view { height:100%; display:flex; flex-direction:column }
+.rp-full { display:grid; flex:1; min-height:0; grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1.7fr) minmax(60px,1fr) auto auto; text-align:center }
+.rp-title b { font-size:clamp(18px,5vw,24px) }
+.rp-title small { margin:4px 0 10px; min-height:16px }
+.rp-cover { position:relative; display:grid; place-items:center; container-type:size; min-height:0; overflow:hidden }
+/* Keep the rim, shadow and light fixed. Crop transforms belong to the inner image. */
+.rp-cover::before,.rp-full .rp-disc {
+  grid-area:1 / 1; width:min(87cqw,87cqh,370px); aspect-ratio:1; border-radius:50%;
+}
+.rp-cover::before { content:''; box-shadow:0 0 0 1px #fff9,0 0 0 6px #fff2,0 0 0 7px #fff5,0 0 0 12px #fff1,0 10px 24px #12051e66 }
+.rp-full .rp-disc { transform-origin:50% 50%; animation:rp-revolve 24s linear infinite paused }
+.rp-full .rp-disc.is-turning { animation-play-state:running }
+.rp-cover::after { content:''; position:absolute; inset:0; pointer-events:none; opacity:.72;
+  background:radial-gradient(circle at 8% 30%,#fff 1px,transparent 1.6px),radial-gradient(circle at 15% 13%,var(--foam) 1.5px,transparent 2px),
+    radial-gradient(circle at 89% 19%,#fff 1px,transparent 1.6px),radial-gradient(circle at 94% 74%,var(--foam) 1.5px,transparent 2px),
+    radial-gradient(circle at 80% 92%,#fff 1px,transparent 1.6px),radial-gradient(circle at 11% 83%,#fff 1px,transparent 1.6px) }
+@keyframes rp-revolve { to { transform:rotate(1turn) } }
+@media (prefers-reduced-motion:reduce) { .rp-full .rp-disc { animation:none } }
+.rp-lyrics { position:relative; white-space:pre-wrap; overflow-wrap:anywhere; overflow-y:auto; scrollbar-width:none; padding:8px; line-height:1.7; font-size:16px; color:var(--foam); overscroll-behavior:contain }
+.rp-lyrics:not(.timed) { display:flex; flex-direction:column; justify-content:safe center }
+.rp-lyrics.timed { padding-block:1px; color:#e0ece4a6 }
+.rp-lyrics.timed:before,.rp-lyrics.timed:after { display:block; content:""; height:calc(50% - 20px) }
+.rp-lyrics div { padding:5px 0 }
+.rp-lyrics .current { color:var(--foam); font-size:18px; font-weight:700 }
+.rp-full-actions { justify-content:center; font-size:13px; color:var(--foam); gap:5px }
+.rp-editor { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; align-items:center; padding:2px 0 14px }
+.rp-editor label { display:grid; gap:6px; color:var(--label); font-size:13px; font-weight:600 }
+.rp-editor :is(input:not([type=range]),textarea) {
+  display:block; width:100%; appearance:none; font-family:inherit; font-size:16px; line-height:1.6;
+  color:var(--sea); background:var(--sleeve); border:0; border-radius:16px; padding:13px 16px; resize:vertical; box-shadow:none
+}
+.rp-editor article { padding:12px 0; border-top:1px solid #36535524 }
+.rp-crop { margin:auto; display:grid; width:min(100%,50dvh,460px); gap:16px; text-align:center }
+#records-frame { position:relative; overflow:hidden; width:100%; aspect-ratio:1; touch-action:none; user-select:none; cursor:grab; background:#102a30; outline:2px solid #4f8380; outline-offset:2px }
+#records-frame:active { cursor:grabbing }
+#records-frame:after { content:""; position:absolute; inset:0; pointer-events:none; background:linear-gradient(90deg,transparent 33%,#fff6 33% 33.4%,transparent 33.4% 66%,#fff6 66% 66.4%,transparent 66.4%),linear-gradient(transparent 33%,#fff6 33% 33.4%,transparent 33.4% 66%,#fff6 66% 66.4%,transparent 66.4%) }
+@media(max-height:540px){
+  .rp-panel .rp-footer { padding-top:0 }
+  .rp-controls [data-action="daily:record-toggle"] { width:44px; height:44px }
+  .rp-panel .rp-seek { min-height:30px }
+  .rp-panel .rp-seek input { height:30px }
+}
+@media(orientation:landscape) and (max-height:540px){
+  .rp-full { grid-template-columns:minmax(0,1fr) minmax(0,1fr); grid-template-rows:auto minmax(54px,1fr) auto auto; column-gap:12px }
+  .rp-cover { grid-row:1/4; grid-column:1 }
+  .rp-full .rp-keys { grid-column:1/-1 }
+  .rp-title small { margin:0 }
+}
+.daily-grid [data-action="daily:records"] .ec-note { width:22px; height:22px }
+.rp-panel .feature-head .feature-back svg { stroke-width:2.6 }
+.rp-panel.rp-queue-page { color:var(--paper); background:var(--sea) }
+.rp-queue-page .feature-body { overflow:hidden; padding:0 }
+.rp-queue-page .rp-view { height:100%; display:flex; flex-direction:column }
+.rp-queue-now { display:flex; align-items:center; gap:16px; padding:12px 22px 24px }
+.rp-queue-now .rp-disc { width:clamp(44px,10vh,78px) }
+.rp-queue-now>div { flex:1 }
+.rp-queue-now b,.rp-queue-now small { display:block; overflow:hidden; white-space:nowrap }
+.rp-queue-now small { color:var(--foam); margin-top:5px; text-overflow:ellipsis }
+.rp-stack { flex:1; min-height:0; display:flex; flex-direction:column; background:var(--paper); color:var(--sea); border-radius:26px 26px 0 0; padding:0 14px }
+.rp-stack .rp-heading { margin:8px 6px }
+.rp-queue-list { overflow:auto; padding-bottom:max(20px,var(--safe-bottom)); overscroll-behavior:contain }

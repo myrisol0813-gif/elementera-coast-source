@@ -1,3 +1,4 @@
+import { exportRecords, RECORDS_ID } from '../features/records-archive.js';
 // Collector uses the authenticated V2 transport. It never claims snapshot
 // completeness across concurrent edits; unimplemented modules stay unavailable.
 import { archiveV2Transport } from './archive-v2-transport.js';
@@ -22,7 +23,7 @@ const detailKeys={
 };
 const detailId=async(kind,row)=>kind+':'+await sha(utf8.encode(JSON.stringify((detailKeys[kind]||['id']).map(k=>{check(row[k]!=null,'missing detail identity: '+kind);return row[k];}))));
 const linkChat=r=>r.conversation_id?['chat/'+r.conversation_id]:[];
-export async function collectArchiveV2({sink,applicationId,transport=archiveV2Transport,onProgress=()=>{},deviceBasic=null}){
+export async function collectArchiveV2({sink,applicationId,transport=archiveV2Transport,onProgress=()=>{},deviceBasic=null,music=null,includeAudio=false}){
   const zip=new ArchiveV2ZipWriter(sink);
   try{
     const caps=await transport.capabilities();
@@ -79,7 +80,13 @@ export async function collectArchiveV2({sink,applicationId,transport=archiveV2Tr
     if(deviceBasic!==null)await record('appearance',DEVICE_SETTINGS_ID,'device_basic_settings',{basic_settings:captureDeviceBasic(deviceBasic)});
     // Fail closed rather than silently dropping dependencies that were not collected.
     check(manifest.records.every(r=>r.dependencies.every(d=>records.has(d))),'archive contains an uncollected dependency');
+    // Validate the remote portion before appending device-only data. No local hashes leave the device.
     await transport.validateManifest(manifest);
+    if(music){
+      const {data,media}=await exportRecords(await music(),includeAudio,saveObject);
+      await record('appearance',RECORDS_ID,'device_records',data);
+      manifest.records.at(-1).media_objects=media;
+    }
     const raw=utf8.encode(JSON.stringify(manifest));await zip.entry('manifest.json',raw.length,slices(raw));await zip.finish();
     return manifest;
   }catch(e){await zip.abort().catch(()=>{});throw e;}

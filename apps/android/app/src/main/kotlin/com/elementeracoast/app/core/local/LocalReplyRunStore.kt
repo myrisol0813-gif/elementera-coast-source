@@ -3,6 +3,8 @@ package com.elementeracoast.app.core.local
 import com.elementeracoast.app.core.network.RemoteReplyRunRequest
 import com.elementeracoast.app.core.remote.*
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import java.time.Instant
 import java.security.MessageDigest
@@ -23,6 +25,22 @@ internal class LocalReplyRunStore(private val store:LocalPersistence){
     private val json=Json{ignoreUnknownKeys=true;encodeDefaults=true}
     private val id=Regex("[A-Za-z0-9_.:-]{1,160}")
     private fun checkIds(vararg ids:String)=require(ids.all(id::matches)){"连续回复身份无效。"}
+    // Canonical history names every committed sequence; the active slot
+    // also names the last uncommitted/failed sequence.
+    fun removeConversation(cid:String,history:RemoteHistory?){
+        val ids=history?.turns.orEmpty().flatMap{it.assistant.variantsByUserVariant.values.flatten()}.mapNotNull{it.replySequence?.id}.toSet()+store.get(activeKey(cid))+sequenceIndex(store,cid)
+        ids.filter{it.isNotBlank()}.forEach{store.remove(rowKey(cid,it))}
+        store.remove(activeKey(cid));store.remove(indexKey(cid))
+    }
+    fun removeSettled(cid:String,turns:Set<String>){
+        val ids=sequenceIndex(store,cid)
+        val removed=ids.filter{seq->get(store,cid,seq)?.let{it.status!="running"&&it.turnId in turns}==true}.toSet()
+        if(removed.isEmpty())return
+        removed.forEach{store.remove(rowKey(cid,it))}
+        store.put(indexKey(cid),json.encodeToString(ids-removed))
+    }
+    private fun indexKey(cid:String)="local.reply.index.$cid"
+    private fun sequenceIndex(s:LocalPersistence,cid:String):Set<String> = s.get(indexKey(cid)).takeIf{it.isNotBlank()}?.let{json.decodeFromString<Set<String>>(it)}?:emptySet()
     private fun activeKey(cid:String)="local.reply.active.$cid"
     private fun rowKey(cid:String,seq:String)="local.reply.run.$cid.$seq"
     private fun get(s:LocalPersistence,cid:String,seq:String):Row?=s.get(rowKey(cid,seq)).takeIf{it.isNotBlank()}?.let{json.decodeFromString(Row.serializer(),it)}
@@ -71,7 +89,7 @@ internal class LocalReplyRunStore(private val store:LocalPersistence){
         val row=Row(seq,request.turnId,request.userVariantId,"running",max,
             minOf(request.budget.toolBudget,cfg.replySequenceToolBudget?:request.budget.toolBudget),
             minOf(request.budget.tokenBudget,cfg.replySequenceTokenBudget?:request.budget.tokenBudget),hash(h),System.currentTimeMillis())
-        s.atomic{staged->put(staged,cid,row);staged.put(activeKey(cid),seq)}
+        s.atomic{staged->put(staged,cid,row);staged.put(activeKey(cid),seq);staged.put(indexKey(cid),json.encodeToString((sequenceIndex(staged,cid)+seq+old).filter{it.isNotBlank()}.toSet()))}
         true
     }
     fun maxMessages(cid:String,seq:String):Int=store.readConsistent{s->requireNotNull(get(s,cid,seq)).max}
@@ -109,20 +127,6 @@ internal class LocalReplyRunStore(private val store:LocalPersistence){
         require(row.status=="running"&&row.pendingState=="claimed")
         val h=requireNotNull(cache(store).history(cid))
         put(store,cid,row.copy(historyHash=hash(h),updatedAt=System.currentTimeMillis()))
-    }
-    fun reserveMedia(cid:String,seq:String,mid:String,model:String,image:Boolean):Boolean=store.atomic{s->
-        val r=get(s,cid,seq)?:return@atomic false
-        if(!LocalReplyRunStore(s).allowsMedia(cid,r.turnId,r.userId,mid,seq))return@atomic false
-        val h=history(s,cid,r)?:return@atomic false
-        val(t,list)=branch(h,r.turnId,r.userId)
-        if(list.size>=20||h.turns.any{v->(v.user.variants+v.assistant.variantsByUserVariant.values.flatten()).any{it.id==mid}})return@atomic false
-        val key=t.user.active.toString()
-        val now=Instant.now().toString()
-        val slot=RemoteVariant(mid,"",now,modelId=model,finishReason=if(image)"image_tool_ready"else "sticker_tool_ready",generationSource="chat")
-        val next=t.copy(assistant=t.assistant.copy(variantsByUserVariant=t.assistant.variantsByUserVariant+(key to (list+slot))))
-        cache(s).putHistory(cid,h.copy(updatedAt=now,turns=h.turns.map{if(it.id==t.id)next else it}))
-        LocalReplyRunStore(s).syncMediaHistory(cid,seq)
-        true
     }
     fun commit(cid:String,seq:String,variant:RemoteVariant,usage:Usage):Pair<RemoteHistory,Usage>?=store.atomic{s->
         val r=get(s,cid,seq)?:return@atomic null

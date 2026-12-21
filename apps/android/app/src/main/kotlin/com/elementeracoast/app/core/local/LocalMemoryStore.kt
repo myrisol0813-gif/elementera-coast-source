@@ -72,8 +72,7 @@ internal class LocalMemoryStore(private val store:LocalPersistence) {
     }
     fun delete(id:String){
         val v=snapshot();require(v.entries.any{it.str("id")==id&&it["deleted_at"]==JsonNull}){"记忆不存在。"}
-        val now=JsonPrimitive(System.currentTimeMillis())
-        write(v.copy(entries=v.entries.map{if(it.str("id")==id)JsonObject(it+mapOf("deleted_at" to now,"updated_at" to now))else it}))
+        write(v.copy(entries=v.entries.filterNot{it.str("id")==id}))
     }
     fun resolve(id:String,req:RemoteMemoryPocketResolveRequest):RemoteMemoryPocketResolveResponse{
         val v=snapshot();val old=v.pockets.firstOrNull{it.str("id")==id&&it["deleted_at"]==JsonNull}?:error("待确认候选不存在。")
@@ -183,7 +182,7 @@ internal class LocalMemoryStore(private val store:LocalPersistence) {
         const val KEY="local.memory.records.v2"
         val modules=setOf("memory_entries","memory_pockets")
         private val TAGS=setOf("关系","历史锚点","偏好","人物档案","工程技术")
-        private val RETIRED_TAGS=setOf("世界观","海岸世界观")
+        private val RETIRED_TAGS=setOf("世界观","前端世界观")
         private val safeId=Regex("[A-Za-z0-9_.:-]{1,160}")
         private val common="id,conversation_id,title,life_core,content,usage_hint,avoid_hint,source_type,source_ref_json,status,recall_count,last_recalled_at,memory_tags_json,supersedes_entry_id,last_confirmed_at,revision_action,source_model,source_window,source_time,tag,migration_status,created_at,updated_at,deleted_at".split(",").toSet()
         private val entryKeys=common+setOf("entry_type","scope","promoted_from_id","memory_level","user_confirmed")

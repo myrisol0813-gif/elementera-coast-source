@@ -60,7 +60,7 @@ internal class LocalKnowledgeStore(private val store:LocalPersistence,private va
     }
     fun surfaceFor(conversationId:String):String=cache.conversations().firstOrNull{it.id==conversationId}?.roomType?.let{if(it=="main")"main_chat" else it}?:error("本机窗口不存在。")
     data class Context(val messages:List<RemoteChatMessage>,val receipt:RemoteDeskSlip,val imageParts:List<JsonObject> = emptyList())
-    fun context(input:List<RemoteChatMessage>,budget:Int,surface:String,conversationId:String="",attachmentIds:List<String> = emptyList(),turnId:String="",crossWindow:RemoteCrossWindowRequest?=null,reality:RemoteRealityContext=RemoteRealityContext(),inputPolicy:LocalInputBudget?=null,groupDogtalk:String?=null):Context {
+    fun context(input:List<RemoteChatMessage>,budget:Int,surface:String,conversationId:String="",attachmentIds:List<String> = emptyList(),turnId:String="",crossWindow:RemoteCrossWindowRequest?=null,reality:RemoteRealityContext=RemoteRealityContext(),inputPolicy:LocalInputBudget?=null,groupDogtalk:String?=null,modelId:String=""):Context {
         val attachmentContext=attachments.attachmentContext(conversationId,attachmentIds,input)
         require(inputPolicy?.vision!=false||attachmentContext.imageParts.isEmpty()){"供应商目录报告当前模型不支持图片输入；附件未发送，请更换模型。"}
         val messages=attachmentContext.messages
@@ -69,7 +69,9 @@ internal class LocalKnowledgeStore(private val store:LocalPersistence,private va
         val current=messages.lastOrNull{it.role=="user"}?.content.orEmpty()
         val matches=match(current,messages.dropLast(if(messages.lastOrNull()?.role=="user")1 else 0),surface)
         val userPortrait=portraits.body("user_portrait")
-        val selfPortrait=portraits.body("self_portrait")
+        val selfDocument=portraits.read("self_portrait")
+        val selfPortrait=selfDocument?.root?.get("body")?.jsonPrimitive?.content.orEmpty()
+        val selfRevision=selfDocument?.root?.get("revision")?.jsonPrimitive?.int?:1
         val recall=memory.recallDetailed(current,conversationId)
         val memories=recall.entries
         val memoryText=memories.map{e->listOf("标题："+e.title,"类型："+e.entryType,e.tag.takeIf{it.isNotBlank()}?.let{"标签："+it}.orEmpty(),e.sourceWindow.takeIf{it.isNotBlank()}?.let{"来源窗口："+it}.orEmpty(),"生命核："+e.lifeCore,e.usageHint.takeIf{it.isNotBlank()}?.let{"使用时机："+it}.orEmpty(),e.avoidHint.takeIf{it.isNotBlank()}?.let{"勿误用："+it}.orEmpty(),"内容："+e.content).filter{it.isNotBlank()}.joinToString("\n")}
@@ -85,7 +87,10 @@ internal class LocalKnowledgeStore(private val store:LocalPersistence,private va
             LocalCrossWindow.Selection("",RemoteDeskCrossWindow(mode="model_decides",status="已开放 · 未调用"))
         }else LocalCrossWindow(store).select(conversationId,crossWindow)
         val settings=cache.history(conversationId)?.contextSettings?:com.elementeracoast.app.core.model.ConversationContextSettings()
-        val real=localReality(store,settings,reality)
+        val source=cache.history(conversationId)?.turns?.firstOrNull{it.id==turnId}
+        val user=source?.user?.variants?.getOrNull(source.user.active)
+        val seconds=reality.foregroundInput?.takeIf{surface in setOf("main_chat","radio")&&user!=null&&!user.hidden&&it.matches(conversationId,turnId,user.id,modelId)}?.seconds
+        val real=localReality(store,settings,reality,foregroundSeconds=seconds)
         val responseMode=localResponseMode(settings)
         val comfort=LocalContextPolicy.assemble(instructions,userPortrait,selfPortrait,LocalContextPolicy.formatSoil(soilText,after),memoryText,
             matches.map{it.entry.title+"："+it.entry.content},groupDogtalk?:dogtalk?.text.orEmpty(),cross.text,
@@ -112,7 +117,7 @@ internal class LocalKnowledgeStore(private val store:LocalPersistence,private va
             customInstructions=RemoteDeskCustomInstructions(status=if(instructions.isEmpty())"未设置" else "已递给",delivered=instructions.isNotEmpty(),empty=instructions.isEmpty(),length=instructions.length,content=instructions),
             projectInstructions=project?.let{RemoteDeskProjectInstructions(projectId=it.id,name=it.name,mode=it.mode,content=it.instructions.takeIf{v->v.isNotBlank()}.orEmpty(),delivered=it.instructions.isNotBlank(),length=it.instructions.length,estimatedTokens=LocalContextPolicy.estimate(it.instructions),injection=portraitStatus(it.instructions,comfort.over),status=if(it.instructions.isBlank())"未设置" else if(comfort.over)"超出预算但未截断" else "完整注入")},
             userPortrait=portraitReceipt("用户画像",userPortrait,comfort.over),
-            globalExcerpt=portraitReceipt("自我画像",selfPortrait,comfort.over),
+            globalExcerpt=portraitReceipt("自我画像",selfPortrait,comfort.over).copy(baseRevision=selfRevision,writeMode=LocalPortraitStore.mode(selfDocument?.root),writeGrant=LocalPortraitStore.grant(selfDocument?.root)),
             thinkingSoil=RemoteDeskThinkingSoil(status=if(soilRow!=null&&!soilEnabled)"已关闭" else if(soilContext.isEmpty())"未递给" else "已递给",enabled=soilEnabled,delivered=soilContext.isNotEmpty(),empty=soilContext.isEmpty(),context=soilContext,currentText=keptSoil,afterthoughts=keptAfter,afterthoughtsCount=keptAfter.size),
             worldbook=RemoteDeskWorldbook(status=if(matches.isEmpty())"未命中" else if(deliveredWorld.isEmpty())"预算裁剪"else "已递给",matchedCount=matches.size,deliveredCount=deliveredWorld.size,matchedTitles=matches.map{it.entry.title},deliveredTitles=deliveredWorld.map{it.entry.title},
                 entries=matches.mapIndexed{i,m->RemoteDeskWorldbookItem(title=m.entry.title,id=m.entry.id,matchedKeywords=m.keywords,content=m.entry.content,scope=m.entry.scope,matchedBy=m.by,delivered=i<deliveredWorld.size,deliveredText=if(i<deliveredWorld.size)m.entry.content else "")}),
@@ -122,11 +127,11 @@ internal class LocalKnowledgeStore(private val store:LocalPersistence,private va
                 sourcesPreserved=(if(recent.isEmpty())emptyList()else listOf("recent_context"))+(if(currentMessage==null)emptyList()else listOf("current_message"))+(if(real.delivered)listOf("reality_context")else emptyList())+(if(responseMode.delivered)listOf("response_mode")else emptyList())+(if(soilContext.isNotEmpty())listOf("thinking_soil")else emptyList())+(if(cross.receipt.delivered)listOf("cross_window")else emptyList())+(if(comfort.dogtalk.isNotEmpty())listOf("dogtalk")else emptyList())+(if(instructions.isEmpty())emptyList()else listOf("custom_instructions"))+(if(project?.instructions.isNullOrBlank())emptyList()else listOf("project_instructions"))+(if(deliveredWorld.isEmpty())emptyList()else listOf("worldbook"))+(if(deliveredMemory.isEmpty())emptyList()else listOf("related_memory"))+(if(userPortrait.isEmpty())emptyList()else listOf("user_portrait"))+(if(selfPortrait.isEmpty())emptyList()else listOf("global_excerpt")),userPortrait=portraitStatus(userPortrait,comfort.over),globalExcerpt=portraitStatus(selfPortrait,comfort.over))
         ),attachmentContext.imageParts)
     }
-    fun imageTool(cid:String,tid:String,uid:String,mid:String,providers:LocalProviderStore,vision:Boolean?,sequenceId:String?=null):LocalImageTool?{
+    fun imageTool(cid:String,tid:String,uid:String,mid:String,providers:LocalProviderStore,vision:Boolean?,sequenceId:String?=null,replyModel:String?=null):LocalImageTool?{
         if(surfaceFor(cid) !in setOf("main_chat","radio")||cache.history(cid)?.contextSettings?.localModelWriteEnabled!=true)return null
         val selected=cache.profile()?.currentImageModel.orEmpty()
         if(selected.isBlank()||providers.resolveImageProvider(selected)==null)return null
-        return LocalImageTool(store,providers::resolveImageProvider,cid,tid,uid,mid,selected,vision,sequenceId)
+        return LocalImageTool(store,providers::resolveImageProvider,cid,tid,uid,mid,selected,vision,sequenceId,cache.history(cid)?.turns?.firstOrNull{it.id==tid},replyModel)
     }
     fun toolSession(cid:String,turn:String,request:RemoteCrossWindowRequest?,receipt:RemoteDeskSlip,modelId:String="",wireLimit:Int?=null,image:LocalImageTool?=null,messageId:String?=null,sequenceId:String?=null)=LocalToolSession.open(store,cid,turn,request,receipt,modelId,wireLimit,web,voice,image,messageId,sequenceId)
     private fun portraitStatus(body:String,over:Boolean)=if(body.isEmpty())"empty"else if(over)"over_budget"else "complete"

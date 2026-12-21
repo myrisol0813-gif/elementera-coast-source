@@ -8,11 +8,11 @@ export async function saveArchiveV2(options){
   active=true;
   try{return await writeArchive(options);}finally{active=false;}
 }
-async function writeArchive({applicationId,filename,onProgress,deviceBasic}){
+async function writeArchive({applicationId,filename,onProgress,music,includeAudio,deviceBasic}){
   let handle,root,tempName,writable,finished=false;
   try{
     if(typeof globalThis.showSaveFilePicker==='function'){
-      handle=await globalThis.showSaveFilePicker({suggestedName:filename,types:[{description:'海岸归档 ZIP',accept:{'application/zip':['.zip']}}]});
+      handle=await globalThis.showSaveFilePicker({suggestedName:filename,types:[{description:'资料归档 ZIP',accept:{'application/zip':['.zip']}}]});
     }else{
       if(!navigator.storage?.getDirectory)throw Error('当前浏览器不支持大文件暂存，请使用 Native 或旧版 JSON 导出。');
       root=await navigator.storage.getDirectory();
@@ -20,7 +20,7 @@ async function writeArchive({applicationId,filename,onProgress,deviceBasic}){
       handle=await root.getFileHandle(tempName,{create:true});
     }
     writable=await handle.createWritable();
-    const manifest=await collectArchiveV2({applicationId,onProgress,deviceBasic,sink:{
+    const manifest=await collectArchiveV2({applicationId,onProgress,music,includeAudio,deviceBasic,sink:{
       write:b=>writable.write(b),
       close:async()=>{await writable.close();finished=true;},
       abort:async()=>{if(!finished)await writable.abort();}

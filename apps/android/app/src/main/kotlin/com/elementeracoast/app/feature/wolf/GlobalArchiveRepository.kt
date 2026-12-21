@@ -47,11 +47,11 @@ object GlobalArchive {
         fun JsonObject.arr(k: String) = this[k] as? JsonArray
         fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull
         fun JsonObject.yes(k: String) = (this[k] as? JsonPrimitive)?.booleanOrNull == true
-        if (root.str("format") != "elementera-coast-full-archive" || root.str("version") != "1") add("文件格式或版本不符合完整海岸包约定")
+        if (root.str("format") != "elementera-coast-full-archive" || root.str("version") != "1") add("文件格式或版本不符合完整前端包约定")
         if (root.obj("chat")?.arr("conversations") == null) add("缺少完整聊天窗口目录")
         val vault = root.obj("coast_vault")
         if (vault?.obj("basic_media")?.yes("complete") != true || vault?.obj("treasures")?.yes("complete") != true)
-            add("基本文件库或拾潮索引缺失或存在未导出的分页")
+            add("基本文件库或收藏索引缺失或存在未导出的分页")
         val attachment = root.obj("attachments")
         val count = attachment?.str("count")?.toIntOrNull() ?: 0
         val payloads = attachment?.arr("payloads")
@@ -123,7 +123,7 @@ object GlobalArchive {
             "daily" to "日常 / 日记",
             "calendar" to "日历与日程",
             "voice" to "语音索引",
-            "coast_vault" to "文件库与拾潮",
+            "coast_vault" to "文件库与收藏",
             "tidal_library" to "书房与批注",
             "local_device" to "本机设置",
             "model_profile" to "模型资料",

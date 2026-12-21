@@ -15,6 +15,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import com.elementeracoast.app.ui.theme.orbitActive
+import com.elementeracoast.app.ui.theme.orbitSolidPlate
+import com.elementeracoast.app.ui.theme.orbitKeyFace
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -50,7 +53,7 @@ private fun VariantArrow(previous: Boolean, enabled: Boolean, onClick: () -> Uni
     Box(
         modifier = Modifier
             .size(28.dp)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+            .then(if (orbitActive) Modifier.orbitSolidPlate(orbitKeyFace.copy(alpha = if (enabled) 1f else .45f), radius = 6.dp, depth = 2.dp) else Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape))
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {

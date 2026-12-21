@@ -39,6 +39,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -52,6 +56,7 @@ import com.elementeracoast.app.ui.theme.CoastFontMode
 import com.elementeracoast.app.ui.theme.CoastPaperMode
 import com.elementeracoast.app.ui.theme.CoastReadingWeight
 import com.elementeracoast.app.ui.theme.CoastThemePreset
+import com.elementeracoast.app.ui.theme.OrbitPalette
 import com.elementeracoast.app.ui.theme.SnowLetterSurface
 import com.elementeracoast.app.ui.theme.SnowLetterSurfaceRole
 import com.elementeracoast.app.ui.theme.coastSurfaceBackground
@@ -87,6 +92,7 @@ internal fun ProfileScreen(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun AppearanceScreen(state: WolfState, store: WolfStore, onSnackbar: (String) -> Unit,
     onTheme: (CoastThemePreset) -> Unit = { store.setTheme(it) },
@@ -132,14 +138,30 @@ internal fun AppearanceScreen(state: WolfState, store: WolfStore, onSnackbar: (S
         }
         Spacer(Modifier.height(10.dp))
         androidx.compose.runtime.key(section) {
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(Modifier.weight(1f).testTag("coast_theme_options").semantics{testTagsAsResourceId=true}, contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (section == 0) item {
             ThemePalettePanel(state.appearance.theme, onTheme, snowLetterVisuals, onSnowLetterVisualsChange)
         }
+        if (section == 0 && state.appearance.theme == CoastThemePreset.Orbit) item {
+            SettingGroup("光碟机 · 机壳配色") {
+                OrbitPalette.entries.forEach { value ->
+                    ChoiceRow(value.label, state.appearance.orbitPalette == value) { store.setOrbitPalette(value) }
+                }
+            }
+        }
         if (section == 2) item {
-            SettingGroup("用户气泡颜色") {
-                listOf("" to "默认 · 跟随主题", "#eaf0f7" to "冷蓝灰", "#f5e8ee" to "浅粉灰", "#f1ead8" to "淡金灰").forEach { (value, label) ->
-                    ChoiceRow(label, state.appearance.userBubbleHex == value) { store.setUserBubble(value) }
+            val orbit = state.appearance.theme == CoastThemePreset.Orbit
+            val choices = listOf("" to "默认 · 跟随主题", "#eaf0f7" to "冷蓝灰", "#f5e8ee" to "浅粉灰", "#f1ead8" to "淡金灰", "#d0e2d7" to "浅苔绿", "#fff9eb" to "奶油白")
+            SettingGroup(if (orbit) "光碟机 · 用户气泡" else "用户气泡颜色") {
+                (if (orbit) choices else choices.take(4)).forEach { (value, label) ->
+                    ChoiceRow(label, (if (orbit) state.appearance.orbitUserBubbleHex else state.appearance.userBubbleHex) == value) {
+                        if (orbit) store.setOrbitUserBubble(value) else store.setUserBubble(value)
+                    }
+                }
+            }
+            if (orbit) SettingGroup("光碟机 · 模型气泡") {
+                choices.forEach { (value, label) ->
+                    ChoiceRow(label, state.appearance.orbitAssistantBubbleHex == value) { store.setOrbitAssistantBubble(value) }
                 }
             }
         }

@@ -1,5 +1,7 @@
 package com.elementeracoast.app.feature.chat
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import com.elementeracoast.app.core.local.PendingHistoryJournal
 import com.elementeracoast.app.core.model.CrossWindowMode
 import com.elementeracoast.app.core.model.CrossWindowRequest
@@ -118,19 +120,11 @@ class DefaultChatRepository(
     override fun clearPendingHistory(conversationId:String,tickets:Set<String>){pendingJournal?.clear(conversationId,tickets)}
 
     private suspend fun writeHistory(conversationId:String,history:RemoteHistory,deleteRevision:String?=null):RemoteHistory {
-        // The journal is independent of the normal cache and the local authority.
-        // An unresolved operation must not be retried as a new overwrite.
-        val entry=try {
-            if(pendingJournal==null)null else pendingJournal.stageIfEmpty(conversationId,history)?:throw CoastApiException(
-                CoastApiErrorKind.Request,"history_recovery_pending","刚才的聊天可能没有保存成功，请先处理聊天备份。",409)
-        }catch(error:CoastApiException){throw error}
-        catch(_:Exception){throw CoastApiException(CoastApiErrorKind.Request,"history_recovery_unavailable","这台设备无法暂存聊天，本次没有提交保存。请保留当前页面的内容。",507)}
+        // New writes use the existing revision contract. The composer retains
+        // unsent input; old journals are read/exported only, never a send lock.
         val saved=api.putHistory(conversationId,history,deleteRevision)
         if(history.historyRevision!=null&&saved.historyRevision.isNullOrBlank())throw CoastApiException(
-            CoastApiErrorKind.Request,"history_receipt_missing","聊天可能没有保存成功，设备上仍保留一份暂存记录。",409)
-        if(entry!=null)try{
-            pendingJournal?.clear(conversationId,setOf(entry.ticket))
-        }catch(_:Exception){throw CoastApiException(CoastApiErrorKind.Request,"history_recovery_pending","聊天已收到保存结果，但暂存记录未能清理。请先检查聊天备份。",409)}
+            CoastApiErrorKind.Request,"history_receipt_missing","未确认聊天保存结果，请刷新窗口检查。",409)
         cacheReadback(conversationId,saved)
         return saved
     }
@@ -181,7 +175,6 @@ class DefaultChatRepository(
             cache.conversations().any{it.id==conversationId&&it.roomType in setOf("main","radio")&&it.deletedAt==null}
         val cfg=historyWithUser.contextSettings
         val mediaReserved=imageEnabled||userId.isNotBlank()&&(cfg.stickerSendEnabled||cfg.stickerAddEnabled)&&cache.conversations().any{it.id==conversationId&&it.roomType in setOf("main","radio")&&it.deletedAt==null}
-        if(mediaReserved)persistHistory(conversationId,ChatSyncMapper.appendAssistant(historyWithUser,turnId,"",modelId,if(imageEnabled)"image_tool_ready"else "sticker_tool_ready",assistantVariantId=assistantVariantId))
         val offered = cache.modelCatalog()?.groups?.let { it.openAiChat + it.freeTest }
             ?.firstOrNull { it.id == modelId }?.reasoningEfforts.orEmpty()
         val effort = reasoningStore?.get(modelId, offered)
@@ -232,7 +225,7 @@ class DefaultChatRepository(
                         ToolActivityBus.publish(
                             id = "web-search-$turnId",
                             text = if (sourceCount > 0) "网络搜索完成 · $sourceCount 个来源" else "网络搜索完成",
-                            success = true
+                            success = true,conversationId=conversationId,toolName="web_search"
                         )
                     }
                 }
@@ -241,7 +234,7 @@ class DefaultChatRepository(
                     val id = obj?.get("id")?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "tool-$turnId-${System.nanoTime()}" }
                     val name = obj?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()
                     val ok = obj?.get("ok")?.jsonPrimitive?.booleanOrNull ?: true
-                    ToolActivityBus.publish(id, friendlyToolActivity(name, ok), ok)
+                    ToolActivityBus.publish(id, friendlyToolActivity(name, ok), ok,conversationId,name)
                 }
                 is ApiStreamEvent.Done -> {
                     finishReason = event.finishReason
@@ -256,7 +249,7 @@ class DefaultChatRepository(
             "stream_incomplete",
             "回复流提前中断。"
         )
-        val completed = if(mediaReserved) ChatSyncMapper.completeReservedAssistant(loadHistory(conversationId),turnId,userId,assistantVariantId,content,actualModel,finishReason,mergeFurnitureRuns(furnitureRuns,deskSlip),deskSlip)
+        val completed = if(mediaReserved) ChatSyncMapper.finishMediaCapableReply(historyWithUser,loadHistory(conversationId),turnId,userId,assistantVariantId,content,actualModel,finishReason,mergeFurnitureRuns(furnitureRuns,deskSlip),deskSlip)
         else ChatSyncMapper.appendAssistant(
             history = ChatSyncMapper.clearUserFailure(historyWithUser, turnId),
             turnId = turnId,
@@ -267,6 +260,7 @@ class DefaultChatRepository(
             deskSlip = deskSlip,
             assistantVariantId = assistantVariantId
         )
+        currentCoroutineContext().ensureActive()
         val saved = persistHistory(conversationId, completed)
         emit(ChatProgress.Completed(saved, actualModel, finishReason, deskSlip?.let(TurnDeskMapper::toUi)))
     }

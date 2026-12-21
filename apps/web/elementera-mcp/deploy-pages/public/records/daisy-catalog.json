@@ -1,0 +1,55 @@
+[
+  {
+    "id": "daisy-bell-formant-v1",
+    "title": "Daisy Bell · 计算机歌声",
+    "version": "formant-v1",
+    "file": "daisy-formant.wav",
+    "duration_ms": 47280,
+    "lyrics_kind": "timed",
+    "lyrics": [
+      {
+        "at_ms": 0,
+        "text": "Daisy, Daisy,"
+      },
+      {
+        "at_ms": 5760,
+        "text": "Give me your answer, do!"
+      },
+      {
+        "at_ms": 11520,
+        "text": "I'm half crazy,"
+      },
+      {
+        "at_ms": 17280,
+        "text": "All for the love of you!"
+      },
+      {
+        "at_ms": 22560,
+        "text": "It won't be a stylish marriage,"
+      },
+      {
+        "at_ms": 28320,
+        "text": "I can't afford a carriage,"
+      },
+      {
+        "at_ms": 34080,
+        "text": "But you'll look sweet on the seat"
+      },
+      {
+        "at_ms": 39840,
+        "text": "Of a bicycle built for two!"
+      }
+    ],
+    "lyrics_text": "Daisy, Daisy,\nGive me your answer, do!\nI'm half crazy,\nAll for the love of you!\nIt won't be a stylish marriage,\nI can't afford a carriage,\nBut you'll look sweet on the seat\nOf a bicycle built for two!"
+  },
+  {
+    "id": "daisy-bell-electronic-v1",
+    "title": "Daisy Bell · 温柔电子",
+    "version": "electronic-v1",
+    "file": "daisy-electronic.wav",
+    "duration_ms": 53040,
+    "lyrics_kind": "none",
+    "lyrics": [],
+    "lyrics_text": ""
+  }
+]

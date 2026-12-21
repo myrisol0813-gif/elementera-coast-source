@@ -27,7 +27,7 @@ async function init(db) {
   await db.prepare('CREATE INDEX IF NOT EXISTS idx_coast_voice_conversation ON coast_voice_clips(conversation_id, created_at)').run();
 }
 export async function ensureVoiceSchema(db) {
-  if (!db) throw new VoiceClipError('database_unavailable', '海岸语音暂时无法连接数据库。', 503);
+  if (!db) throw new VoiceClipError('database_unavailable', '前端语音暂时无法连接数据库。', 503);
   let pending = schemaReady.get(db);
   if (!pending) { pending = init(db); schemaReady.set(db, pending); }
   try { await pending; } catch (error) { schemaReady.delete(db); throw error; }
@@ -105,7 +105,7 @@ export function autonomousVoiceConfigured(env) {
 export async function generateVoiceClip(db, env, input, context = {}, fetchVoice = fetch) {
   await ensureVoiceSchema(db);
   const conversationId = sanitizeId(input.conversation_id || context.conversation_id || '', 'conversation');
-  if (!input.conversation_id && !context.conversation_id) throw new VoiceClipError('conversation_required', '必须提供对应的海岸聊天窗口。');
+  if (!input.conversation_id && !context.conversation_id) throw new VoiceClipError('conversation_required', '必须提供对应的前端聊天窗口。');
   const messageId = String(input.message_id || '').trim();
   const source = messageId
     ? await sourceText(db, conversationId, messageId, input.paragraph_indices)
@@ -166,22 +166,16 @@ export async function generateVoiceClip(db, env, input, context = {}, fetchVoice
     if (result[0]?.meta?.changes !== 1) throw new VoiceClipError('tool_forbidden','生成后自主语音权限已撤回；未保存。',403);
     return meta(await db.prepare('SELECT * FROM coast_voice_clips WHERE id = ?').bind(id).first());
   }
-  try {
-    await db.prepare(`INSERT INTO coast_voice_clips
+  const statements=[db.prepare(`INSERT INTO coast_voice_clips
       (id,conversation_id,turn_id,message_id,source,model_label,voice_id,text,audio_bytes,created_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?)`)
-      .bind(id, conversationId, source.turn_id, messageId || null,
-        context.surface === 'official_mcp' ? 'official_mcp' : context.surface === 'manual' ? 'manual' : 'coast_chat',
-        String(context.model_label || input.model_label || '').slice(0, 180) || null, voiceId,
-        text, data.length, now).run();
-    for (let pos = 0, i = 0; pos < data.length; pos += CHUNK_BYTES, i += 1) {
-      await db.prepare('INSERT INTO coast_voice_chunks (clip_id, chunk_index, body_b64) VALUES (?, ?, ?)')
-        .bind(id, i, asBase64(data.subarray(pos, pos + CHUNK_BYTES))).run();
-    }
-  } catch {
-    await db.prepare('DELETE FROM coast_voice_chunks WHERE clip_id = ?').bind(id).run().catch(()=>{});
-    await db.prepare('DELETE FROM coast_voice_clips WHERE id = ?').bind(id).run().catch(()=>{});
-    throw new VoiceClipError('voice_save_failed', '声音已生成，但没有成功保存，请稍后重试。', 500);
+      SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM conversations WHERE id=? AND user_id='owner' AND deleted_at IS NULL AND source!='saved_materials')`)
+      .bind(id,conversationId,source.turn_id,messageId||null,
+        context.surface==='official_mcp'?'official_mcp':context.surface==='manual'?'manual':'coast_chat',
+        String(context.model_label||input.model_label||'').slice(0,180)||null,voiceId,text,data.length,now,conversationId)];
+  for(let pos=0,i=0;pos<data.length;pos+=CHUNK_BYTES,i++){
+    statements.push(db.prepare('INSERT INTO coast_voice_chunks(clip_id,chunk_index,body_b64) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM coast_voice_clips WHERE id=?)').bind(id,i,asBase64(data.subarray(pos,pos+CHUNK_BYTES)),id));
   }
+  const result=await db.batch(statements);
+  if(result[0]?.meta?.changes!==1)throw new VoiceClipError('voice_save_failed','原窗口已删除，未保存迟到语音。',409);
   return meta(await db.prepare('SELECT * FROM coast_voice_clips WHERE id = ?').bind(id).first());
 }

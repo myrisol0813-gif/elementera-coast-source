@@ -1,7 +1,7 @@
 import { handleLogin, handleLogout, unauthorized, verifySession } from './auth.js';
 import { routeApi } from './api-router.js';
 import { isChatApiPath, routeChatApi } from './chat-router.js';
-import { protectedResponse } from './http.js';
+import { protectedResponse, text } from './http.js';
 import { isMailboxApiPath, routeMailboxApi } from './mailbox-api.js';
 import { handleMailboxPage } from './mailbox-page.js';
 import { isMcpPublicPath, routeMcpRequest } from './mcp-router.js';
@@ -43,8 +43,22 @@ export async function onRequest(context) {
 
   if (url.pathname === '/login') return handleLogin(request, env);
   if (url.pathname === '/logout') return handleLogout(request, env);
-  if (url.pathname === '/mailbox') return handleMailboxPage(request, env);
-  if (isMailboxApiPath(url.pathname)) return routeMailboxApi(request, env);
+  if (url.pathname === '/mailbox'||isMailboxApiPath(url.pathname)) {
+    const response=await (url.pathname==='/mailbox'?handleMailboxPage(request,env):routeMailboxApi(request,env));
+    // Entering a visitor identity in this browser ends the owner session.
+    // Merely opening the entrance or failing login does not.
+    if(response.ok&&((url.pathname==='/mailbox'&&request.method==='GET')||
+      (request.method==='POST'&&['/api/mailbox/login','/api/mailbox/register'].includes(url.pathname)))){
+      // A visitor-only request has no owner session to revoke. In particular
+      // do not subject ordinary external links to the owner logout origin gate.
+      if(await verifySession(request,env)){
+        const logout=await handleLogout(request,env);
+        if(logout.status>=400)return logout;
+        response.headers.append('Set-Cookie',logout.headers.get('Set-Cookie'));
+      }
+    }
+    return response;
+  }
   if (['GET', 'HEAD'].includes(request.method) && PUBLIC_PWA_ASSETS.has(url.pathname)) return next();
   if (['GET', 'HEAD'].includes(request.method) && PUBLIC_MAILBOX_ASSETS.has(url.pathname)) return next();
   if (

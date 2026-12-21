@@ -69,7 +69,7 @@ internal class LocalDreamExecutor(
             parts.add("【自主手记与回复 · 历史资料，不是新发言】"+buildJsonObject{put("notes",JsonArray(chosen));put("omitted",omitted);put("scope","最近最多十封")})
         }
         var recent=emptyList<RemoteChatMessage>();var historyBlocks:List<JsonElement>?=null;var historyTotal=0
-        var soilText="";var memories=emptyList<String>();var worldbook=emptyList<String>();var custom="";var userPortrait="";var selfPortrait=""
+        var soilText="";var memories=emptyList<String>();var worldbook=emptyList<String>();var custom="";var userPortrait="";var selfPortrait="";var selfRevision:Int?=null;var selfMode:String?=null;var selfGrant:String?=null
         if(e.includeRecentChat){
             fun page(start:Int,count:Int)=history(c,buildJsonObject{put("mode","window");put("start",start);put("count",count)},previous)
             val total=page(0,1).getValue("total").jsonPrimitive.int
@@ -104,7 +104,12 @@ internal class LocalDreamExecutor(
         val project=if(e.includeCustom)LocalChatProjects(store).context(c.cid)else null
         if(e.includeCustom&&project?.mode!="project_only")custom=LocalKnowledgeStore(store).instructions()?.content.orEmpty()
         if(e.includeUserPortrait)userPortrait=LocalPortraitStore(store).body("user_portrait")
-        if(e.includeSelfPortrait)selfPortrait=LocalPortraitStore(store).body("self_portrait")
+        if(e.includeSelfPortrait){
+            val doc=LocalPortraitStore(store).read("self_portrait")
+            selfPortrait=doc?.root?.get("body")?.jsonPrimitive?.content.orEmpty()
+            selfRevision=doc?.root?.get("revision")?.jsonPrimitive?.int?:1
+            selfMode=LocalPortraitStore.mode(doc?.root);selfGrant=LocalPortraitStore.grant(doc?.root)
+        }
         val h=RemoteCacheStore(store,strictReads=true).history(c.cid)
         if(e.includeConversationCount&&previous!=null&&h!=null){
             val since=previous.getValue("started_at").jsonPrimitive.long
@@ -128,7 +133,7 @@ internal class LocalDreamExecutor(
         val dogtalk=if(e.includeDogtalk)LocalDogtalkStore(store).pendingWake(c.cid)else null
         val comfort=LocalContextPolicy.assemble(custom,userPortrait,selfPortrait,soilText,memories,worldbook,dogtalk?.text.orEmpty(),"","","",emptyList(),limit,basePrompt=parts.joinToString("\n\n"),autonomousHistory=historyBlocks,autonomousHistoryTotal=historyTotal,projectInstructions=project?.instructions.orEmpty())
         return Triple(comfort.messages.single().content,buildJsonObject{
-            put("stage","prepared_not_confirmed_delivery");put("estimated_tokens",comfort.estimated);put("comfort_ceiling",comfort.ceiling);put("trimmed_count",comfort.trimmed);put("omitted_turns",comfort.omittedAutonomousTurns);put("over_budget",comfort.over)
+            put("stage","prepared_not_confirmed_delivery");put("global_excerpt_revision",selfRevision?.let(::JsonPrimitive)?:JsonNull);put("global_excerpt_mode",selfMode?.let(::JsonPrimitive)?:JsonNull);put("global_excerpt_grant",selfGrant?.let(::JsonPrimitive)?:JsonNull);put("estimated_tokens",comfort.estimated);put("comfort_ceiling",comfort.ceiling);put("trimmed_count",comfort.trimmed);put("omitted_turns",comfort.omittedAutonomousTurns);put("over_budget",comfort.over)
             putJsonObject("kept"){put("custom_instructions",custom.isNotBlank());put("project_instructions",!project?.instructions.isNullOrBlank());put("user_portrait",userPortrait.isNotBlank());put("global_excerpt",selfPortrait.isNotBlank());put("soil",comfort.soil.isNotBlank());put("memory",comfort.memoryCount);put("worldbook",comfort.worldbookCount);put("dogtalk",comfort.dogtalk.isNotBlank())}
         },dogtalk?.takeIf{comfort.dogtalk.isNotBlank()})
     }
@@ -235,7 +240,7 @@ internal class LocalDreamExecutor(
                     val messages=mutableListOf<JsonElement>(msg("system",invitation))
                     val planSession=plan?.let{p->NativeDreamPlanSession(p.grant,invitation,e.tokenBudget,e.outputLimit){body,tools->p.send(body,tools){authorized()}}}
                     var planResults=emptyList<JsonObject>()
-                    val common=LocalToolSession.openAutonomous(store,c,web,voice)
+                    val common=LocalToolSession.openAutonomous(store,c,web,voice,preparedContextReceipt["global_excerpt_revision"]?.jsonPrimitive?.intOrNull,preparedContextReceipt["global_excerpt_mode"]?.jsonPrimitive?.contentOrNull,preparedContextReceipt["global_excerpt_grant"]?.jsonPrimitive?.contentOrNull)
                     val commonTools=common?.completionsTools?.map{it.jsonObject}.orEmpty().map{t->
                         val f=t.getValue("function").jsonObject
                         if(f.str("name")!="library_write")t else {
@@ -398,7 +403,7 @@ internal class LocalDreamExecutor(
                         fun soilStatus(state:String,why:String?=null){soilResult=buildJsonObject{put("status",state);why?.let{put("reason",it)}}}
                         try{
                             checkAuthorization()
-                            val scope=buildSet{if(e.includeUserPortrait)add("user_portrait");if(e.includeSelfPortrait)add("self_portrait")}
+                            val scope=buildSet{if(e.includeUserPortrait)add("user_portrait");if(e.includeSelfPortrait&&(LocalPortraitStore.mode(LocalPortraitStore(store).read("self_portrait")?.root)!="autonomous"||e.allowSelfPortraitProposal))add("self_portrait")}
                             val prepared=LocalSoilRun.prepare(store,cid,modelId,expectedAssistantId=lastMessageId,wakePortraits=scope)
                             val step=(stepIndex?:-1)+1
                             if(prepared==null)soilStatus("skipped","disabled_locked_or_already_organized")
@@ -439,7 +444,7 @@ internal class LocalDreamExecutor(
                                             put("cost",billed?.let(::JsonPrimitive)?:JsonNull);put("finish_reason",choice?.str("finish_reason").orEmpty())
                                         },clock()))
                                         if(!ok)soilStatus("failed","soil_result_unconfirmed")
-                                        else {checkAuthorization();LocalSoilRun.commit(store,prepared,requireNotNull(response).str("content"));soilStatus("completed")}
+                                        else {checkAuthorization();LocalSoilRun.commit(store,prepared,requireNotNull(response).str("content"),wakeClaim=c);soilStatus("completed")}
                                     }
                                 }
                             }

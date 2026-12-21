@@ -2,6 +2,7 @@ package com.elementeracoast.app.core.remote
 
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -198,7 +199,8 @@ data class RemoteGlobalExcerpt(
     @SerialName("write_enabled") val writeEnabled: Boolean = false,
     val revision: Int = 1,
     @SerialName("created_at") val createdAt: String? = null,
-    @SerialName("updated_at") val updatedAt: String? = null
+    @SerialName("updated_at") val updatedAt: String? = null,
+    @SerialName("write_mode") val writeMode:String?=null
 )
 
 @Serializable
@@ -210,7 +212,10 @@ data class RemoteGlobalExcerptCandidate(
     @SerialName("source_conversation_id") val sourceConversationId: String? = null,
     @SerialName("source_message_id") val sourceMessageId: String? = null,
     @SerialName("source_model") val sourceModel: String = "",
-    @SerialName("created_at") val createdAt: String? = null
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("base_revision") val baseRevision: Int? = null,
+    @SerialName("source_target") val sourceTarget:JsonObject?=null,
+    @SerialName("evidence_note_ids") val evidenceNoteIds:List<String> = emptyList()
 )
 
 @Serializable
@@ -224,7 +229,10 @@ data class RemoteGlobalExcerptRevision(
     @SerialName("model_reason") val modelReason: String = "",
     @SerialName("confirmation_mode") val confirmationMode: String = "",
     val operator: String = "",
-    @SerialName("created_at") val createdAt: String? = null
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("source_model") val sourceModel: String = "",
+    @SerialName("source_target") val sourceTarget:JsonObject?=null,
+    @SerialName("evidence_note_ids") val evidenceNoteIds:List<String> = emptyList()
 )
 
 @Serializable

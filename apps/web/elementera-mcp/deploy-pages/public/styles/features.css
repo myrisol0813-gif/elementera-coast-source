@@ -1419,7 +1419,7 @@
 
 
 /* Global excerpt: one growing document, with gentle confirmation layers. */
-.global-excerpt-toolbar {
+.self-portrait-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1430,19 +1430,19 @@
   background: var(--surface-soft);
 }
 
-.global-excerpt-toolbar strong,
-.global-excerpt-toolbar small {
+.self-portrait-toolbar strong,
+.self-portrait-toolbar small {
   display: block;
 }
 
-.global-excerpt-toolbar small {
+.self-portrait-toolbar small {
   margin-top: 4px;
   color: var(--muted);
   font-size: 11px;
   line-height: 1.45;
 }
 
-.global-excerpt-toolbar button {
+.self-portrait-toolbar button {
   flex: 0 0 auto;
   min-height: 38px;
   padding: 7px 13px;
@@ -1452,12 +1452,12 @@
   color: var(--muted);
 }
 
-.global-excerpt-toolbar button.is-active {
+.self-portrait-toolbar button.is-active {
   background: color-mix(in srgb, var(--accent) 12%, var(--surface-raised));
   color: var(--text);
 }
 
-.global-excerpt-paper {
+.self-portrait-paper {
   padding: clamp(17px, 4vw, 28px);
   border-radius: 18px;
   background: color-mix(in srgb, var(--surface-soft) 78%, var(--bg));
@@ -1468,96 +1468,96 @@
   box-shadow: 0 10px 28px color-mix(in srgb, var(--text) 4%, transparent);
 }
 
-.global-excerpt-candidates {
+.self-portrait-candidates {
   display: grid;
   gap: 14px;
 }
 
-.global-excerpt-candidate {
+.self-portrait-candidate {
   padding: 14px;
   border-radius: 18px;
   background: var(--surface-soft);
 }
 
-.global-excerpt-candidate-head {
+.self-portrait-candidate-head {
   display: flex;
   justify-content: space-between;
   gap: 10px;
 }
 
-.global-excerpt-candidate-head strong,
-.global-excerpt-candidate-head small {
+.self-portrait-candidate-head strong,
+.self-portrait-candidate-head small {
   display: block;
 }
 
-.global-excerpt-candidate-head small {
+.self-portrait-candidate-head small {
   margin-top: 3px;
   color: var(--muted);
   font-size: 10px;
 }
 
-.global-excerpt-diff {
+.self-portrait-diff {
   margin-top: 12px;
 }
 
-.global-excerpt-diff-new,
-.global-excerpt-diff-old {
+.self-portrait-diff-new,
+.self-portrait-diff-old {
   padding: 1px 2px;
   border-radius: 5px;
 }
 
-.global-excerpt-diff-new {
+.self-portrait-diff-new {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: inherit;
 }
 
-.global-excerpt-diff-old {
+.self-portrait-diff-old {
   background: color-mix(in srgb, var(--danger) 9%, transparent);
   color: var(--muted);
   text-decoration-thickness: 1px;
 }
 
-.global-excerpt-history {
+.self-portrait-history {
   margin-top: 24px;
   border-radius: 16px;
   background: var(--surface-soft);
 }
 
-.global-excerpt-history > summary {
+.self-portrait-history > summary {
   padding: 14px 16px;
   color: var(--text-soft);
   cursor: pointer;
 }
 
-.global-excerpt-history-list {
+.self-portrait-history-list {
   display: grid;
   gap: 10px;
   padding: 0 12px 12px;
 }
 
-.global-excerpt-history-list > article {
+.self-portrait-history-list > article {
   padding: 12px;
   border-radius: 13px;
   background: var(--surface-raised);
 }
 
-.global-excerpt-history-list strong,
-.global-excerpt-history-list small {
+.self-portrait-history-list strong,
+.self-portrait-history-list small {
   display: block;
 }
 
-.global-excerpt-history-list small,
-.global-excerpt-history-list p {
+.self-portrait-history-list small,
+.self-portrait-history-list p {
   color: var(--muted);
   font-size: 10.5px;
   line-height: 1.55;
 }
 
-.global-excerpt-history-list details {
+.self-portrait-history-list details {
   margin-top: 9px;
 }
 
-.global-excerpt-edit textarea {
+.self-portrait-edit textarea {
   min-height: 55vh;
 }
 

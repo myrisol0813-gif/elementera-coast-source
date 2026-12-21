@@ -1,3 +1,5 @@
+import {recordSky,recordSkies} from './records-contract.js';
+import {remoteManifest} from './records-archive.js';
 import { plainReplyText } from '../core/dom.js';
 // Read-only projection of a verified V2 archive. Originals stay binary.
 import { collectArchiveV2 } from '../core/archive-v2-collect.js';
@@ -6,7 +8,7 @@ import { ArchiveV2ZipWriter } from '../core/archive-v2-zip.js';
 import { archiveV2Transport } from '../core/archive-v2-transport.js';
 const utf8=new TextEncoder(),decoder=new TextDecoder('utf-8',{fatal:true});
 const esc=s=>String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
-const labels={chat:'聊天',attachments:'附件',voice:'语音',vault:'拾潮',library:'书房',calendar:'日历',daily:'日常',thinking_soil:'思维壤',thinking_soil_history:'思维壤历史',user_portrait:'用户画像',self_portrait:'自我画像',tools:'工具历史'};
+const labels={chat:'聊天',attachments:'附件',voice:'语音',vault:'收藏',library:'书房',calendar:'日历',daily:'日常',thinking_soil:'整理纸条',thinking_soil_history:'整理纸条历史',user_portrait:'用户画像',self_portrait:'自我画像',tools:'工具历史'};
 const ext=m=>({'image/png':'png','image/jpeg':'jpg','image/gif':'gif','image/webp':'webp','audio/mpeg':'mp3','audio/wav':'wav','audio/ogg':'ogg','audio/mp4':'m4a','video/mp4':'mp4','text/plain':'txt','application/pdf':'pdf'})[m]||'bin';
 const time=t=>typeof t==='number'?new Date(t).toISOString():String(t??'');
 const style='body{font:15px/1.75 system-ui,sans-serif;background:#f6f4ef;color:#3d454b;margin:0}main{max-width:780px;margin:auto;padding:22px 16px}article,section{background:#fffdf9;padding:16px;margin:13px 0;border-radius:7px;box-shadow:0 2px 8px #3331}article.user{background:#eef3f5}p,pre{white-space:pre-wrap;overflow-wrap:anywhere}pre{font:12px/1.6 monospace}small{color:#737a80}a{color:#496c82}img,audio,video{display:block;max-width:100%;margin:10px 0}img{max-height:65vh;object-fit:contain}.cover{width:110px;aspect-ratio:2/3;object-fit:cover;box-shadow:3px 3px 0 #ded7c7}.book{display:flex;gap:16px;align-items:start}blockquote{margin:8px 0;padding-left:12px;border-left:2px solid #b7a784}summary{cursor:pointer}li{margin:6px 0}';
@@ -20,7 +22,7 @@ export async function writeOfflineV2(source,sink,{ownerLabel='屋主',device=nul
   const key=x=>x.row.module+'/'+x.row.id;
   const load=async row=>{const d=objects.get(row.record_object);if(!d)throw Error('归档记录缺失');const raw=new Uint8Array(d.size);let at=0;for await(const b of objectChunks(d)){raw.set(b,at);at+=b.length;}if(at!==d.size)throw Error('归档记录不完整');return JSON.parse(decoder.decode(raw));};
   const text=async(path,value)=>{const raw=utf8.encode(value);await zip.entry(path,raw.length,chunks(raw));};
-  const title=x=>x.kind==='chat'||x.kind==='local_chat'?x.data.conversation?.title||x.row.id:x.kind==='vault_stickers'?'表情包 · '+String(x.data.description||'').slice(0,45):x.kind==='library_notes'?({highlight:'划线',annotation:'批注',reflection:'读后感'})[x.data.kind]||'笔迹':x.data.title||x.data.name||(x.kind==='vault_treasures'?x.data.kind+' · '+x.data.source_id:x.kind+' · '+x.row.id);
+  const title=x=>x.kind==='device_records'?'唱片柜':x.kind==='chat'||x.kind==='local_chat'?x.data.conversation?.title||x.row.id:x.kind==='vault_stickers'?'表情包 · '+String(x.data.description||'').slice(0,45):x.kind==='library_notes'?({highlight:'划线',annotation:'批注',reflection:'读后感'})[x.data.kind]||'笔迹':x.data.title||x.data.name||(x.kind==='vault_treasures'?x.data.kind+' · '+x.data.source_id:x.kind+' · '+x.row.id);
   const link=(x,hash='')=>x.index+'.html'+hash;
   try{
     for(const [i,row] of manifest.records.entries()){
@@ -36,7 +38,8 @@ export async function writeOfflineV2(source,sink,{ownerLabel='屋主',device=nul
       const list=[];
       for(const hash of x.row.media_objects){
         const d=objects.get(hash);if(!d)throw Error('归档原件缺失');
-        const mime=x.data.mime||(x.kind==='voice'?'audio/mpeg':'application/octet-stream');
+        const recordMedia=x.kind==='device_records'?x.data.tracks.flatMap(t=>[t.cover,t.audio]).find(m=>m?.hash===hash):null;
+        const mime=recordMedia?.mime||x.data.mime||(x.kind==='voice'?'audio/mpeg':'application/octet-stream');
         let path=byHash.get(hash);
         if(!path){path='media/'+(byHash.size+1)+'.'+ext(mime);await zip.entry(path,d.size,objectChunks(d));byHash.set(hash,path);}
         list.push({id:x.data.id||x.row.id,path,mime,name:x.data.name||title(x)});
@@ -47,7 +50,20 @@ export async function writeOfflineV2(source,sink,{ownerLabel='屋主',device=nul
     }
     for(const x of items){
       const {data}=await load(x.row);let body='';
-      if(x.row.module==='chat'){
+      if(x.kind==='device_records'){
+        const titles=new Map(data.tracks.map(t=>[t.id,t.title]));
+        const asset=m=>m?mediaHtml({path:byHash.get(m.hash),name:'下载原件',mime:m.mime}):'';
+        body='<p>播放背景 · '+recordSkies[recordSky(data.settings?.sky)][0]+'</p>'+data.playlists.map(p=>'<section><h2>'+esc(p.name)+'</h2><ol>'+p.track_ids.map(id=>'<li>'+esc(titles.get(id))+'</li>').join('')+'</ol></section>').join('');
+        for(const t of data.tracks){
+          const crop=t.cover?.crop;
+          const pos=(100*crop?.x)+'% '+(100*crop?.y)+'%';
+          const sleeve=crop?"<a href='../"+esc(byHash.get(t.cover.hash))+"' download>下载原件</a><div style='width:180px;height:180px;overflow:hidden'><img style='margin:0;width:100%;height:100%;object-fit:cover;object-position:"+pos+";transform-origin:"+pos+";transform:scale("+Number(crop.zoom)+")' src='../"+esc(byHash.get(t.cover.hash))+"' alt='封面'></div>":asset(t.cover);
+          body+='<article><h2>'+esc(t.title)+'</h2><small>'+esc(t.artist)+' · '+esc(t.version)+'</small>'+(t.favorite?'<p>我的收藏</p>':'')+sleeve+asset(t.audio)+
+            (!t.audio&&!t.builtin?'<p>未附音频，请重新定位原件。</p>':'')+
+            '<pre>'+esc(t.lyrics_text||t.lyrics.map(l=>l.at_ms+' ms · '+l.text).join('\n'))+'</pre>'+
+            t.reviews.map(v=>'<small>'+esc(v.author)+' · '+esc(v.model_version)+' · '+esc(v.created_at)+'</small><p>'+esc(v.body)+'</p>').join('')+'</article>';
+        }
+      }else if(x.row.module==='chat'){
         const conv=data.conversation||{},history=data.history||(typeof data.history_json==='string'?JSON.parse(data.history_json):data.history_json)||{};
         const renderedVoices=new Set();
         const article=(v,role,label)=>'<article class="'+role+'"><small>'+esc(v.display_author||(role==='user'?ownerLabel:'模型伙伴'))+' · '+esc(v.generation_source==='dream_tide'?'自主消息 · '+(v.model_id||''):label)+' · '+esc(v.id||'')+' · '+esc(time(v.created_at))+'</small><p>'+esc(role==='assistant'?plainReplyText(v.content):v.content)+'</p>'+(v.attachments||[]).map(a=>{const m=attachments.get(conv.id+':'+a.id);if(m)return mediaHtml(m);warnings.push('聊天附件未匹配：'+a.id);return '<p>原件未归档：'+esc(a.name||a.id)+'</p>';}).join('')+(v.voice_ids||[]).map(id=>{const m=voices.get(conv.id+':'+id);if(m){renderedVoices.add(id);return mediaHtml(m);}warnings.push('聊天语音未匹配：'+id);return '<p>语音原件未归档：'+esc(id)+'</p>';}).join('')+(v.desk_slip?'<details><summary>历史桌面</summary><pre>'+esc(JSON.stringify(v.desk_slip))+'</pre></details>':'')+(v.usage||v.model_echo?'<details><summary>模型回波与用量</summary><pre>'+esc(JSON.stringify({usage:v.usage,model_echo:v.model_echo}))+'</pre></details>':'')+'</article>';
@@ -87,12 +103,12 @@ export async function writeOfflineV2(source,sink,{ownerLabel='屋主',device=nul
     const meta={format:'elementera-coast-offline-html',version:2,restore_supported:false,workspace:manifest.workspace,exported_at:manifest.exported_at,source_coverage:manifest.modules,excluded_modules:manifest.modules.filter(m=>m.coverage==='unavailable').map(m=>m.module),warnings:[...new Set(warnings)],media:[...byHash].map(([object_sha256,path])=>({object_sha256,path})),records:items.map(x=>({module:x.row.module,id:x.row.id,kind:x.kind,path:x.path,json:x.json,media:(byRecord.get(key(x))||[]).map(m=>m.path)}))};
     const nav=manifest.modules.map(m=>'<section><h2>'+esc(labels[m.module]||m.module)+'</h2><small>'+m.count+' 项 · '+esc(m.coverage)+'</small><ul>'+items.filter(x=>x.row.module===m.module&&(m.module!=='library'||x.kind==='library_books')).map(x=>'<li><a href="'+x.path+'">'+esc(title(x))+'</a></li>').join('')+'</ul></section>').join('');
     await text('data.json',JSON.stringify(meta));await text('manifest.json',JSON.stringify(meta));
-    await text('index.html',page('离线归档','<h1>离线海岸</h1><p>由已校验的 V2 记录生成 · 只读，不是恢复包。</p><p>'+esc(manifest.exported_at)+'</p><p>partial 表示源采集范围尚未声明完整；空记录与未采集不同。</p><p><a href="manifest.json">归档清单</a>'+(device?' · <a href="device.json">显示设置</a>':'')+'</p>'+meta.warnings.map(w=>'<p>'+esc(w)+'</p>').join('')+nav));
+    await text('index.html',page('离线归档','<h1>离线资料</h1><p>由已校验的 V2 记录生成 · 只读，不是恢复包。</p><p>'+esc(manifest.exported_at)+'</p><p>partial 表示源采集范围尚未声明完整；空记录与未采集不同。</p><p><a href="manifest.json">归档清单</a>'+(device?' · <a href="device.json">显示设置</a>':'')+'</p>'+meta.warnings.map(w=>'<p>'+esc(w)+'</p>').join('')+nav));
     await zip.finish();return {warnings:meta.warnings,mediaCount:byHash.size};
   }catch(e){await zip.abort().catch(()=>{});throw e;}
 }
 let active=false;
-export async function saveOfflineV2({applicationId,filename,ownerLabel,device,onProgress}){
+export async function saveOfflineV2({applicationId,filename,ownerLabel,device,onProgress,music,includeAudio}){
   if(active)throw Error('已有 HTML 导出正在进行。');active=true;
   let root,inputName,outputName,inputWriter,outputWriter,outputClosed=false;
   try{
@@ -100,9 +116,9 @@ export async function saveOfflineV2({applicationId,filename,ownerLabel,device,on
     if(!navigator.storage?.getDirectory)throw Error('当前浏览器不支持大文件临时存储，请使用 Native 导出。');
     root=await navigator.storage.getDirectory();inputName='coast-reading-source-'+crypto.randomUUID()+'.zip';
     const input=await root.getFileHandle(inputName,{create:true});inputWriter=await input.createWritable();
-    await collectArchiveV2({applicationId,onProgress,sink:{write:b=>inputWriter.write(b),close:()=>inputWriter.close(),abort:()=>inputWriter.abort()}});
+    await collectArchiveV2({applicationId,onProgress,music,includeAudio,sink:{write:b=>inputWriter.write(b),close:()=>inputWriter.close(),abort:()=>inputWriter.abort()}});
     inputWriter=null;
-    const source=await openArchiveV2(await input.getFile(),m=>archiveV2Transport.validateManifest(m));
+    const source=await openArchiveV2(await input.getFile(),m=>archiveV2Transport.validateManifest(remoteManifest(m)));
     let output=target;
     if(!output){outputName='coast-reading-output-'+crypto.randomUUID()+'.zip';output=await root.getFileHandle(outputName,{create:true});}
     outputWriter=await output.createWritable();

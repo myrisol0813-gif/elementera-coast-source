@@ -77,7 +77,7 @@ function shape(row) {
     turn_id: row.turn_id, message_id: row.message_id, source_id: row.source_id,
     role: row.role, excerpt: row.excerpt,
     paragraph_indices: JSON.parse(row.selections_json || '[]'),
-    notes: row.notes, display_name: row.display_name || '', created_at: row.created_at, updated_at: row.updated_at,
+    notes: row.notes, detached: row.owner_source === 'saved_materials', display_name: row.display_name || '', created_at: row.created_at, updated_at: row.updated_at,
   };
 }
 
@@ -97,7 +97,7 @@ export async function listTreasures(db, { kind = 'all', q = '', cursor = 0, conv
   const conversationId = conversation_id ? validId(conversation_id, 'conversation') : '';
   const turnId = turn_id ? validId(turn_id, 'turn') : '';
   const result = await db.prepare(
-    "SELECT t.*, labels.display_name AS display_name FROM coast_vault_treasures t JOIN conversations c ON c.id = t.conversation_id " +
+    "SELECT t.*, c.source AS owner_source, labels.display_name AS display_name FROM coast_vault_treasures t JOIN conversations c ON c.id = t.conversation_id " +
     "LEFT JOIN coast_vault_media_labels labels ON labels.source_key = t.source_key " +
     "WHERE c.user_id = 'owner' AND c.deleted_at IS NULL AND c.conversation_kind = 'chat' " +
     "AND (? = 'all' OR t.kind = ?) " +
@@ -142,13 +142,13 @@ export async function resolveTreasureSource(db, input = {}) {
       'SELECT conversation_id, turn_id, assistant_message_id, current_text, afterthoughts_json ' +
       'FROM conversation_soil_snapshots WHERE conversation_id = ? AND assistant_message_id = ?'
     ).bind(conversationId, sourceId).first();
-    if (!row) throw new TreasureError('source_not_found', '这一轮原位思维壤已不存在。', 404);
+    if (!row) throw new TreasureError('source_not_found', '这一轮原位整理纸条已不存在。', 404);
     let thoughts = [];
     try { thoughts = JSON.parse(row.afterthoughts_json || '[]'); } catch { /* invalid legacy layer */ }
     const sections = [row.current_text, ...(Array.isArray(thoughts) ? thoughts : [])]
       .flatMap(item => String(item || '').split(/\n\s*\n/))
       .map(item => item.trim()).filter(Boolean);
-    if (!sections.length) throw new TreasureError('source_empty', '这一层思维壤没有可珍藏的正文。', 409);
+    if (!sections.length) throw new TreasureError('source_empty', '这一层整理纸条没有可珍藏的正文。', 409);
     const selected = selectTreasureParagraphs(sections.join('\n\n'), input.paragraph_indices);
     excerpt = selected.excerpt;
     indices = selected.indices;
@@ -198,13 +198,14 @@ export async function saveTreasure(db,input={}){
   // read above and this write. Require the exact source binding at insertion.
   const autonomousImage=kind==='image'&&sourceId.startsWith('att_dream_');
   const autonomousVoice=kind==='audio'&&sourceId.startsWith('voice_dream_');
+  const live=" AND EXISTS(SELECT 1 FROM conversations WHERE id=? AND user_id='owner' AND deleted_at IS NULL)";
   const guard=autonomousImage?" WHERE EXISTS(SELECT 1 FROM chat_attachments WHERE id=? AND conversation_id=? AND turn_id IS ?)":autonomousVoice?" WHERE EXISTS(SELECT 1 FROM coast_voice_clips WHERE id=? AND conversation_id=? AND turn_id IS ? AND message_id IS ?)":" WHERE 1";
   const resultWrite=await db.prepare(
     'INSERT INTO coast_vault_treasures (id,source_key,kind,conversation_id,turn_id,message_id,source_id,role,excerpt,selections_json,notes,created_at,updated_at) ' +
-    'SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?'+guard+' ON CONFLICT(source_key) DO UPDATE SET ' +
+    'SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?'+guard+live+' ON CONFLICT(source_key) DO UPDATE SET ' +
     'turn_id = excluded.turn_id, message_id = excluded.message_id, role = excluded.role, excerpt = excluded.excerpt, selections_json = excluded.selections_json, notes = excluded.notes, updated_at = excluded.updated_at'
   ).bind(id, sourceKey, kind, conversationId, turnId, messageId, sourceId, role,
-    excerpt, JSON.stringify(indices), notes, now, now,...(autonomousImage?[sourceId,conversationId,turnId]:autonomousVoice?[sourceId,conversationId,turnId,messageId]:[])).run();
+    excerpt, JSON.stringify(indices), notes, now, now,...(autonomousImage?[sourceId,conversationId,turnId]:autonomousVoice?[sourceId,conversationId,turnId,messageId]:[]),conversationId).run();
   if(!resultWrite.meta?.changes)throw new TreasureError('source_changed','原件刚刚关联到正式消息，请刷新后重新收藏。',409);
   const result = await db.prepare('SELECT * FROM coast_vault_treasures WHERE source_key = ?').bind(sourceKey).first();
   return shape(result);

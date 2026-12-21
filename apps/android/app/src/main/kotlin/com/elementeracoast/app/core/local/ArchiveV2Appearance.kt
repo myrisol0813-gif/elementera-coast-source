@@ -12,7 +12,7 @@ internal object ArchiveV2Appearance {
     const val DEVICE_ID="device-basic-settings"
     private const val ROOT="wolf."
     private const val ABSENT="\u0000absent"
-    private val fields=setOf("themePreset","bubble","accent","fontMode","paperMode","cloudOutlineEnabled","readingWeight","messageSurfaceAlpha","chatBackgroundName","chatBackgroundDimAlpha","localFontName")
+    private val fields=setOf("themePreset","bubble","orbitPalette","orbitUserBubble","orbitAssistantBubble","accent","fontMode","paperMode","cloudOutlineEnabled","readingWeight","messageSurfaceAlpha","chatBackgroundName","chatBackgroundDimAlpha","localFontName")
     private val basicDefaults=mapOf("recentTurns" to "8","contextBudget" to "6000","outputLength" to "auto","maxOutputTokens" to "8000",
         "creativity" to "balanced","streamingEnabled" to "true","soilBudget" to "1800","seedCooldownTurns" to "2",
         "worldbookEnabled" to "true","worldbookLimit" to "3","memoryLimit" to "8","toolCallLimit" to "24",
@@ -56,7 +56,8 @@ internal object ArchiveV2Appearance {
                 "fontMode"->require(CoastFontMode.entries.any{it.name==s})
                 "paperMode"->require(CoastPaperMode.entries.any{it.name==s})
                 "readingWeight"->require(CoastReadingWeight.entries.any{it.name==s})
-                "bubble","accent"->require(s.isEmpty()||Regex("#[0-9a-fA-F]{6}").matches(s))
+                "orbitPalette"->require(OrbitPalette.entries.any{it.name==s})
+                "bubble","accent","orbitUserBubble","orbitAssistantBubble"->require(s.isEmpty()||Regex("#[0-9a-fA-F]{6}").matches(s))
                 "cloudOutlineEnabled"->require(s in setOf("true","false"))
                 "messageSurfaceAlpha"->require(s.toFloatOrNull()?.let{it in .55f..1f}==true)
                 "chatBackgroundDimAlpha"->require(s.toFloatOrNull()?.let{it in 0f.. .65f}==true)
@@ -95,7 +96,7 @@ internal object ArchiveV2Appearance {
     }
     fun read(m:ArchiveV2Manifest,stage:ArchiveV2Stage,selection:Set<String>):Snapshot?{
         if(MODULE !in selection)return null
-        val rows=m.records.filter{it.module==MODULE};require(rows.size<=1)
+        val rows=m.records.filter{it.module==MODULE&&it.id in setOf(ID,DEVICE_ID)};require(rows.size<=1)
         val r=rows.singleOrNull()?:return null
         require(r.dependencies.isEmpty())
         if(r.id==DEVICE_ID){
@@ -118,7 +119,7 @@ internal object ArchiveV2Appearance {
     }
     /** Read only the portable basic settings; never interpret an empty appearance as deletion. */
     fun readDeviceBasic(m:ArchiveV2Manifest,stage:ArchiveV2Stage):JsonObject? {
-        val rows=m.records.filter{it.module==MODULE}
+        val rows=m.records.filter{it.module==MODULE&&it.id in setOf(ID,DEVICE_ID)}
         require(rows.size<=1)
         val r=rows.singleOrNull()?:return null
         require(r.dependencies.isEmpty())

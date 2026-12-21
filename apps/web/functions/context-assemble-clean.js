@@ -169,7 +169,7 @@ function mergeModelReads(previous, next) {
 
 export async function assembleCleanContext(env, {
   surface, conversationId, roomId, visitorId, sourceTurnId = null, messages = [], lastUser, settings = {}, localDate = new Date().toISOString().slice(0, 10),
-  localDateTime = '', realityContext = null, realityAllowedFields = null, recentEntryIds = [], authScope = null, model = '', permission: requestedPermission, preview = false, baseSystemPrompt = '', exposeTools = true, exposeOpenRouterSearch = true, initialFurniture = [], crossWindow = null, groupDogtalk = undefined,
+  localDateTime = '', realityContext = null, realityAllowedFields = null, recentEntryIds = [], authScope = null, model = '', permission: requestedPermission, preview = false, baseSystemPrompt = '', exposeTools = true, exposeOpenRouterSearch = true, initialFurniture = [], crossWindow = null, groupDogtalk = undefined, recordsDevice = null,
 } = {}) {
   const permission = requestedPermission || (surface === 'mailbox_visitor' ? 'visitor' : 'owner');
   const access = roomAccess(surface, { permission, visitorId }); const request = requestSettings(settings);
@@ -182,6 +182,21 @@ export async function assembleCleanContext(env, {
     permission === 'owner' && conversationId ? readConversationState(env.COAST_CHAT_DB, conversationId) : Promise.resolve(null),
     ownerLongContext && conversationId && ['main_chat','landing'].includes(surface) ? projectContextForConversation(env.COAST_CHAT_DB,conversationId) : Promise.resolve(null),
   ]);
+  // A concurrent edit or deletion can invalidate the exact source even
+  // while a provider still owns its network lease.
+  if(recordsDevice){
+    const source=state=>{
+      const turn=state?.turns.find(t=>t.id===sourceTurnId);
+      const user=turn?.user.variants[turn.user.active];
+      return user&&!user.hidden?JSON.stringify([user.id,user.content,user.attachments]):null;
+    };
+    const sent=source(conversationState),dispatch=recordsDevice;
+    recordsDevice=sent?async(...args)=>{
+      if(source(await readConversationState(env.COAST_CHAT_DB,conversationId))!==sent)
+        throw Object.assign(Error('原轮次已变化，未向设备发出指令'),{type:'records_source_changed'});
+      return dispatch(...args);
+    }:null;
+  }
   const contextSettings = REALITY_CONTEXT_SURFACES.has(surface) ? (conversationState?.context_settings || {}) : {};
   const customInstructionsText = project?.instruction_mode==='project_only'?'':String(ownerCustomInstructions?.content ?? ''); const hasCustomInstructions = Boolean(customInstructionsText.trim());
   const userPortraitText = String(userPortrait?.body ?? '');
@@ -193,7 +208,7 @@ export async function assembleCleanContext(env, {
     ? normalizeCrossWindowRequest(crossWindow || {})
     : { mode: 'off', sources: [] };
   const independentWebEnabled = exposeTools && permission === 'owner' && WEB_SEARCH_SURFACES.has(surface) && crossWindowRequest.mode !== 'keyword' && env.COAST_INDEPENDENT_WEB_ENABLED === 'true' && Boolean(env.TAVILY_API_KEY?.trim());
-  const selection = exposeTools ? resolveToolSelection({ permission, surface, authScope, visitorId, env, dream_readback_enabled:contextSettings.dream_readback_enabled===true, independent_web_enabled: independentWebEnabled, cross_window_mode: crossWindowRequest.mode, global_excerpt_write_enabled: globalExcerpt?.write_enabled === true, user_portrait_write_enabled: userPortrait?.write_enabled === true && isThinkingSoilEnabled(papers.soil) }) : { backendTools: [], modelVisibleToolRecords: [], modelVisibleTools: [] };
+  const selection = exposeTools ? resolveToolSelection({ permission, surface, recordsDevice, authScope, visitorId, env, dream_readback_enabled:contextSettings.dream_readback_enabled===true, independent_web_enabled: independentWebEnabled, cross_window_mode: crossWindowRequest.mode, global_excerpt_write_enabled: globalExcerpt?.write_enabled === true, user_portrait_write_enabled: userPortrait?.write_enabled === true && isThinkingSoilEnabled(papers.soil) }) : { backendTools: [], modelVisibleToolRecords: [], modelVisibleTools: [] };
   const webSearchEnabled = Boolean(!independentWebEnabled && exposeTools && exposeOpenRouterSearch && permission === 'owner' && WEB_SEARCH_SURFACES.has(surface)
     && crossWindowRequest.mode !== 'keyword');
   const modelVisibleToolRecords = webSearchEnabled
@@ -267,7 +282,7 @@ export async function assembleCleanContext(env, {
     const name = String(toolCall?.function?.name || '').trim();
     try {
       const result = await executeModelTool(env.COAST_CHAT_DB, toolCall, {
-        env, permission, surface, visitorId, room_scope: roomId || surface, authScope, actor: surface === 'official_mcp' ? 'official_mcp' : 'api_model_partner',
+        env, permission, surface, recordsDevice, visitorId, room_scope: roomId || surface, authScope, actor: surface === 'official_mcp' ? 'official_mcp' : 'api_model_partner',
         conversation_id: conversationId, source_turn_id: sourceTurnId, local_date: localDate, model_label: model, user_query: query,
         dream_readback_enabled:contextSettings.dream_readback_enabled===true,
         independent_web_enabled: independentWebEnabled,

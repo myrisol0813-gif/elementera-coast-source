@@ -33,6 +33,7 @@ interface MemoryRepository {
     suspend fun confirmUserPortraitCandidate(id: String, editedBody: String? = null)
     suspend fun discardUserPortraitCandidate(id: String)
     suspend fun refreshGlobalExcerpt()
+    suspend fun restoreGlobalExcerpt(revision:Int,expectedRevision:Int)
     suspend fun setGlobalExcerptWriteEnabled(enabled: Boolean)
     suspend fun clearGlobalExcerpt(expectedRevision: Int)
     suspend fun confirmGlobalExcerptCandidate(id: String, editedBody: String? = null)
@@ -180,6 +181,7 @@ class DefaultMemoryRepository(
         mutableSnapshot.value = mutableSnapshot.value.copy(globalExcerpt = toGlobalExcerpt(response))
     }
 
+    override suspend fun restoreGlobalExcerpt(revision:Int,expectedRevision:Int){remote.restoreGlobalExcerpt(revision,expectedRevision);refreshGlobalExcerpt()}
     override suspend fun setGlobalExcerptWriteEnabled(enabled: Boolean) {
         remote.setGlobalExcerptWriteEnabled(enabled)
         refreshGlobalExcerpt()
@@ -343,6 +345,7 @@ class DefaultMemoryRepository(
             writeGuidance = response.excerpt.writeGuidance,
             body = response.excerpt.body,
             writeEnabled = response.excerpt.writeEnabled,
+            writeMode=response.excerpt.writeMode?:if(response.excerpt.writeEnabled)"candidate" else "read_only",
             revision = response.excerpt.revision,
             createdAt = response.excerpt.createdAt,
             updatedAt = response.excerpt.updatedAt,
@@ -358,7 +361,9 @@ class DefaultMemoryRepository(
             sourceConversationId = value.sourceConversationId,
             sourceMessageId = value.sourceMessageId,
             sourceModel = value.sourceModel,
-            createdAt = value.createdAt
+            createdAt = value.createdAt,
+            baseRevision = value.baseRevision,
+            sourceTarget=value.sourceTarget?.let{com.elementeracoast.app.core.model.ChatSearchHit.fromJson(it)},evidenceNoteIds=value.evidenceNoteIds
         )
 
         fun toGlobalExcerptRevision(value: RemoteGlobalExcerptRevision) = GlobalExcerptRevision(
@@ -371,7 +376,9 @@ class DefaultMemoryRepository(
             modelReason = value.modelReason,
             confirmationMode = value.confirmationMode,
             operator = value.operator,
-            createdAt = value.createdAt
+            createdAt = value.createdAt,
+            sourceModel = value.sourceModel,
+            sourceTarget=value.sourceTarget?.let{com.elementeracoast.app.core.model.ChatSearchHit.fromJson(it)},evidenceNoteIds=value.evidenceNoteIds
         )
 
         fun toInstructions(value: RemoteCustomInstructions) = CustomInstructions(

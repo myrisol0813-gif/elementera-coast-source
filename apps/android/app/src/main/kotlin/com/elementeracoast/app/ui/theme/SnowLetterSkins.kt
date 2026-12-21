@@ -81,6 +81,19 @@ fun SnowLetterSurface(
     }
 
     val surfaceModifier = when {
+        appearance.preset == CoastThemePreset.Orbit && isMessageSurface ->
+            Modifier.orbitMessageFrame(orbitMessageFill(role, appearance), assistant = role == SnowLetterSurfaceRole.AssistantBubble)
+        appearance.preset == CoastThemePreset.Orbit && role == SnowLetterSurfaceRole.StatusCard ->
+            Modifier.orbitSolidPlate(fallbackColor, radius = 10.dp, depth = 3.dp)
+        appearance.preset == CoastThemePreset.Orbit && role == SnowLetterSurfaceRole.DogtalkCard ->
+            Modifier.orbitSolidPlate(fallbackColor, radius = 10.dp, depth = 3.dp)
+        appearance.preset == CoastThemePreset.Orbit && role == SnowLetterSurfaceRole.DogtalkField ->
+            Modifier.orbitPanel(inset = true)
+        appearance.preset == CoastThemePreset.Orbit && role == SnowLetterSurfaceRole.ComposerField -> Modifier.orbitPanel(inset = true)
+        appearance.preset == CoastThemePreset.Orbit && role == SnowLetterSurfaceRole.ComposerButton -> {
+            if (fallbackColor == MaterialTheme.colorScheme.surfaceVariant) Modifier.orbitPanel()
+            else Modifier.orbitPanel(keyColor = fallbackColor)
+        }
         appearance.preset == CoastThemePreset.CreamPaper -> {
             val shape = when (role) {
                 SnowLetterSurfaceRole.AssistantBubble,

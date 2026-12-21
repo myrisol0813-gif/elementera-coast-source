@@ -1,6 +1,6 @@
 import { assertHistoryCapacity } from './chat-history-capacity.js';
 import { fetchModelCatalog } from './models/model-catalog.js';
-import {canUseReplyMedia,replyMediaGuard} from './reply-media-guard.js';
+import {canUseReplyMedia,replyMediaGuard,mediaBranchKey} from './reply-media-guard.js';
 import { ModelRequestError } from './models/model-validation.js';
 import { discoverImageModels, generateIndependentImage, prepareGeneratedImageReadback } from './independent-image.js';
 import { ensureChatSchema, getConversation, normalizeState, readConversationState, readVersionedHistory, readProfile, sanitizeId } from './chat-store.js';
@@ -193,15 +193,16 @@ export async function uploadChatAttachment(db, conversationId, file) {
   // batch must not leave a row that appears to be a completed upload.
   const statements=[db.prepare(`INSERT INTO chat_attachments
     (id, conversation_id, turn_id, kind, name, mime, size, data, created_at, updated_at)
-    VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`).bind(
-    id,targetConversationId,kindForMime(mime),name,mime,size,new Uint8Array(),timestamp,timestamp)];
+    SELECT ?, ?, NULL, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS(SELECT 1 FROM conversations WHERE id=? AND user_id='owner' AND deleted_at IS NULL AND source!='saved_materials')`).bind(
+    id,targetConversationId,kindForMime(mime),name,mime,size,new Uint8Array(),timestamp,timestamp,targetConversationId)];
   for(let offset=0,index=0;offset<original.length;offset+=ATTACHMENT_CHUNK_BYTES,index++){
-    statements.push(db.prepare('INSERT INTO chat_attachment_chunks (attachment_id, chunk_index, data) VALUES (?, ?, ?)')
-      .bind(id,index,original.slice(offset,offset+ATTACHMENT_CHUNK_BYTES)));
+    statements.push(db.prepare('INSERT INTO chat_attachment_chunks (attachment_id, chunk_index, data) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM chat_attachments WHERE id=?)')
+      .bind(id,index,original.slice(offset,offset+ATTACHMENT_CHUNK_BYTES),id));
   }
-  statements.push(await attachmentIntegrityInsert(db,id,original,{state:'staging'}));
+  statements.push(await attachmentIntegrityInsert(db,id,original,{state:'staging',guard:'EXISTS(SELECT 1 FROM chat_attachments WHERE id=?)',args:[id]}));
   try {
-    await db.batch(statements);
+    const result=await db.batch(statements);
+    if(result[0]?.meta?.changes!==1)throw new ChatAttachmentError('attachment_source_deleted','原窗口已删除，未保存附件。',409);
     const saved=await readAttachmentRecord(db,targetConversationId,id,{allowStaging:true});
     const readback=bytes(saved.data);
     if(readback.length!==original.length||readback.some((value,index)=>value!==original[index]))
@@ -318,10 +319,17 @@ export async function deleteChatAttachment(db, conversationId, attachmentId) {
   if (existing.turn_id || id.startsWith('att_dream_')) {
     throw new ChatAttachmentError('attachment_already_sent', '已经随消息发送的附件不能从待发送区删除。', 409);
   }
-  const guard='EXISTS (SELECT 1 FROM chat_attachments WHERE id=? AND conversation_id=? AND turn_id IS NULL)';
+  const {ensureTreasureSchema}=await import('./coast-vault-treasures.js');
+  const {ensureStickerLibrarySchema}=await import('./sticker-library.js');
+  await ensureTreasureSchema(db);await ensureStickerLibrarySchema(db);
+  const unused=`SELECT a.id FROM chat_attachments a WHERE a.id=? AND a.conversation_id=? AND a.turn_id IS NULL
+    AND NOT EXISTS(SELECT 1 FROM coast_vault_treasures WHERE source_id=a.id AND kind IN ('image','file'))
+    AND NOT EXISTS(SELECT 1 FROM coast_sticker_library WHERE attachment_id=a.id)
+    AND NOT EXISTS(SELECT 1 FROM conversation_states h, json_tree(h.state_json,'$.turns') j
+      WHERE h.conversation_id=a.conversation_id AND j.key='id' AND j.atom=a.id)`;
   const results=await db.batch([
-    db.prepare('DELETE FROM chat_attachment_chunks WHERE attachment_id=? AND '+guard).bind(id,id,targetConversationId),
-    db.prepare('DELETE FROM chat_attachments WHERE id=? AND conversation_id=? AND turn_id IS NULL').bind(id,targetConversationId),
+    db.prepare('DELETE FROM chat_attachment_chunks WHERE attachment_id IN ('+unused+')').bind(id,targetConversationId),
+    db.prepare('DELETE FROM chat_attachments WHERE id IN ('+unused+')').bind(id,targetConversationId),
   ]);
   if(results[1]?.meta?.changes!==1)throw new ChatAttachmentError('attachment_state_changed','附件状态发生变化，未确认移除。',409);
   return { deleted: true };
@@ -519,7 +527,7 @@ export function attachmentReceiptOnFailure(receipt, error) {
  * trusted current turn, and return its exact future assistant-variant reference.
  * This is not a public upload endpoint. Caller must reserve/commit the
  * assistant variant and handle cancellation/failure before exposing the tool. */
-export async function saveGeneratedImageOriginal(db,{conversationId,turnId,messageId,generated,visionSupported=null,reservedUserId=null,modelTool=false,sequenceId=null}={}){
+export async function saveGeneratedImageOriginal(db,{conversationId,turnId,messageId,generated,visionSupported=null,reservedUserId=null,modelTool=false,sequenceId=null,singleClaim=null}={}){
   const valid=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(v);
   if(![conversationId,turnId,messageId].every(valid))throw new ChatAttachmentError('generated_source_invalid','生成图像缺少确定的回复版本。');
   const conv=await getConversation(db,conversationId);
@@ -554,7 +562,7 @@ export async function saveGeneratedImageOriginal(db,{conversationId,turnId,messa
     next.updated_at=iso(stamp);
     const expected=snap.state_json,encoded=assertHistoryCapacity(JSON.stringify(normalizeState(next)));
     // All writes share the same CAS guard, and the batch rolls back on any SQL error.
-    const cap=replyMediaGuard({conversationId,turnId,userId:reservedUserId,messageId,sequenceId});
+    const cap=replyMediaGuard({conversationId,turnId,userId:reservedUserId,messageId,sequenceId,singleClaim});
     const guard='EXISTS (SELECT 1 FROM conversation_states s JOIN conversations c ON c.id=s.conversation_id WHERE s.conversation_id=? AND s.state_json=? AND c.deleted_at IS NULL) AND '+cap.sql;
     const guarded=[db.prepare('INSERT INTO chat_attachments (id,conversation_id,turn_id,kind,name,mime,size,data,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE '+guard).bind(id,conversationId,turnId,'image',name,generated.mime,generated.bytes.length,new Uint8Array(),stamp,stamp,conversationId,expected,...cap.args)];
     for(let i=0;i<generated.bytes.length;i+=ATTACHMENT_CHUNK_BYTES)guarded.push(db.prepare('INSERT INTO chat_attachment_chunks (attachment_id,chunk_index,data) SELECT ?,?,? WHERE '+guard).bind(id,Math.floor(i/ATTACHMENT_CHUNK_BYTES),generated.bytes.slice(i,i+ATTACHMENT_CHUNK_BYTES),conversationId,expected,...cap.args));
@@ -573,7 +581,7 @@ export async function saveGeneratedImageOriginal(db,{conversationId,turnId,messa
 /** User-triggered independent image request, disabled unless explicitly
  * configured. Reserve an exact reply before any network call. A repeated
  * message ID never initiates a second provider request. */
-export async function runManualImageGeneration(env,input,{generate=generateIndependentImage,discover=discoverImageModels,modelTool=false,visionSupported=null,onSaved=null,expectedModel=null,sequenceId=null}={}){
+export async function runManualImageGeneration(env,input,{generate=generateIndependentImage,discover=discoverImageModels,modelTool=false,visionSupported=null,onSaved=null,expectedModel=null,sequenceId=null,singleClaim=null,signal=null,lazyBranch=null,replyModel=null}={}){
   const fail=(type,message,status=400)=>{throw new ChatAttachmentError(type,message,status);};
   const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(v);
   const allowed=['conversation_id','turn_id','user_variant_id','message_id','prompt'];
@@ -585,7 +593,7 @@ export async function runManualImageGeneration(env,input,{generate=generateIndep
   const model=profile.current_image_model.trim(),key=String(env.OPENROUTER_API_KEY||'').trim();
   if(!key||! /^[a-z0-9][a-z0-9_.-]{0,79}\/[a-z0-9][a-z0-9_.-]{0,119}(?::free)?$/i.test(model))fail('image_not_configured','请在模型箱选择生图模型，并配置 OpenRouter API Key。',503);
   const conv=await getConversation(db,cid);
-  const capability={conversationId:cid,turnId:tid,userId:uid,messageId:mid,sequenceId};
+  const capability={conversationId:cid,turnId:tid,userId:uid,messageId:mid,sequenceId,singleClaim};
   if(!await canUseReplyMedia(db,capability))fail('reply_run_active','当前媒体请求不属于已领取的回复任务。',409);
   if(!['main','radio'].includes(conv.room_type))fail('generated_surface_invalid','该窗口不允许生成图像。',403);
   await readConversationState(db,cid); // recover expired reservations without calling the provider
@@ -599,16 +607,18 @@ export async function runManualImageGeneration(env,input,{generate=generateIndep
   const existing=state.turns.flatMap(t=>[...t.user.variants,...Object.values(t.assistant.variantsByUserVariant).flat()]);
   const branch=turn.assistant.variantsByUserVariant[String(index)]||[];
   const target=branch.find(v=>v.id===mid);
-  if(existing.some(v=>v.finish_reason==='image_pending')|| (modelTool ? (!target||target.hidden||!['image_tool_ready','sticker_saved'].includes(target.finish_reason)||target.attachments?.some(a=>!a.sticker_delivery)||target.attachments?.length>=12||existing.filter(v=>v.id===mid).length!==1) : existing.some(v=>v.id===mid)))fail('image_already_reserved','已有生成任务或此请求已使用；不会再次生成。',409);
-  if(!modelTool&&branch.length>=20)fail('image_branch_full','当前回复版本已满。',409);
+  const lazy=modelTool&&!target&&lazyBranch!==null&&mediaBranchKey(turn,mid)===lazyBranch&&!existing.some(v=>v.id===mid);
+  if(existing.some(v=>v.finish_reason==='image_pending')|| (modelTool ? (!lazy&&(!target||target.hidden||!['image_tool_ready','sticker_saved'].includes(target.finish_reason)||target.attachments?.some(a=>!a.sticker_delivery)||target.attachments?.length>=12||existing.filter(v=>v.id===mid).length!==1)) : existing.some(v=>v.id===mid)))fail('image_already_reserved','已有生成任务或此请求已使用；不会再次生成。',409);
+  if((!modelTool||lazy)&&branch.length>=20)fail('image_branch_full','当前回复版本已满。',409);
   let catalog;
   try{catalog=await discover(fetch,key);}catch{fail('image_catalog_unavailable','无法核验生图模型目录，未发起生成。',502);}
   if(!catalog.some(m=>m.id===model))fail('image_model_unavailable','所选模型不在独立生图 API 目录中，未发起生成。',409);
   if((await readProfile(db)).current_image_model!==model)fail('image_model_changed','生成模型选择已变化，请重新发起。',409);
   const stamp=nowMs();
-  if(modelTool){target.finish_reason='image_pending';target.created_at=iso(stamp);}
+  if(signal?.aborted)fail('cancelled','本轮已取消。',409);
+  if(modelTool&&!lazy){target.finish_reason='image_pending';target.created_at=iso(stamp);}
   else {
-    branch.push({id:mid,content:'',created_at:iso(stamp),model_id:model,finish_reason:'image_pending',generation_source:'chat'});
+    branch.push({id:mid,content:'',created_at:iso(stamp),model_id:lazy?(replyModel||model):model,finish_reason:'image_pending',generation_source:'chat'});
     turn.assistant.variantsByUserVariant[String(index)]=branch;
     turn.assistant.activeByUserVariant[String(index)]=branch.length-1;
   }
@@ -618,7 +628,8 @@ export async function runManualImageGeneration(env,input,{generate=generateIndep
   if(reserved.meta?.changes!==1)fail('image_state_changed','聊天已变化，未发起生成。',409);
   try{
     const generated=await generate({key,model,allowPaid:true},{prompt:prompt.trim()});
-    const result=await saveGeneratedImageOriginal(db,{conversationId:cid,turnId:tid,messageId:mid,generated,visionSupported,reservedUserId:uid,modelTool,sequenceId});
+    if(signal?.aborted)fail('cancelled','本轮已取消，未保存迟到图像。',409);
+    const result=await saveGeneratedImageOriginal(db,{conversationId:cid,turnId:tid,messageId:mid,generated,visionSupported,reservedUserId:uid,modelTool,sequenceId,singleClaim});
     if(onSaved)onSaved(result);
     return {ok:true,attachment:result.attachment,readback:result.readback.receipt,history:{...await readVersionedHistory(db,cid),conversation_id:cid}};
   }catch(error){

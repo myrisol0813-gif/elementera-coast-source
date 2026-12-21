@@ -28,7 +28,8 @@ fun MemoryLanding(
     onActionLogged: (String, String, String) -> Unit,
     onSnackbar: (String) -> Unit,
     guideTarget: String? = null,
-    onGuideConsumed: () -> Unit = {}
+    onGuideConsumed: () -> Unit = {},
+    onOpenSource:(com.elementeracoast.app.core.model.ChatSearchHit)->Unit={},
 ) {
     var tab by remember { mutableStateOf(MemoryTab.Memory) }
     var pendingCreate by remember { mutableStateOf<MemoryTab?>(null) }
@@ -43,7 +44,7 @@ fun MemoryLanding(
                 "memory" -> MemoryTab.Memory
                 "seeds" -> MemoryTab.Seed
                 "userPortrait" -> MemoryTab.UserPortrait
-                "selfPortrait" -> MemoryTab.GlobalExcerpt
+                "selfPortrait" -> MemoryTab.SelfPortrait
                 "worldbook" -> MemoryTab.Worldbook
                 "instructions" -> MemoryTab.Instructions
                 else -> return@LaunchedEffect
@@ -90,13 +91,13 @@ fun MemoryLanding(
         MemoryTab.Memory -> "记忆库 · 已经确认的长期纸条"
         MemoryTab.Seed -> "种子库 · 可继续生长的意象与灵感"
         MemoryTab.UserPortrait -> "用户画像 · 模型如何长期认识当前用户"
-        MemoryTab.GlobalExcerpt -> "自我画像 · 模型如何长期认识自己"
+        MemoryTab.SelfPortrait -> "自我画像 · 模型如何长期认识自己"
         MemoryTab.Worldbook -> "世界书 · 设定与关键词"
         MemoryTab.Instructions -> "自定义指令 · 长期参考背景与要求"
     }
     val action = when (tab) {
         MemoryTab.Memory, MemoryTab.Seed, MemoryTab.Worldbook -> "新增"
-        MemoryTab.UserPortrait, MemoryTab.GlobalExcerpt, MemoryTab.Instructions -> null
+        MemoryTab.UserPortrait, MemoryTab.SelfPortrait, MemoryTab.Instructions -> null
     }
     val consumeCreate: () -> Unit = { if (pendingCreate == tab) pendingCreate = null }
     val selectTab: (MemoryTab) -> Unit = { next ->
@@ -111,7 +112,7 @@ fun MemoryLanding(
                 MemoryTab.Memory -> FeatureGuides.memory
                 MemoryTab.Seed -> FeatureGuides.seeds
                 MemoryTab.UserPortrait -> FeatureGuides.userPortrait
-                MemoryTab.GlobalExcerpt -> FeatureGuides.selfPortrait
+                MemoryTab.SelfPortrait -> FeatureGuides.selfPortrait
                 MemoryTab.Worldbook -> FeatureGuides.worldbook
                 MemoryTab.Instructions -> FeatureGuides.instructions
             },
@@ -166,9 +167,9 @@ fun MemoryLanding(
                         onSnackbar = onSnackbar
                     )
                 }
-                MemoryTab.GlobalExcerpt -> Column(Modifier.fillMaxSize()) {
+                MemoryTab.SelfPortrait -> Column(Modifier.fillMaxSize()) {
                     MemoryTabs(tab, selectTab)
-                    GlobalExcerptScreen(repository = repository, onSnackbar = onSnackbar)
+                    SelfPortraitScreen(repository = repository, onSnackbar = onSnackbar,onOpenSource=onOpenSource)
                 }
                 MemoryTab.Instructions -> Column(Modifier.fillMaxSize()) {
                     MemoryTabs(tab, selectTab)
@@ -180,11 +181,14 @@ fun MemoryLanding(
     }
 }
 
-internal fun memoryLandingItems(): List<MemoryLandingItem> = listOf(
-    MemoryLandingItem("记忆库", "已经确认的长期纸条"),
-    MemoryLandingItem("种子库", "未完成但有生长性的意象"),
-    MemoryLandingItem("用户画像", "模型如何长期认识当前用户"),
-    MemoryLandingItem("自我画像", "模型如何长期认识自己"),
-    MemoryLandingItem("世界书", "词典"),
-    MemoryLandingItem("自定义指令", "独立的单份 active 文档")
-)
+internal fun memoryLandingItems(): List<MemoryLandingItem> =
+    memoryTabRows().flatten().map { tab ->
+        MemoryLandingItem(tab.title,when(tab){
+            MemoryTab.Memory -> "已经确认的长期纸条"
+            MemoryTab.Seed -> "未完成但有生长性的意象"
+            MemoryTab.UserPortrait -> "你如何认识用户"
+            MemoryTab.SelfPortrait -> "你如何认识自己"
+            MemoryTab.Worldbook -> "词典"
+            MemoryTab.Instructions -> "独立的单份 active 文档"
+        })
+    }

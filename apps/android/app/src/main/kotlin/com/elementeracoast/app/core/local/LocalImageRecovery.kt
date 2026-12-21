@@ -16,7 +16,7 @@ internal object LocalImageRecovery {
                     val saved=v.attachments.any{it.imageGeneration?.messageId==v.id||it.stickerDelivery?.messageId==v.id}
                     val waiting=v.finishReason in setOf("image_tool_ready","sticker_tool_ready")
                     val sticker=v.finishReason?.startsWith("sticker_")==true
-                    v.copy(content=if(waiting&&!saved)""else v.content,finishReason=if(saved) { if(sticker)"sticker_saved_interrupted" else "image_saved_interrupted" }else if(waiting)"cancelled"else "image_failed",
+                    v.copy(finishReason=if(saved) { if(sticker)"sticker_saved_interrupted" else "image_saved_interrupted" }else if(waiting)"cancelled"else "image_failed",
                         errorDetail=if(saved)"图片已保存，后续文字未完成。"else if(waiting) {if(sticker)"回复已中断，未发送表情包。" else "回复已中断，未确认发起绘图。"}else "绘图结果未确认；原件未收到或保存未完成，供应商可能已计费。不会自动重试。")
                 }
             }

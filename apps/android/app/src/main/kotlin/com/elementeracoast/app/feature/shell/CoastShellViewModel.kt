@@ -100,6 +100,7 @@ class CoastShellViewModel(
             if(value!=null){val lease=generationRun?.localLease;value.invokeOnCompletion{lease?.close()}}
         }
     private class GenerationRun(var ownerId: String) {
+        var playback:com.elementeracoast.app.core.remote.RemotePlayback?=null
         var lease: AutoCloseable? = null
         var localLease: AutoCloseable? = null
         var preparing = true
@@ -115,21 +116,22 @@ class CoastShellViewModel(
         val streaming = visible && run?.streaming == true
         return state.copy(
             isStreaming = streaming,
-            isFinalizing = run != null && !streaming,
+            isFinalizing = (run != null && !streaming) || historyWrites > 0,
             backgroundGeneration = run != null && !visible,
             streamingMessageId = if (streaming) run?.messageId else null,
-            streamingVariantIndex = null
+            streamingVariantIndex = null,
         )
     }
 
     private fun beginGeneration(ownerId: String):Boolean {
-        if(generationRun!=null||historyWrites>0||recoveryBlocked(ownerId))return false
+        if(generationRun!=null||historyWrites>0)return false
         val localLease=if(localMode)com.elementeracoast.app.core.local.LocalDreamRuntime.acquire() else null
         if(localMode&&localLease==null){showPlaceholder("本机正在自主唤醒；请稍后再发送，或在对应窗口撤回唤醒授权。");return false}
         historyJob?.cancel()
         val run = GenerationRun(ownerId).also{it.localLease=localLease}
+        if(_state.value.contextSettings.has("playback"))run.playback=com.elementeracoast.app.feature.records.LivePlayback.read?.invoke()
         generationRun = run
-        _state.update { generationUi(it.copy(historyLoading = false)) }
+        _state.update { generationUi(it.copy(historyLoading = false, searchReturnFocus = null)) }
         run.lease = foregroundLease?.invoke({ if (generationRun === run) generationJob?.cancel() }, {
             if (generationRun === run) showPlaceholder("系统后台保护不可用；本轮仍可在应用内继续，切出应用可能中断。")
         })
@@ -161,7 +163,7 @@ class CoastShellViewModel(
         val api=backend.dreamApi?:return
         val cid=_state.value.activeConversationId
         fun idle()=_state.value.authenticated&&_state.value.activeConversationId==cid&&_state.value.activeFeature==null&&_state.value.activeRoomType==RoomType.Main&&pendingSearchHit==null&&!_state.value.historyLoading&&!_state.value.attachmentUploading&&historyJob?.isActive!=true&&generationRun==null&&historyWrites==0
-        if(cid.isBlank()||!idle()||recoveryBlocked(cid))return
+        if(cid.isBlank()||!idle())return
         val shown=visibleWakeIds[cid]?:return
         val fence=wakeRefreshFence
         val prior=backend.chat.cachedHistory(cid)
@@ -299,6 +301,31 @@ class CoastShellViewModel(
 
     fun selectConversation(id: String) = selectConversationInternal(id, null)
 
+    /** Leave a source preview without changing the canonical active branch. */
+    fun finishSearchPreview() {
+        val state=_state.value
+        val focus=state.searchFocus?:return
+        if(state.historyLoading)return
+        val history=backend.chat.cachedHistory(state.activeConversationId)?:run{
+            showPlaceholder("原窗口尚未载入，暂不能结束预览。")
+            return
+        }
+        val hit=pendingSearchHit?.takeIf{it.conversationId==state.activeConversationId&&it.messageId==focus.messageId}
+        val messages=ChatSyncMapper.toUi(history)
+        // The real active variant of the same turn is a presentation anchor,
+        // not a stored branch selection. Publish canonical messages and exit atomically.
+        val target=hit?.let{h->messages.firstOrNull{it.turnId==h.turnId&&it.role==h.role}}
+        val returnFocus=target?.remoteVariantId?.takeIf{it.isNotBlank()}?.let{ChatSearchFocus(state.activeConversationId,it,++searchNavigationId)}
+        pendingSearchHit=null
+        wakeRefreshFence++
+        visibleWakeIds[state.activeConversationId]=wakeTurns(history).map{it.id}.toSet()
+        _state.update{current->
+            if(current.activeConversationId!=state.activeConversationId||current.searchFocus!=focus)current
+            else current.copy(searchFocus=null,searchReturnFocus=returnFocus,messages=messages,
+                onlineHistoryWarning=onlineHistoryWarning(history),contextSettings=history.contextSettings.normalized())
+        }
+    }
+
     fun openSearchHit(hit: ChatSearchHit) {
         if (hit.kind == "conversation") {
             selectConversation(hit.conversationId)
@@ -383,7 +410,11 @@ class CoastShellViewModel(
         viewModelScope.launch(workDispatcher) {
             try {
                 backend.conversations.delete(id)
-                try { persistence.remove(composerDraftKey(id, target.roomType)) }
+                try {
+                    backend.chat.clearPendingHistory(id,backend.chat.pendingHistory(id).map{it.ticket}.toSet())
+                    exportedRecovery.remove(id)
+                    persistence.remove(composerDraftKey(id, target.roomType))
+                }
                 catch (_: Exception) { _state.update { it.copy(snackbarMessage = "窗口已删除，但未能清除本机输入草稿。") } }
                 val remaining = _state.value.conversations.filterNot { it.id == id }
                 _state.update { it.copy(conversations = remaining, backendOffline = false) }
@@ -696,7 +727,7 @@ class CoastShellViewModel(
         if(generationJob?.isActive==true||generationRun!=null||current.isStreaming||current.isFinalizing||current.attachmentUploading||current.historyLoading)return
         if(prompt.length !in 1..4000){showPlaceholder("请输入1—4000字符的绘图提示。");return}
         if(current.currentImageModel.isBlank()){showPlaceholder("请先在模型箱选择生图模型。");return}
-        if(current.activeRoomType==RoomType.Lighthouse){showPlaceholder("灯塔窗口不支持生图。");return}
+        if(current.activeRoomType==RoomType.Lighthouse){showPlaceholder("MCP 对话区窗口不支持生图。");return}
         if(current.pendingAttachments.isNotEmpty()){showPlaceholder("手动生图暂不接收参考图或文件，请先移除待发送附件。");return}
         if(current.searchFocus!=null){showPlaceholder("请先结束旧版本预览。");return}
         if(!beginGeneration(current.activeConversationId))return
@@ -731,7 +762,10 @@ class CoastShellViewModel(
         }
     }
 
-    fun sendMessage(text: String) {
+    fun sendMessage(text: String)=sendOrdinaryMessage(text)
+    fun sendMessageWithInput(text:String,seconds:(()->Int?)?)=sendOrdinaryMessage(text,seconds)
+
+    private fun sendOrdinaryMessage(text: String,inputSeconds:(()->Int?)?=null) {
         if (tourBlocksCloudAction()) return
         val clean = text.trim()
         val pendingAttachments = _state.value.pendingAttachments
@@ -741,8 +775,9 @@ class CoastShellViewModel(
             return
         }
         pendingSearchHit = null
-        _state.update { it.copy(searchFocus = null) }
+        _state.update { it.copy(searchFocus = null, searchReturnFocus = null) }
         val submittedModel = _state.value.currentModel
+        val submittedCid=_state.value.activeConversationId
         if(!beginGeneration(_state.value.activeConversationId))return
         val submittedCrossWindow = consumeCrossWindowRequest()
         generationJob = viewModelScope.launch(workDispatcher) {
@@ -759,11 +794,31 @@ class CoastShellViewModel(
                     showPlaceholder("在线窗口预计剩余容量不足，本条未发送；请保留原记录并换新窗口。")
                     return@launch
                 }
-                backend.chat.cacheHistory(conversationId, appended.history)
                 showHistory(conversationId, appended.history)
 
+                fun acceptSubmittedInput() {
+                    clearAcceptedDraft(conversationId,conversation.roomType,text)
+                    val acceptedIds=pendingAttachments.map{it.id}.toSet()
+                    _state.update { current ->
+                        if(current.activeConversationId==conversationId)
+                            current.copy(pendingAttachments=current.pendingAttachments.filterNot{it.id in acceptedIds})
+                        else current
+                    }
+                }
                 val persistedUser = try {
-                    backend.chat.persistHistory(conversationId, appended.history)
+                    backend.chat.persistHistory(conversationId, appended.history).also {
+                        if(!ChatSyncMapper.confirmsUserWrite(appended,it))throw CoastApiException(
+                            CoastApiErrorKind.Request,"history_receipt_mismatch","未确认本轮用户消息保存结果，请检查原窗口。",409)
+                    }
+                } catch (error: CancellationException) {
+                    withContext(NonCancellable) {
+                        val fresh=runCatching{backend.chat.loadHistory(conversationId)}.getOrNull()
+                        if(fresh!=null){
+                            if(ChatSyncMapper.confirmsUserWrite(appended,fresh))acceptSubmittedInput()
+                            showHistory(conversationId,fresh)
+                        }
+                    }
+                    throw error
                 } catch (error: CoastApiException) {
                     val failed = backend.chat.failedHistory(
                         appended.history,
@@ -771,14 +826,14 @@ class CoastShellViewModel(
                         submittedModel,
                         error
                     )
-                    backend.chat.cacheHistory(conversationId, failed)
-                    showHistory(conversationId, failed)
+                    val fresh=runCatching{backend.chat.loadHistory(conversationId)}.getOrNull()
+                    if(fresh!=null&&ChatSyncMapper.confirmsUserWrite(appended,fresh))acceptSubmittedInput()
+                    showHistory(conversationId,fresh?:failed)
                     handleBackendError(error, "消息发送失败", keepAuthenticatedOnNetworkError = true)
                     return@launch
                 }
 
-                clearAcceptedDraft(conversationId, conversation.roomType, text)
-                _state.update { it.copy(pendingAttachments = emptyList(), attachmentUploading = false) }
+                acceptSubmittedInput()
 
                 if (conversation.roomType == RoomType.Lighthouse || (localMode && submittedModel.isBlank())) {
                     resetCrossWindow()
@@ -791,7 +846,8 @@ class CoastShellViewModel(
                     persistedUser,
                     appended.turnId,
                     submittedModel,
-                    submittedCrossWindow
+                    submittedCrossWindow,
+                    inputSeconds?.takeIf{clean.isNotBlank()&&submittedCid==conversationId&&conversation.roomType in setOf(RoomType.Main,RoomType.Radio)}
                 )
             } catch (error: CoastApiException) {
                 handleBackendError(error, "消息发送失败", keepAuthenticatedOnNetworkError = true)
@@ -896,6 +952,7 @@ class CoastShellViewModel(
             return
         }
         val current = _state.value
+        if(current.searchFocus!=null&&action !is MessageAction.Copy){showPlaceholder("请先结束旧版本预览。");return}
         val message = current.messages.firstOrNull { it.id == action.messageId } ?: return
         when (action) {
             is MessageAction.Copy -> logAction(
@@ -1086,6 +1143,7 @@ class CoastShellViewModel(
                     pendingSearchHit = null
                     _state.update { it.copy(
                         searchFocus = null,
+                        searchReturnFocus = null,
                         snackbarMessage = "找不到这条消息的原版本；未跳转到其他版本。"
                     ) }
                 }
@@ -1178,8 +1236,8 @@ class CoastShellViewModel(
     }
 
     fun setContextSettings(value: ConversationContextSettings) {
-        if(recoveryBlocked(_state.value.activeConversationId))return
         if (tourBlocksCloudAction()) return
+        if(historyWrites>0){showPlaceholder("正在保存聊天，请完成后再修改窗口注入。");return}
         if (_state.value.isStreaming || generationJob?.isActive == true) {
             showPlaceholder("当前回复仍在生成，完成后再修改窗口上下文。")
             return
@@ -1194,18 +1252,37 @@ class CoastShellViewModel(
         val next = previous.copy(contextSettings = clean)
         if (next == previous) return
         historyWrites++
-        backend.chat.cacheHistory(conversationId, next)
-        showHistory(conversationId, next)
+        _state.update(::generationUi)
         viewModelScope.launch(workDispatcher) {
             try {
+                // Optimistic cache/display and canonical submission belong to
+                // the same guarded write; a local cache failure must not strand it.
+                try {
+                    backend.chat.cacheHistory(conversationId, next)
+                    showHistory(conversationId, next)
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) {
+                    runCatching { backend.chat.cacheHistory(conversationId, previous) }
+                    showHistory(conversationId, previous)
+                    showPlaceholder("窗口注入设置未提交：本机缓存写入失败。请检查存储后重试。")
+                    return@launch
+                }
                 val persisted = backend.chat.persistHistory(conversationId, next)
                 showHistory(conversationId, persisted)
                 _state.update { it.copy(backendOffline = false) }
-            } catch (error: CoastApiException) {
-                backend.chat.cacheHistory(conversationId, previous)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: CoastApiException) {
+                runCatching { backend.chat.cacheHistory(conversationId, previous) }
                 showHistory(conversationId, previous)
                 handleBackendError(error, "窗口上下文设置保存失败", keepAuthenticatedOnNetworkError = true)
-            } finally { historyWrites--;refreshHistoryRecovery(_state.value.activeConversationId) }
+            } catch (_: Exception) {
+                // Submission may already have reached authority. Do not send
+                // another write or restore a potentially stale full history.
+                try { showHistory(conversationId, backend.chat.loadHistory(conversationId)) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { /* pending history guard remains authoritative */ }
+                showPlaceholder("窗口注入设置未能确认，请重新打开窗口检查已保存记录；不会自动重试。")
+            } finally { historyWrites--;_state.update(::generationUi);refreshHistoryRecovery(_state.value.activeConversationId) }
         }
     }
 
@@ -1263,7 +1340,8 @@ class CoastShellViewModel(
     }
 
     private suspend fun historyForSend(conversationId: String): RemoteHistory {
-        backend.chat.cachedHistory(conversationId)?.let { return it }
+        // An earlier write may have failed or committed without its receipt.
+        // Use the authoritative branch rather than an optimistic cache.
         return backend.chat.loadHistory(conversationId)
     }
 
@@ -1276,10 +1354,11 @@ class CoastShellViewModel(
         history: RemoteHistory,
         turnId: String,
         modelId: String,
-        crossWindowRequest: CrossWindowRequest
+        crossWindowRequest: CrossWindowRequest,
+        inputSeconds:(()->Int?)?=null
     ) {
         if(history.contextSettings.replySequenceEnabled){
-            generateReplyRun(conversationId,history,turnId,modelId,crossWindowRequest)
+            generateReplyRun(conversationId,history,turnId,modelId,crossWindowRequest,inputSeconds)
             return
         }
         var partial = ""
@@ -1300,7 +1379,10 @@ class CoastShellViewModel(
         showStreaming(conversationId, cleared, turnId, modelId, partial)
         _state.update { generationUi(it.copy(turnDeskReceipt = null)) }
         try {
-            val realityContext = backend.reality.capture(cleared.contextSettings)
+            val source=cleared.turns.firstOrNull{it.id==turnId}
+            val captured=backend.reality.capture(cleared.contextSettings)
+            val input=com.elementeracoast.app.core.model.claimForegroundInput(inputSeconds,source,conversationId,modelId,_state.value.activeConversationId==conversationId&&_state.value.currentModel==modelId&&_state.value.activeFeature==null)
+            val realityContext = captured.copy(foregroundInput=input,playback=generationRun?.takeIf{it.ownerId==conversationId&&cleared.contextSettings.has("playback")}?.playback)
             (if (isChatGptPlanModel(modelId)) backend.officialChat
                 ?: throw CoastApiException(
                     CoastApiErrorKind.Model, "chatgpt_plan_unavailable",
@@ -1358,7 +1440,7 @@ class CoastShellViewModel(
         }
     }
 
-    private suspend fun generateReplyRun(cid:String,initial:RemoteHistory,tid:String,model:String,crossWindow:CrossWindowRequest){
+    private suspend fun generateReplyRun(cid:String,initial:RemoteHistory,tid:String,model:String,crossWindow:CrossWindowRequest,inputSeconds:(()->Int?)?=null){
         // Never silently switch a requested group into a paid single reply.
         if(isChatGptPlanModel(model)&&!localMode&&backend.officialChat==null){
             showPlaceholder("当前安装包没有可用的套餐执行器。未发起请求，也不会切换供应商。");return
@@ -1402,7 +1484,8 @@ class CoastShellViewModel(
         run?.apply{preparing=false;streaming=true;preview=ChatSyncMapper.toUi(canonical);messageId=null}
         _state.update{generationUi(it.copy(turnDeskReceipt=null))}
         try{
-            val reality=backend.reality.capture(window)
+            val captured=backend.reality.capture(window)
+            val reality=captured.copy(playback=run?.takeIf{it.ownerId==cid&&window.has("playback")}?.playback,foregroundInput=com.elementeracoast.app.core.model.claimForegroundInput(inputSeconds,source,cid,model,_state.value.activeConversationId==cid&&_state.value.currentModel==model&&_state.value.activeFeature==null))
             val request=RemoteReplyRunRequest(cid,tid,user.id,sequenceId,model,RemoteReplyRunBudget(quota.maxMessages,quota.toolBudget,quota.tokenBudget),
                 java.time.LocalDate.now().toString(),java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")),
                 buildJsonObject{
@@ -1445,7 +1528,7 @@ class CoastShellViewModel(
                     val paper=backend.thoughtSoil.organizeAfterSequence(cid,last.modelId?:model,sequenceId)
                     if(_state.value.activeConversationId==cid)_state.update{it.copy(thoughtSoil=paper)}
                 }catch(cancelled:CancellationException){throw cancelled}
-                catch(_:Exception){showPlaceholder("回复组已保存；思维壤整理未确认。")}
+                catch(_:Exception){showPlaceholder("回复组已保存；整理纸条整理未确认。")}
                 val group=canonical.turns.firstOrNull{it.id==tid}?.assistant?.variantsByUserVariant?.get(source.user.active.toString()).orEmpty()
                     .filter{it.replySequence?.id==sequenceId}
                 if(!isChatGptPlanModel(model))refreshGeneratedTitle(cid,user.content,group.joinToString("\n\n"){it.content})
@@ -1466,14 +1549,14 @@ class CoastShellViewModel(
         val mid=ChatSyncMapper.nextAssistantVariantId(base,tid)
         val source=base.turns.firstOrNull{it.id==tid}
         val uid=source?.user?.variants?.getOrNull(source.user.active)?.id.orEmpty()
-        fun reserved(h:RemoteHistory?)=h?.turns?.firstOrNull{it.id==tid}?.assistant?.variantsByUserVariant?.values?.flatten()?.firstOrNull{it.id==mid&&it.finishReason in setOf("image_tool_ready","image_pending","image_saved","image_failed")}
+        fun reserved(h:RemoteHistory?)=h?.turns?.firstOrNull{it.id==tid}?.assistant?.variantsByUserVariant?.values?.flatten()?.firstOrNull{it.id==mid&&it.finishReason in setOf("image_tool_ready","image_pending","image_saved","image_failed","sticker_tool_ready","sticker_saved")}
         val v=reserved(fresh)
         if(v!=null&&fresh!=null){
             if(v.finishReason=="image_pending")return fresh
             val next=runCatching{ChatSyncMapper.completeReservedAssistant(fresh,tid,uid,mid,partial,model,if(failure==null)"cancelled"else "error",error=failure?.message)}.getOrElse{return fresh}
             return runCatching{backend.chat.persistHistory(cid,next)}.getOrElse{fresh}
         }
-        if(fresh==null&&(reserved(cached)!=null||_state.value.currentImageModel.isNotBlank()))return cached?:base
+        if(fresh==null)return cached?:base
         val next=if(failure==null)backend.chat.cancelledHistory(base,tid,model,partial)else backend.chat.failedHistory(base,tid,model,failure,partial)
         return runCatching{backend.chat.persistHistory(cid,next)}.getOrElse{fresh?:cached?:base}
     }
@@ -1630,6 +1713,7 @@ class CoastShellViewModel(
         explicitDeletion:Boolean=false,
         transform: (RemoteHistory) -> RemoteHistory
     ) {
+        if(historyWrites>0){showPlaceholder("正在保存聊天，请完成后再修改消息。");return}
         if (_state.value.isStreaming || generationJob?.isActive == true) {
             showPlaceholder("当前回复仍在生成，完成后再修改消息。")
             return
@@ -1637,7 +1721,7 @@ class CoastShellViewModel(
         val conversationId = _state.value.activeConversationId
         if (conversationId.isBlank()) return
         pendingSearchHit = null
-        _state.update { it.copy(searchFocus = null) }
+        _state.update { it.copy(searchFocus = null, searchReturnFocus = null) }
         val previous = backend.chat.cachedHistory(conversationId) ?: run {
             showPlaceholder("聊天记录尚未载入完成，请重新打开窗口后再修改。")
             return
@@ -1645,19 +1729,36 @@ class CoastShellViewModel(
         val next = transform(previous)
         if (next == previous) return
         historyWrites++
-        backend.chat.cacheHistory(conversationId, next)
-        showHistory(conversationId, next)
+        _state.update(::generationUi)
         viewModelScope.launch(workDispatcher) {
             try {
+                try {
+                    backend.chat.cacheHistory(conversationId, next)
+                    showHistory(conversationId, next)
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) {
+                    runCatching { backend.chat.cacheHistory(conversationId, previous) }
+                    showHistory(conversationId, previous)
+                    showPlaceholder("$failureLabel：本机缓存写入失败，本次未提交。")
+                    return@launch
+                }
                 val persisted = if(explicitDeletion)backend.chat.deleteFromHistory(conversationId,next,previous.updatedAt)else backend.chat.persistHistory(conversationId,next)
                 showHistory(conversationId, persisted)
                 _state.update { it.copy(backendOffline = false, snackbarMessage = successMessage) }
-            } catch (error: CoastApiException) {
-                val restored=runCatching{backend.chat.loadHistory(conversationId)}.getOrElse{previous}
-                backend.chat.cacheHistory(conversationId, restored)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: CoastApiException) {
+                val restored=try{backend.chat.loadHistory(conversationId)}
+                    catch(cancelled:CancellationException){throw cancelled}
+                    catch(_:Exception){previous}
+                runCatching { backend.chat.cacheHistory(conversationId, restored) }
                 showHistory(conversationId, restored)
                 handleBackendError(error, failureLabel, keepAuthenticatedOnNetworkError = true)
-            } finally { historyWrites--;refreshHistoryRecovery(_state.value.activeConversationId) }
+            } catch (_: Exception) {
+                try { showHistory(conversationId, backend.chat.loadHistory(conversationId)) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { /* pending history guard remains authoritative */ }
+                showPlaceholder("$failureLabel：未能确认保存，请重新打开窗口检查；不会自动重试。")
+            } finally { historyWrites--;_state.update(::generationUi);refreshHistoryRecovery(_state.value.activeConversationId) }
         }
     }
 
@@ -1670,7 +1771,7 @@ class CoastShellViewModel(
     ) {
         val messages = ChatSyncMapper.toUi(history) + ChatSyncMapper.streamingAssistant(turnId, modelId, partial)
         generationRun?.takeIf { it.ownerId == conversationId }?.preview = messages
-        if (_state.value.activeConversationId == conversationId) _state.update { it.copy(messages = messages) }
+        if (_state.value.activeConversationId == conversationId) _state.update { generationUi(it.copy(messages = messages)) }
     }
 
     private fun onlineHistoryBytes(history: RemoteHistory): Int = kotlinx.serialization.json.Json { encodeDefaults = true }.encodeToString(RemoteHistory.serializer(), history.copy(conversationId=null,historyRevision=null)).toByteArray(Charsets.UTF_8).size
@@ -1716,6 +1817,7 @@ class CoastShellViewModel(
                 historyRecovery = null, historyRecoveryExported = false,
                 composerDraft = readComposerDraft(conversation.id, conversation.roomType),
                 searchFocus = hit?.let { ChatSearchFocus(conversation.id, it.messageId, searchNavigationId) },
+                searchReturnFocus = null,
                 contextSettings = displayed?.contextSettings?.normalized() ?: ConversationContextSettings(),
                 messages = run?.preview ?: displayed?.let(ChatSyncMapper::toUi).orEmpty(),
                 onlineHistoryWarning = onlineHistoryWarning(history),
@@ -1745,6 +1847,7 @@ class CoastShellViewModel(
                 historyRecovery = null, historyRecoveryExported = false,
                 composerDraft = readComposerDraft("", roomType),
                 searchFocus = null,
+                searchReturnFocus = null,
                 contextSettings = ConversationContextSettings(),
                 messages = emptyList(),
                 thoughtSoil = null,
@@ -1785,19 +1888,13 @@ class CoastShellViewModel(
         val tickets=rows.getOrNull()?.map{it.ticket}?.toSet()
         val message=when {
             rows.isFailure -> "暂存记录无法读取，请不要删除这个窗口。"
-            !tickets.isNullOrEmpty() -> "刚才的聊天可能没有保存成功。我们已在这台设备上暂存一份记录，请先下载，再返回已保存的聊天。"
+            !tickets.isNullOrEmpty() -> "发现旧的未确认保存记录。可以继续聊天，也可下载记录或恢复未发送文字。"
             else -> null
         }
         if(_state.value.activeConversationId==cid)_state.update{it.copy(
             historyRecovery=message,historyRecoveryExported=!tickets.isNullOrEmpty()&&exportedRecovery[cid]==tickets)}
         return message!=null
     }
-    private fun recoveryBlocked(cid:String):Boolean {
-        if(!refreshHistoryRecovery(cid))return false
-        showPlaceholder("请先处理聊天保存提示，再继续聊天。")
-        return true
-    }
-
     suspend fun exportPendingHistory(cid:String,write:suspend (String)->Unit){
         if(cid.isBlank()||!_state.value.authenticated||_state.value.activeConversationId!=cid||generationRun!=null||historyWrites>0)return
         try{
@@ -1818,21 +1915,44 @@ class CoastShellViewModel(
 
     fun resumeSavedHistory(cid:String){
         if(cid.isBlank()||_state.value.activeConversationId!=cid||generationRun!=null||historyWrites>0||historyJob?.isActive==true)return
-        val tickets=exportedRecovery[cid]?:return
         historyWrites++
+        _state.update(::generationUi)
         viewModelScope.launch(workDispatcher){
             try{
-                val before=backend.chat.pendingHistory(cid).map{it.ticket}.toSet()
-                if(before.isEmpty()||before!=tickets){showPlaceholder("暂存记录已变化，请重新下载备份。");return@launch}
+                val rows=backend.chat.pendingHistory(cid)
+                val tickets=rows.map{it.ticket}.toSet()
+                if(tickets.isEmpty()){refreshHistoryRecovery(cid);return@launch}
                 val saved=backend.chat.loadHistory(cid)
                 if(!_state.value.authenticated||_state.value.activeConversationId!=cid)return@launch
-                if(backend.chat.pendingHistory(cid).map{it.ticket}.toSet()!=tickets){showPlaceholder("暂存记录已变化，请重新下载备份。");return@launch}
+                if(backend.chat.pendingHistory(cid).map{it.ticket}.toSet()!=tickets){showPlaceholder("暂存记录已变化，请重新确认。");return@launch}
+                val savedIds=saved.turns.flatMap{it.user.variants}.map{it.id}.toSet()
+                val unsent=rows.flatMap{it.history.turns}.flatMap{it.user.variants}
+                    .distinctBy{it.id}.filter{it.id !in savedIds&&!it.hidden&&it.restHomeIntent==null}
+                // Restore text into the visible, durable composer, not into
+                // history. Never send it automatically or replace a newer draft.
+                val current=_state.value
+                val key=composerDraftKey(cid,current.activeRoomType)
+                val draft=current.composerDraft.ifEmpty{persistence.get(key)}
+                val recovered=unsent.map{it.content}.filter{it.isNotBlank()}.distinct()
+                val combined=(listOf(draft).filter{it.isNotBlank()}+recovered.filterNot{draft.contains(it)}).joinToString("\n\n")
+                if(combined!=draft){
+                    persistence.put(key,combined)
+                    check(persistence.get(key)==combined)
+                    _state.update{if(it.activeConversationId==cid)it.copy(composerDraft=combined)else it}
+                }
+                // Legacy attachment-bearing snapshots remain visible/exportable;
+                // do not silently discard files that cannot be put in a text draft.
+                if(unsent.any{it.attachments.isNotEmpty()}){
+                    showHistory(cid,saved)
+                    showPlaceholder("已返回聊天，未发送文字已放回输入框；旧暂存附件仍可下载。")
+                    return@launch
+                }
                 backend.chat.clearPendingHistory(cid,tickets)
                 exportedRecovery.remove(cid)
-                if(!refreshHistoryRecovery(cid)){showHistory(cid,saved);showPlaceholder("已返回保存成功的聊天。")}
+                if(!refreshHistoryRecovery(cid)){showHistory(cid,saved);showPlaceholder(if(recovered.isEmpty())"已返回保存成功的聊天。"else "已返回保存成功的聊天，未发送文字已放回输入框。")}
             }catch(e:CancellationException){throw e}
             catch(_:Exception){showPlaceholder("未能返回已保存的聊天，请检查备份；不会重新发送消息。")}
-            finally{historyWrites--;refreshHistoryRecovery(cid)}
+            finally{historyWrites--;_state.update(::generationUi);refreshHistoryRecovery(cid)}
         }
     }
 

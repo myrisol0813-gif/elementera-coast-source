@@ -42,6 +42,7 @@ import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.single
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -263,7 +264,7 @@ class CoastApiClient(
             Request.Builder().url(config.url("/api/export/full-archive")).get().build()
         )
         return envelope.runCatching { jsonObject["archive"] }.getOrNull()
-            ?: throw CoastApiException(CoastApiErrorKind.Decode, "archive_missing", "完整海岸包没有返回 archive 正文。")
+            ?: throw CoastApiException(CoastApiErrorKind.Decode, "archive_missing", "完整前端包没有返回 archive 正文。")
     }
 
     suspend fun getGlobalSnapshot(): JsonElement {
@@ -509,7 +510,7 @@ class CoastApiClient(
 
     /** Authenticated context assembly; ChatGPT bearer tokens stay on this device. */
     suspend fun prepareNativeChatGpt(value: RemoteChatRequest): RemoteNativeChatContext {
-        val payload = json.encodeToString(RemoteChatRequest.serializer(), value)
+        val payload = deviceBody(json.encodeToJsonElement(RemoteChatRequest.serializer(),value).jsonObject)
         return jsonRequest(
             Request.Builder().url(config.url("/api/chat/native-context")).post(jsonBody(payload)).build(),
             RemoteNativeChatContext.serializer()
@@ -528,10 +529,30 @@ class CoastApiClient(
             put("tool_call", call)
             put("tool_index", toolIndex)
         }
-        return jsonRequest(
-            Request.Builder().url(config.url("/api/chat/native-tool")).post(jsonBody(body.toString())).build(),
-            RemoteNativeToolResult.serializer()
-        )
+        val request=Request.Builder().url(config.url("/api/chat/native-tool")).post(jsonBody(deviceBody(body))).build()
+        val name=call["function"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()
+        if(!name.startsWith("records_")||config.localTransport!=null)return jsonRequest(request,RemoteNativeToolResult.serializer())
+        return callbackFlow<RemoteNativeToolResult>{
+            val http=budgetedCall(request,streaming=true)
+            val reader=launch(Dispatchers.IO){
+                try{
+                    http.execute().use{response->
+                        if(!response.isSuccessful)throw responseError(response)
+                        val source=requireNotNull(response.body?.source())
+                        val parser=SseParser(json)
+                        val seen=mutableSetOf<String>()
+                        while(!source.exhausted()){
+                            val event=parser.acceptLine(source.readUtf8Line())?:continue
+                            if(receiveRecord(event,value.conversationId,value.sourceTurnId,value.model,seen,http))continue
+                            check(event.event=="native_tool_result")
+                            send(json.decodeFromJsonElement(RemoteNativeToolResult.serializer(),event.data))
+                        }
+                    }
+                    close()
+                }catch(e:Throwable){if(http.isCanceled())close()else close(asApiException(e))}
+            }
+            awaitClose{http.cancel();reader.cancel()}
+        }.single()
     }
 
     suspend fun saveNativeChatGptEcho(
@@ -635,6 +656,8 @@ class CoastApiClient(
             put("expected_turn_id", prepared.expectedTurnId)
             put("expected_assistant_id", prepared.expectedAssistantId)
             put("expected_soil_revision", prepared.expectedSoilRevision)
+            prepared.expectedGlobalExcerptRevision?.let{put("expected_global_excerpt_revision",it)}
+            prepared.expectedGlobalExcerptGrant?.let{put("expected_global_excerpt_grant",it)}
             sequenceId?.let{put("reply_sequence_id",it);put("expected_history_revision",prepared.expectedHistoryRevision)}
             put("result_text", text)
             put("usage", buildJsonObject {
@@ -650,8 +673,36 @@ class CoastApiClient(
         )
     }
 
+    private fun deviceBody(value:JsonObject):String {
+        if(config.localTransport!=null||config.origin!=com.elementeracoast.app.BuildConfig.COAST_API_BASE_URL.trimEnd('/')||
+            com.elementeracoast.app.core.local.NativeWorkspace.isLocal||com.elementeracoast.app.core.local.NativeWorkspace.records==null)return value.toString()
+        return buildJsonObject{value.forEach{(k,v)->put(k,v)};put("records_device",1)}.toString()
+    }
+
+    private suspend fun receiveRecord(event:CoastSseEvent,cid:String,turn:String,model:String,seen:MutableSet<String>,call:okhttp3.Call):Boolean {
+        if(event.event!="record_command")return false
+        val data=event.data.jsonObject
+        fun field(key:String)=data[key]?.jsonPrimitive?.contentOrNull
+        val ticket=field("ticket")?:return true
+        val player=com.elementeracoast.app.core.local.NativeWorkspace.records?:return true
+        fun active()=!call.isCanceled()&&com.elementeracoast.app.core.local.NativeWorkspace.records===player&&
+            !com.elementeracoast.app.core.local.NativeWorkspace.isLocal&&config.localTransport==null&&
+            config.origin==com.elementeracoast.app.BuildConfig.COAST_API_BASE_URL.trimEnd('/')
+        if(!active()||field("conversation_id")!=cid||field("source_turn_id")!=turn||field("model")!=model||
+            ticket.length!=36||!seen.add(ticket))return true
+        val result=try{
+            player.execute(requireNotNull(field("kind")),data.getValue("input").jsonObject,model,::active)
+        }catch(e:Exception){buildJsonObject{put("ok",false);put("source","android");put("reason","本机未确认操作，请查询当前状态或检查曲目权限")}}
+        if(active()){
+            val answer=buildJsonObject{put("ticket",ticket);put("conversation_id",cid);put("source_turn_id",turn);put("result",result)}
+            jsonRequestElement(Request.Builder().url(config.url("/api/chat/records-receipt")).post(jsonBody(answer.toString())).build())
+        }
+        return true
+    }
+
     fun streamChat(payload: RemoteChatRequest): Flow<ApiStreamEvent> = callbackFlow {
-        val body = json.encodeToString(RemoteChatRequest.serializer(), payload)
+        val body = deviceBody(json.encodeToJsonElement(RemoteChatRequest.serializer(),payload).jsonObject)
+        val seen=mutableSetOf<String>()
         val request = Request.Builder().url(config.url("/api/chat")).post(jsonBody(body)).header("Accept", "text/event-stream").build()
         val call = budgetedCall(request, streaming = true)
         val readerJob = launch(Dispatchers.IO) {
@@ -662,7 +713,7 @@ class CoastApiClient(
                     val parser = SseParser(json)
                     while (!source.exhausted()) {
                         val event = parser.acceptLine(source.readUtf8Line()) ?: continue
-                        send(mapStreamEvent(event))
+                        if(!receiveRecord(event,payload.conversationId,payload.sourceTurnId,payload.model,seen,call))send(mapStreamEvent(event))
                     }
                     val finalEvent = parser.acceptLine(null)
                     if (finalEvent != null) send(mapStreamEvent(finalEvent))
@@ -682,12 +733,13 @@ class CoastApiClient(
             put("action",action)
             extra.forEach{(key,value)->put(key,value)}
         }
-        return jsonRequest(Request.Builder().url(config.url("/api/chat/native-reply-sequence")).post(jsonBody(payload.toString())).build(),NativePlanRunResponse.serializer())
+        return jsonRequest(Request.Builder().url(config.url("/api/chat/native-reply-sequence")).post(jsonBody(deviceBody(payload))).build(),NativePlanRunResponse.serializer())
     }
 
     /** Dedicated stream; legacy single-reply events cannot complete a group. */
     fun streamReplyRun(payload:RemoteReplyRunRequest):Flow<ReplyRunEvent> = callbackFlow {
-        val body=json.encodeToString(RemoteReplyRunRequest.serializer(),payload)
+        val body=deviceBody(json.encodeToJsonElement(RemoteReplyRunRequest.serializer(),payload).jsonObject)
+        val seen=mutableSetOf<String>()
         val request=Request.Builder().url(config.url("/api/chat/reply-sequence")).post(jsonBody(body)).header("Accept","text/event-stream").build()
         val call=budgetedCall(request, streaming = true)
         val readerJob=launch(Dispatchers.IO){
@@ -699,7 +751,7 @@ class CoastApiClient(
                     val wire=ReplyRunWire(payload,json)
                     while(!source.exhausted()){
                         val event=parser.acceptLine(source.readUtf8Line())?:continue
-                        send(wire.accept(event))
+                        if(!receiveRecord(event,payload.conversationId,payload.turnId,payload.model,seen,call))send(wire.accept(event))
                     }
                     parser.acceptLine(null)?.let{send(wire.accept(it))}
                     wire.finish()
@@ -751,8 +803,8 @@ class CoastApiClient(
 
     private fun networkFailure(error: IOException): CoastApiException =
         if (error is InterruptedIOException && (error is java.net.SocketTimeoutException || error.message == "timeout"))
-            CoastApiException(CoastApiErrorKind.Network, "request_timeout", "海岸请求等待超时，保存结果可能尚未确认。请先刷新确认，不要重复发送。", cause = error)
-        else CoastApiException(CoastApiErrorKind.Network, "network_unreachable", "无法连接海岸后端。", cause = error)
+            CoastApiException(CoastApiErrorKind.Network, "request_timeout", "前端请求等待超时，保存结果可能尚未确认。请先刷新确认，不要重复发送。", cause = error)
+        else CoastApiException(CoastApiErrorKind.Network, "network_unreachable", "无法连接前端后端。", cause = error)
 
     private suspend fun <T> execute(request: Request, block: (Response) -> T): T {
         if (config.localTransport != null) return kotlinx.coroutines.withContext(Dispatchers.IO) {

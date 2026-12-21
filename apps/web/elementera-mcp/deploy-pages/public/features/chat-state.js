@@ -7,7 +7,7 @@ const MAX_DESK_SLIP_JSON = 256000;
 const GENERATION_SOURCES = new Set(['chat', 'landing', 'relay', 'radio', 'lighthouse', 'other', 'dream_tide']);
 const MESSAGE_SOURCES = new Set(['owner_web', 'official_mcp', 'rikkahub']);
 const REALITY_CONTEXT_FIELDS = new Set([
-  'date', 'time', 'battery', 'weather', 'location', 'recent_app', 'app_usage', 'calendar', 'steps',
+  'date', 'time', 'battery', 'weather', 'location', 'recent_app', 'app_usage', 'calendar', 'steps', 'playback',
 ]);
 
 const now = () => new Date().toISOString();

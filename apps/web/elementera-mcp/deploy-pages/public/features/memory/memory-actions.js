@@ -4,16 +4,16 @@ import { MEMORY_FILTER_KINDS, MEMORY_TAGS } from './memory-constants.js';
 import {
   createEntryRequest,
   discardUserPortraitCandidateRequest,
-  discardGlobalExcerptCandidateRequest,
+  discardSelfPortraitCandidateRequest,
   deleteEntryRequest,
   patchEntryRequest,
   resolvePocketRequest,
   resolveUserPortraitCandidateRequest,
-  resolveGlobalExcerptCandidateRequest,
+  resolveSelfPortraitCandidateRequest,
   saveCustomInstructionsRequest,
   saveSoilRequest,
   setUserPortraitWriteEnabledRequest,
-  setGlobalExcerptWriteEnabledRequest,
+  setSelfPortraitWriteEnabledRequest,
 } from './memory-client.js';
 import {
   availableFilterKinds,
@@ -36,7 +36,7 @@ export function createMemoryActions({
   fetchEntries,
   fetchCustomInstructions,
   fetchUserPortrait,
-  fetchGlobalExcerpt,
+  fetchSelfPortrait,
   fetchVectorStatus,
 }) {
   async function openSoil({ conversation_id: conversationId = '', message_id: messageId = '' } = {}) {
@@ -119,10 +119,10 @@ export function createMemoryActions({
       message_id: target.dataset.messageId || '',
     });
     if (name === 'soil-treasure-remove') {
-      if (!confirm('取消这层旧思维壤的珍藏？原历史仍会保留。')) return;
+      if (!confirm('取消这层旧整理纸条的珍藏？原历史仍会保留。')) return;
       await requestJson(API.vaultTreasures + '/' + encodeURIComponent(target.dataset.id), { method: 'DELETE' });
       await router.refresh({ preserveScroll: true });
-      toast('已取消这层珍藏，不影响原思维壤。');
+      toast('已取消这层珍藏，不影响原整理纸条。');
       return;
     }
     if (name === 'done') return router.back();
@@ -208,32 +208,32 @@ export function createMemoryActions({
       return;
     }
     if (name === 'user-portrait-edit') return router.open('user-portrait-edit', { id: target.dataset.id });
-    if (name === 'global-excerpt') {
-      await fetchGlobalExcerpt();
-      return router.open('global-excerpt');
+    if (name === 'self-portrait') {
+      await fetchSelfPortrait();
+      return router.open('self-portrait');
     }
-    if (name === 'global-excerpt-toggle') {
-      await setGlobalExcerptWriteEnabledRequest(target.dataset.value === 'true');
-      await fetchGlobalExcerpt();
+    if (name === 'self-portrait-toggle') {
+      await setSelfPortraitWriteEnabledRequest(target.dataset.value === 'true');
+      await fetchSelfPortrait();
       await router.refresh();
       toast(target.dataset.value === 'true' ? '自我画像自动整理已开启。' : '自我画像停止自动整理；正式正文仍会参与上下文。');
       return;
     }
-    if (name === 'global-excerpt-confirm') {
-      await resolveGlobalExcerptCandidateRequest(target.dataset.id, { action: 'confirm', operator: 'user' });
-      await fetchGlobalExcerpt();
+    if (name === 'self-portrait-confirm') {
+      await resolveSelfPortraitCandidateRequest(target.dataset.id, { action: 'confirm', operator: 'user' });
+      await fetchSelfPortrait();
       await router.refresh({ preserveScroll: true });
       toast('自我画像已确认更新。');
       return;
     }
-    if (name === 'global-excerpt-discard') {
-      await discardGlobalExcerptCandidateRequest(target.dataset.id);
-      await fetchGlobalExcerpt();
+    if (name === 'self-portrait-discard') {
+      await discardSelfPortraitCandidateRequest(target.dataset.id);
+      await fetchSelfPortrait();
       await router.refresh({ preserveScroll: true });
       toast('这条候选已经消失，正式正文没有改变。');
       return;
     }
-    if (name === 'global-excerpt-edit') return router.open('global-excerpt-edit', { id: target.dataset.id });
+    if (name === 'self-portrait-edit') return router.open('self-portrait-edit', { id: target.dataset.id });
     if (name === 'vector-status') return showVectorStatus();
     if (name === 'vector-refresh') {
       await fetchVectorStatus();
@@ -241,7 +241,6 @@ export function createMemoryActions({
     }
     if (name === 'entry-edit') return router.open('memory-entry-edit', { id: target.dataset.id, scope: runtime.libraryTab });
     if (name === 'entry-delete') {
-      if (!confirm('确定删除这条记忆或种子？此操作不能撤销，已有聊天和备份不会改变。')) return;
       await deleteEntryRequest(target.dataset.id);
       await fetchEntries(runtime.libraryTab);
       return router.refresh();
@@ -258,10 +257,10 @@ export function createMemoryActions({
         .map(node => Number(node.value)).sort((a, b) => a - b);
       if (!Number.isSafeInteger(total) || total < 1 ||
           !chosen.length || chosen.some(index => !Number.isInteger(index) || index < 0 || index >= total)) {
-        throw new Error('请选中至少一段有效的旧思维壤文字。');
+        throw new Error('请选中至少一段有效的旧整理纸条文字。');
       }
       if (chosen.length !== total && chosen.length > 40) {
-        throw new Error('一次最多选择 40 段思维壤文字。');
+        throw new Error('一次最多选择 40 段整理纸条文字。');
       }
       await requestJson(API.vaultTreasures, {
         method: 'POST',
@@ -272,7 +271,7 @@ export function createMemoryActions({
         }),
       });
       await router.back();
-      toast('这层思维壤已原位拾入潮间。');
+      toast('这层整理纸条已原位拾入潮间。');
       return;
     }
     if (name === 'search') {
@@ -289,10 +288,10 @@ export function createMemoryActions({
       toast('编辑后的用户画像已确认。');
       return;
     }
-    if (name === 'global-excerpt-edit-confirm') {
+    if (name === 'self-portrait-edit-confirm') {
       const id = form.dataset.id;
-      await resolveGlobalExcerptCandidateRequest(id, { action: 'confirm', edited_body: field('body'), operator: 'user' });
-      await fetchGlobalExcerpt();
+      await resolveSelfPortraitCandidateRequest(id, { action: 'confirm', edited_body: field('body'), operator: 'user' });
+      await fetchSelfPortrait();
       await router.back();
       await router.refresh({ preserveScroll: true });
       toast('编辑后的自我画像已确认。');

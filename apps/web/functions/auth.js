@@ -1,3 +1,4 @@
+import { clearMailboxSessionCookie } from './mailbox-auth.js';
 import { reserveLoginAttempt, turnstileConfig, verifyLoginChallenge } from './login-guard.js';
 import { apiError, json, readJson, readText, redirect, sameOrigin, securityHeaders, text } from './http.js';
 
@@ -759,7 +760,11 @@ export async function handleLogin(request, env) {
     if(!await verifyLoginChallenge(form.get('cf-turnstile-response'),challenge))return page('请完成真人验证后重新登录。',403);
   }catch{return page('真人验证暂时不可用，请重试。',503);}
   if(!await passwordMatches(form.get('password')||'',env))return page('Password is incorrect.',401);
-  try{return redirect('/',{'Set-Cookie':cookie(await createSession(env))});}
+  try{
+    const response=redirect('/',{'Set-Cookie':cookie(await createSession(env))});
+    response.headers.append('Set-Cookie',clearMailboxSessionCookie());
+    return response;
+  }
   catch{return text('登录服务暂时不可用，请稍后重试。',503);}
 }
 

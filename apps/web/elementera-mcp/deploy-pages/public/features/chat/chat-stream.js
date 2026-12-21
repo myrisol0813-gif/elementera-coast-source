@@ -1,4 +1,5 @@
-import { API } from '../../core/api.js';
+import { handleRecordCommand } from '../records-tools.js';
+import { API, requestJson } from '../../core/api.js';
 import { parseSseEventBlock } from '../../core/stream-format.js';
 
 export { parseSseEventBlock as parseSseBlock } from '../../core/stream-format.js';
@@ -28,14 +29,26 @@ export function createCoastSseParser(onEvent) {
   });
 }
 
-export async function requestChatStream(payload, { signal, onEvent, endpoint = API.chat }) {
+const supported=()=>typeof Audio==='function'&&!!globalThis.indexedDB;
+export async function requestChatResult(payload,signal,endpoint=API.chat){
+  if(!supported())return requestJson(endpoint,{method:'POST',signal,body:JSON.stringify(payload)});
+  let result;
+  await requestChatStream(payload,{signal,endpoint,stream:false,onEvent:({event,data})=>{
+    if(event==='error')throw Object.assign(Error(data.message||'请求失败'),data);
+    if(event==='chat_result')result=data;
+  }});
+  if(!result)throw Error('未收到完整回复');
+  return result;
+}
+export async function requestChatStream(payload, { signal, onEvent, endpoint = API.chat, stream=true }) {
+  const device=supported()&&!!payload.source_turn_id&&!!payload.conversation_id;
   const response = await fetch(endpoint, {
     method: 'POST',
     credentials: 'same-origin',
     cache: 'no-store',
     signal,
     headers: { Accept: 'text/event-stream', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...payload, stream: true }),
+    body: JSON.stringify({ ...payload, stream, ...(device?{records_device:1}:{}) }),
   });
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
@@ -56,7 +69,17 @@ export async function requestChatStream(payload, { signal, onEvent, endpoint = A
   } catch {
     selected = [];
   }
-  const parser = createCoastSseParser(onEvent);
+  if(!stream&&response.headers.get('Content-Type')?.includes('application/json')){
+    onEvent({event:'chat_result',data:await response.json()});return [];
+  }
+  const seen=new Set(),session=new AbortController();
+  const active=signal?AbortSignal.any([signal,session.signal]):session.signal;
+  const parser = createCoastSseParser(item=>{
+    if(item.event!=='record_command')return onEvent(item);
+    if(!device||seen.has(item.data.ticket))return;
+    seen.add(item.data.ticket);
+    void handleRecordCommand(payload,item.data,active).catch(()=>{ /* server reports unconfirmed */ });
+  });
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   try {
@@ -71,7 +94,7 @@ export async function requestChatStream(payload, { signal, onEvent, endpoint = A
     await reader.cancel().catch(() => undefined);
     throw error;
   } finally {
-    reader.releaseLock();
+    session.abort();reader.releaseLock();
   }
   return selected;
 }

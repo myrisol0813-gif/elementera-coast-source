@@ -57,6 +57,9 @@ internal class LocalStickerLibrary(private val store:LocalPersistence){
         val e=Entry("sticker_"+UUID.randomUUID(),source.id,attachment.id,desc,"owner",true,System.currentTimeMillis())
         write(s,entries(s)+e);e
     }
+    fun moveSavedOriginals(cid:String,owner:String){
+        val old=entries(store);write(store,old.map{if(it.conversationId==cid)it.copy(conversationId=owner)else it})
+    }
     fun listOwner():List<Entry> = store.readConsistent{entries(it)}
     fun archiveRows():List<JsonObject>{
         val live=RemoteCacheStore(store,strictReads=true).conversations().filter{it.deletedAt==null}.map{it.id}.toSet()
@@ -153,7 +156,7 @@ internal class LocalStickerLibrary(private val store:LocalPersistence){
             RemoteAttachment(id=id,type="image",name=name,mime=mime,size=data.size.toLong(),storageKey="chat-attachment:"+id,createdAt=Instant.ofEpochMilli(now).toString(),stickerDelivery=RemoteStickerDelivery(mid,e.id))
         }
     }
-    fun deliver(cid:String,tid:String,uid:String,mid:String,stickerId:String,allowSend:Boolean=false,sequenceId:String?=null):Delivery=store.atomic{s->
+    fun deliver(cid:String,tid:String,uid:String,mid:String,stickerId:String,allowSend:Boolean=false,sequenceId:String?=null,lazySource:RemoteTurn?=null,replyModel:String?=null):Delivery=store.atomic{s->
         require(allowSend&&listOf(cid,tid,uid,mid,stickerId).all(ID::matches))
         require(LocalReplyRunStore(s).allowsMedia(cid,tid,uid,mid,sequenceId)){"原回复任务已失去媒体权限。"}
         val cache=RemoteCacheStore(s,strictReads=true)
@@ -163,7 +166,9 @@ internal class LocalStickerLibrary(private val store:LocalPersistence){
         val t=h.turns.single{it.id==tid};val i=t.user.active
         require(t.user.variants.getOrNull(i)?.let{it.id==uid&&!it.hidden}==true)
         val key=i.toString();val variants=t.assistant.variantsByUserVariant[key].orEmpty()
-        val v=variants.single{it.id==mid}
+        val existing=variants.singleOrNull{it.id==mid}
+        val lazy=existing==null&&lazySource==t&&variants.size<20&&h.turns.none{r->(r.user.variants+r.assistant.variantsByUserVariant.values.flatten()).any{it.id==mid}}
+        val v=existing?:if(lazy)RemoteVariant(mid,"",Instant.now().toString(),modelId=replyModel,finishReason="sticker_tool_ready",generationSource="chat")else error("原回复版本不再等待表情包。")
         require(!v.hidden&&v.finishReason in setOf("sticker_tool_ready","sticker_saved","image_tool_ready","image_saved"))
         val e=entries(s).single{it.id==stickerId&&it.enabled}
         val (row,data)=original(s,e.conversationId,e.attachmentId)
@@ -178,7 +183,8 @@ internal class LocalStickerLibrary(private val store:LocalPersistence){
         val meta=buildJsonObject{put("id",id);put("conversation_id",cid);put("turn_id",tid);put("kind","image");put("name",name);put("mime",mime);put("size",data.size);put("created_at",now);put("updated_at",now)}
         LocalAttachmentStore(s).publish(LocalAttachmentStore.Original(meta,ArchiveV2Chunks.digest(data)),data)
         val a=RemoteAttachment(id=id,type="image",name=name,mime=mime,size=data.size.toLong(),storageKey="chat-attachment:"+id,createdAt=Instant.ofEpochMilli(now).toString(),stickerDelivery=RemoteStickerDelivery(mid,stickerId))
-        val next=t.copy(assistant=t.assistant.copy(variantsByUserVariant=t.assistant.variantsByUserVariant+(key to variants.map{if(it.id==mid)it.copy(attachments=it.attachments+a,finishReason="sticker_saved",errorDetail=null)else it})))
+        val updated=v.copy(attachments=v.attachments+a,finishReason="sticker_saved",errorDetail=null)
+        val next=t.copy(assistant=t.assistant.copy(variantsByUserVariant=t.assistant.variantsByUserVariant+(key to if(lazy)variants+updated else variants.map{if(it.id==mid)updated else it}),activeByUserVariant=if(lazy)t.assistant.activeByUserVariant+(key to variants.size)else t.assistant.activeByUserVariant))
         cache.putHistory(cid,h.copy(turns=h.turns.map{if(it.id==tid)next else it},updatedAt=Instant.ofEpochMilli(now).toString()))
         LocalReplyRunStore(s).syncMediaHistory(cid,sequenceId)
         Delivery(a,false)

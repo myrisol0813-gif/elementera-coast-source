@@ -45,22 +45,29 @@ export async function isSingleChatRunActive(db,cid){
  * heartbeat aborts execution rather than silently allowing another owner. */
 export function maintainSingleChatRun(db,claim,externalSignal){
   const controller=new AbortController();
-  const abort=()=>controller.abort();
-  if(externalSignal?.aborted)abort();
-  else externalSignal?.addEventListener('abort',abort,{once:true});
+  function abort(){
+    controller.abort();
+    // A provider can keep its request open after disconnect. The release
+    // matches this lease only, even if the client has already retried.
+    close().catch(()=>{});
+  }
   let pending=null,closed=null;
   const timer=setInterval(()=>{
     if(pending||closed)return;
     pending=heartbeatSingleChatRun(db,claim).then(ok=>{if(!ok)abort();},abort).finally(()=>{pending=null;});
   },60*1000);
-  return {signal:controller.signal,abort,close(){
+  function close(){
     if(!closed){
-      clearInterval(timer);
+      clearInterval(timer);clearTimeout(deadline);
       externalSignal?.removeEventListener('abort',abort);
       closed=(async()=>{if(pending)await pending;return releaseSingleChatRun(db,claim);})();
     }
     return closed;
-  }};
+  }
+  const deadline=setTimeout(abort,STALE_MS);
+  if(externalSignal?.aborted)abort();
+  else externalSignal?.addEventListener('abort',abort,{once:true});
+  return {signal:controller.signal,abort,close};
 }
 
 export async function hasSingleChatClaim(db,cid,claimId){

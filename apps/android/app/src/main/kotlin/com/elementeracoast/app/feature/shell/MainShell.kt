@@ -1,11 +1,16 @@
 package com.elementeracoast.app.feature.shell
 
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material3.DrawerValue
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.ButtonDefaults
@@ -31,6 +36,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,6 +67,8 @@ import com.elementeracoast.app.feature.memory.MemoryRepository
 import com.elementeracoast.app.feature.serpentdesk.DevHandsRepository
 import com.elementeracoast.app.feature.wolf.GlobalArchiveRepository
 import com.elementeracoast.app.ui.theme.CoastThemePreset
+import com.elementeracoast.app.ui.theme.OrbitPalette
+import com.elementeracoast.app.ui.theme.LocalCoastAppearance
 import com.elementeracoast.app.ui.theme.LocalSnowLetterVisuals
 import com.elementeracoast.app.ui.theme.SnowLetterVisualSettings
 import kotlinx.coroutines.launch
@@ -81,6 +89,7 @@ fun MainShell(
     onOpenRoomType: (RoomType) -> Unit,
     onSelectConversation: (String) -> Unit,
     onSelectSearchHit: (ChatSearchHit) -> Unit,
+    onFinishSearchPreview: () -> Unit = {},
     onNewConversation: () -> Unit,
     onRenameConversation: (String, String) -> Unit,
     onDeleteConversation: (String) -> Unit,
@@ -134,6 +143,8 @@ fun MainShell(
     }
     var openPendingMemoryOnLanding by remember { mutableStateOf(false) }
     var openModelBoxOnLanding by rememberSaveable { mutableStateOf(false) }
+    var orbitSettings by rememberSaveable { mutableStateOf("0,2,0") }
+    var showOrbit by rememberSaveable { mutableStateOf(false) }
     var showThemeWardrobe by remember { mutableStateOf(false) }
     var showWindowContext by rememberSaveable { mutableStateOf(false) }
     var showManual by rememberSaveable { mutableStateOf(false) }
@@ -164,6 +175,11 @@ fun MainShell(
             }
         }
     }
+    var openUpdateOnLanding by rememberSaveable { mutableStateOf(false) }
+    val noticeContext = LocalContext.current
+    val recordPrefs=remember{com.elementeracoast.app.feature.records.RecordsStore(noticeContext).preferences()}
+    var showRecordHint by rememberSaveable{mutableStateOf(false)}
+    var openRecords by rememberSaveable{mutableStateOf(false)}
     // Device-only, shared by both workspace modes. Never interrupt a conversation or install automatically.
     val noticePrefs = remember(headerContext) { headerContext.getSharedPreferences("source_release_notice_v1", android.content.Context.MODE_PRIVATE) }
     val noticeLifecycle = (LocalContext.current as? LifecycleOwner)?.lifecycle
@@ -235,9 +251,21 @@ fun MainShell(
         onSnackbarShown()
     }
 
+    fun moveDrawer(target: DrawerValue) {
+        coroutineScope.launch {
+            if (state.theme == CoastThemePreset.Orbit) {
+                @Suppress("DEPRECATION")
+                drawerState.animateTo(target, tween(230, easing = androidx.compose.animation.core.CubicBezierEasing(.21f,.82f,.23f,1f)))
+            } else if (target == DrawerValue.Open) drawerState.open() else drawerState.close()
+        }
+    }
+    androidx.activity.compose.BackHandler(enabled = state.theme == CoastThemePreset.Orbit && drawerState.isOpen && !showOrbit) {
+        moveDrawer(DrawerValue.Closed)
+    }
+
     fun closeDrawerThen(block: () -> Unit) {
         block()
-        coroutineScope.launch { drawerState.close() }
+        moveDrawer(DrawerValue.Closed)
     }
 
     CompositionLocalProvider(LocalSnowLetterVisuals provides snowLetterVisuals, LocalOpenGuideManual provides { showManual = true }) {
@@ -250,13 +278,15 @@ fun MainShell(
                     drawerOpen = drawerState.isOpen,
                     onSnackbar = onPlaceholder,
                     onRefresh = onRefresh,
-                    onClose = { coroutineScope.launch { drawerState.close() } },
+                    onClose = { moveDrawer(DrawerValue.Closed) },
                     onOpenRoomType = { roomType -> closeDrawerThen { onOpenRoomType(roomType) } },
                     onSelectConversation = { id -> closeDrawerThen { onSelectConversation(id) } },
                     onSelectSearchHit = { hit -> closeDrawerThen { onSelectSearchHit(hit) } },
                     onRenameConversation = onRenameConversation,
                     onDeleteConversation = onDeleteConversation,
-                    onOpenFeature = { destination -> closeDrawerThen { openModelBoxOnLanding = false; onOpenFeature(destination) } },
+                    onOpenFeature = { destination -> closeDrawerThen { openModelBoxOnLanding = false; openUpdateOnLanding = false; onOpenFeature(destination) } },
+                    orbitSticker = orbitSettings.substringAfter(',').substringBefore(',').toInt(),
+                    onOpenOrbit = { if(recordPrefs.getBoolean("seen",false))showOrbit=true else showRecordHint=true },
                     onCycleTheme = { closeDrawerThen { showThemeWardrobe = true } }
                 )
             }
@@ -275,7 +305,7 @@ fun MainShell(
                             CoastTopBar(
                                 state = state,
                                 headerTitle = headerTitle,
-                                onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
+                                onOpenDrawer = { moveDrawer(DrawerValue.Open) },
                                 onBack = onBackToChat,
                                 onOpenModels = onOpenModels,
                                 onRefresh = onRefresh,
@@ -321,11 +351,39 @@ fun MainShell(
                     }
                 }
             ) { innerPadding ->
-                Box(Modifier.fillMaxSize().padding(innerPadding)) {
+                val fade = remember { Animatable(1f) }
+                val orbit = state.theme == CoastThemePreset.Orbit
+                val route = Triple(state.activeFeature, state.activeRoomType.takeIf { orbit }, state.activeConversationId)
+                var previous by remember { mutableStateOf(route) }
+                var distance by remember { mutableStateOf(0f) }
+                var featureMotion by remember { mutableStateOf(false) }
+                LaunchedEffect(route) {
+                    if (route != previous) {
+                        val featureChange = previous.first != route.first
+                        val back = featureChange && route.first == null
+                        featureMotion = featureChange
+                        previous = route
+                        distance = if (!orbit) 0f else if (back) -12f else if (featureChange) 16f else 7f
+                        fade.snapTo(if (orbit) 0f else .86f)
+                        if (!orbit) fade.animateTo(1f, tween(150))
+                        else fade.animateTo(1f, tween(if (back) 180 else if (featureChange) 205 else 155,
+                            easing = androidx.compose.animation.core.CubicBezierEasing(.18f,.78f,.23f,1f)))
+                    }
+                }
+                Box(Modifier.fillMaxSize().padding(innerPadding).graphicsLayer {
+                    val startAlpha = if (featureMotion) .48f else .6f
+                    alpha = if (orbit) startAlpha + (1f - startAlpha) * fade.value else fade.value
+                    val offset = distance.dp.toPx() * (1f - fade.value)
+                    translationX = if (featureMotion) offset else 0f
+                    translationY = if (featureMotion) 0f else offset
+                }) {
                     val feature = state.activeFeature
                     if (feature == null) {
+                      Row(Modifier.fillMaxSize(),verticalAlignment=Alignment.Bottom){
+                        Box(Modifier.weight(1f).fillMaxSize()){
                         ChatWindow(
                             state = state,
+                            onFinishSearchPreview = onFinishSearchPreview,
                             dogtalk = dogtalk,
                             crossWindowRepository = crossWindowRepository,
                             crossWindow = crossWindow,
@@ -351,6 +409,8 @@ fun MainShell(
                             guideTarget = guideRequest,
                             onGuideConsumed = { guideRequest = null }
                         )
+                        }
+                      }
                     } else {
                         FeatureLandingScreen(
                             feature = feature,
@@ -369,6 +429,9 @@ fun MainShell(
                             messages = state.messages,
                             onBackToChat = { openModelBoxOnLanding = false; onBackToChat() },
                             onOpenSearchHit = onSelectSearchHit,
+                            openRecords = openRecords,
+                            onRecordsOpened = { openRecords=false },
+                            onOpenDeck = { showOrbit=true },
                             onRefresh = onRefresh,
                             onUpdateModelPartnerAvatar = onUpdateModelPartnerAvatar,
                             onSelectModel = onSelectModel,
@@ -394,6 +457,7 @@ fun MainShell(
             WindowContextSheet(
                 conversationId = state.activeConversationId,
                 settings = state.contextSettings,
+                settingsBusy = state.isStreaming || state.isFinalizing || state.historyLoading,
                 thoughtSoilEnabled = state.thoughtSoil?.autoRefreshEnabled ?: true,
                 localMode = state.localMode,
                 selectedModel = state.currentModel,
@@ -426,6 +490,29 @@ fun MainShell(
                 localMode = state.localMode,
                 onOpenModelBox = { onDismissModels(); openModelBoxOnLanding = true; onOpenFeature(FeatureDestination.Wolf) }
             )
+        }
+        if(showRecordHint) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest={showRecordHint=false},
+                title={androidx.compose.material3.Text("唱片机")},
+                text={androidx.compose.material3.Text("可在「小组件 → 唱片机」关闭侧栏显示。隐藏入口不会停止播放。")},
+                confirmButton={androidx.compose.material3.TextButton(onClick={
+                    recordPrefs.edit().putBoolean("seen",true).apply()
+                    showRecordHint=false;showOrbit=true
+                }){androidx.compose.material3.Text("知道了")}},
+                dismissButton={androidx.compose.material3.TextButton(onClick={
+                    recordPrefs.edit().putBoolean("seen",true).apply()
+                    showRecordHint=false
+                    closeDrawerThen{openRecords=true;onOpenFeature(FeatureDestination.Daily)}
+                }){androidx.compose.material3.Text("前往唱片机")}}
+            )
+        }
+        if (showOrbit) {
+            OrbitSheet(selection = orbitSettings.substringBeforeLast(',') + "," + LocalCoastAppearance.current.orbitPalette.ordinal,
+                onSelection = { selection ->
+                    orbitSettings = selection
+                    services.wolf.setOrbitPalette(OrbitPalette.fromIndex(selection.substringAfterLast(',').toIntOrNull() ?: 0))
+                }, onDismiss = { showOrbit = false }, onRoom = { room -> closeDrawerThen { onOpenRoomType(room) } })
         }
         if (showThemeWardrobe) {
             ThemeWardrobeSheet(

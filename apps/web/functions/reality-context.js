@@ -10,6 +10,7 @@ export const REALITY_FIELD_LABELS = Object.freeze({
   app_usage: '今日 App 使用时间',
   calendar: '未来 7 天日历',
   steps: '步数',
+  playback: '本机播放快照',
 });
 
 export const APP_USAGE_LIMIT = 5;
@@ -220,6 +221,7 @@ export async function buildRealityContext(env, {
     catch { missing.push(REALITY_FIELD_LABELS.calendar); }
   }
   add('steps', cleanSteps(safeSnapshot.steps));
+  if(selected.includes('playback'))add('playback',playbackText(safeSnapshot.playback));
 
   return {
     enabled: true,
@@ -234,4 +236,24 @@ export function responseModeContext(settings = {}) {
   const enabled = settings?.short_reply_mode === true;
   const segmented = settings?.segmented_bubbles === true;
   return { short_reply_mode: enabled, ...(segmented ? {segmented_bubbles:true} : {}), text: [enabled ? SHORT_REPLY_PROMPT : '', segmented ? "当前窗口开启了分隔气泡。你可以自主决定是否将同一次回复分成几个紧邻的气泡。需要分隔时，只在完整段落之间单独一行输出 <!--tideloom:split-->，前后保留换行；不要在代码块、引用、列表、公式或其他完整结构内使用。无需固定数量，不分隔也可以。这个标记只是显示断点，不会触发新的模型请求。" : ''].filter(Boolean).join('\n\n') };
+}
+
+// A client observation is untrusted data. Only bounded, selected fields reach context and desk.
+function playbackText(s){
+  if(s?.schema!==1||!['web','android'].includes(s.source)||!['playing','paused','buffering','ended'].includes(s.state))return '';
+  const {position_ms:pos,duration_ms:duration,captured_at_ms:at}=s;
+  if(![pos,duration,at].every(Number.isSafeInteger)||pos<0||duration<=0||pos>duration+1000||at<=0||at>8640000000000000)return '';
+  const clean=v=>typeof v==='string'?clip(v,160):'';
+  if(!clean(s.title))return '';
+  const parts=[s.source==='web'?'Web/PWA':'Android',new Date(at).toISOString(),clean(s.title),clean(s.version),s.state,pos+' / '+duration+' ms'];
+  if(s.lyrics_kind==='timed'){
+    for(const [key,label] of [['previous','上句'],['current','当前'],['next','下句']]){
+      const line=s.lyrics?.[key];
+      if(!Number.isSafeInteger(line?.at_ms)||line.at_ms<0||line.at_ms>duration||!clean(line.text))continue;
+      if(key==='next'?line.at_ms<=pos:line.at_ms>pos)continue;
+      parts.push(label+' '+line.at_ms+' ms '+JSON.stringify(clean(line.text)));
+    }
+  }
+  const trimmed=[s.title,s.version,...['previous','current','next'].map(k=>s.lyrics?.[k]?.text)].some(v=>typeof v==='string'&&v.length>160);
+  return parts.filter(Boolean).join(' · ')+(trimmed?' · 已按每项 160 字裁剪':'');
 }

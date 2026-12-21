@@ -1,0 +1,178 @@
+/* A new route gets a fresh panel. Refreshing the same view never replays its entrance. */
+@media (prefers-reduced-motion: no-preference) {
+  #overlayRoot[data-motion="open"] > .feature-panel { animation: coast-in 205ms cubic-bezier(.18,.78,.23,1); }
+  #overlayRoot[data-motion="back"] > .feature-panel { animation: coast-back 180ms cubic-bezier(.18,.78,.23,1); }
+  #overlayRoot[data-motion="replace"] > .feature-panel { animation: coast-fade 140ms ease-out; }
+  #app .sidebar { transition: transform 230ms cubic-bezier(.21,.82,.23,1); }
+  #app .scrim:not([hidden]), #windowContextOverlay:not([hidden]) .window-context-backdrop { animation: coast-fade 165ms ease-out; }
+  #modelQuickPicker { transform-origin: 50% 0; }
+  #attachmentMenu { transform-origin: 18px 100%; }
+  #app .conversation-menu { transform-origin: right top; }
+  #modelQuickPicker:not([hidden]), #attachmentMenu:not([hidden]), #app .conversation-menu:not([hidden]) { animation: coast-pop 165ms cubic-bezier(.18,.8,.27,1.09); }
+  #sideRoomsList:not([hidden]), #toastRoot:not([hidden]) { animation: coast-lift 155ms ease-out; }
+  #windowContextOverlay:not([hidden]) { animation: coast-lift 210ms cubic-bezier(.2,.82,.24,1); }
+  #app .side-rooms-chevron { transition: transform 165ms ease; }
+  #app :is(.icon-button,.composer-primary,.composer-side,.input-action,.feature-back,.feature-head-action,.round-add,.room-top-action,.coast-status-card,.history-item,.account-row,.model-button,.theme-choice,.coast-player-open) {
+    transition: scale 145ms cubic-bezier(.18,.82,.24,1.22), translate 145ms ease, background-color 135ms ease;
+  }
+  #app :is(.icon-button,.composer-primary,.composer-side,.input-action,.feature-back,.feature-head-action,.round-add,.room-top-action,.coast-status-card,.model-button):enabled:active {
+    scale: .945; translate: 0 1px; transition-duration: 55ms;
+  }
+  #app :is(.history-item,.account-row,.theme-choice,.coast-player-open):enabled:active { scale: .985; transition-duration: 55ms; }
+  .ec-dialog[open] .ec-unit { animation: coast-pop 190ms cubic-bezier(.2,.85,.2,1); }
+  .ec-dialog[open]::backdrop { animation: coast-fade 165ms ease-out; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #app .sidebar, #app .side-rooms-chevron { transition: none; }
+}
+@keyframes coast-in { from { opacity:.48; translate:16px 0; } to { opacity:1; translate:0 0; } }
+@keyframes coast-back { from { opacity:.52; translate:-12px 0; } to { opacity:1; translate:0 0; } }
+@keyframes coast-fade { from { opacity:0; } to { opacity:1; } }
+@keyframes coast-pop { from { opacity:.1; scale:.945; } to { opacity:1; scale:1; } }
+@keyframes coast-lift { from { opacity:.12; translate:0 10px; } to { opacity:1; translate:0 0; } }
+
+/* Orbit is one extra palette. All existing font, bubble and accent choices still apply. */
+:root[data-theme="orbit"] {
+  color-scheme: light;
+  --bg:#f5eedf; --surface:#efe3cc; --surface-soft:#e9dbc2; --surface-raised:#fff9eb;
+  --text:#322c27; --text-soft:#584b3e; --muted:#70604f; --line:#cfbfa5;
+  --user:#d0e2d7; --selection:#d3d7b9; --accent:#a13c2a; --accent-contrast:#fff8e8;
+  --danger:#9f2c2b; --success:#41604a; --shadow:0 8px 24px #4c35242e;
+  --coast-body:#29444f; --coast-key:#fff5de; --coast-key-side:#b8ae96;
+  --coast-display:#b7d8cf; --coast-display-ink:#203441; --coast-signal:#ed925e; --coast-case-ink:#fff5de;
+}
+.theme-choice[data-value="orbit"]::after {
+  border-radius:6px; background:linear-gradient(130deg,#294656 0 40%,#a8dacf 40% 55%,#f3e9d6 55% 82%,#ef7746 82%);
+}
+.coast-player-open {
+  display:flex; width:calc(100% - 8px); margin:4px auto 7px; gap:9px; align-items:center;
+  text-align:left; padding:8px 12px; background:var(--coast-body,var(--surface)); color:var(--coast-case-ink,var(--text)); cursor:pointer;
+  border:1px solid #142e40; border-radius:9px; box-shadow:inset 0 1px #89a3af,0 2px #132c38,0 3px 4px #48261044;
+}
+.coast-player-open span { display:grid; flex:1; }
+.coast-player-open strong { font-size:14px; }
+.coast-player-open small { font:700 10px/1.5 monospace; letter-spacing:.08em; }
+.coast-player-open svg { width:42px; height:42px; flex:none; }
+.ec-dialog { background:transparent; padding:0; border:0; overflow:visible; margin:auto; width:min(91vw,125vh,930px); width:min(91vw,125dvh,930px); max-width:95vw; max-height:none; }
+.ec-dialog::backdrop { background:#0e242dd9; }
+@media (max-width:675px) and (min-height:491px), (max-width:675px) and (orientation:portrait) {
+  .ec-dialog { width:min(92vw,46vh,440px); width:min(92vw,46dvh,440px); }
+}
+.coast-player-open .coast-player-decal { flex:none; transform:rotate(-7deg); }
+.coast-player-open .coast-player-decal svg { width:40px; height:36px; }
+:root[data-theme="orbit"][data-deck-case="1"] {
+  --coast-body:#34383c; --coast-key:#e3e1d9; --coast-key-side:#a49f92; --coast-display:#c8d7b8;
+  --bg:#eeeae0; --surface:#e6e1d6; --surface-soft:#ddd8cc; --user:#d4ddc6; --accent:#495c3c;
+}
+:root[data-theme="orbit"][data-deck-case="2"] {
+  --coast-body:#773c4d; --coast-key:#ffe7d9; --coast-key-side:#bb8f85; --coast-display:#f1c6c3; --coast-display-ink:#653044; --coast-signal:#ff927c;
+  --bg:#faeee9; --surface:#f3deda; --surface-soft:#eed4cc; --user:#f3d2c9; --accent:#98334a;
+}
+:root[data-theme="orbit"][data-deck-case="3"] {
+  --coast-body:#f6f0e5; --coast-key:#dbc5a0; --coast-key-side:#aa9066;
+  --coast-display:#ded9bd; --coast-display-ink:#514838; --coast-signal:#c99961; --coast-case-ink:#514838;
+  --bg:#f8f3e9; --surface:#f1e9d8; --surface-soft:#ede2cc; --surface-raised:#fffaf0; --user:#e9ddc2; --accent:#95652e;
+}
+:root[data-theme="orbit"][data-deck-case="4"] {
+  --coast-body:#455b5d; --coast-key:#dbe3d5; --coast-key-side:#9aafa0;
+  --coast-display:#c2d4cf; --coast-signal:#dca678;
+  --bg:#edf0e7; --surface:#e3e9df; --surface-soft:#dce4da; --surface-raised:#fbfbf2; --user:#cbded6; --accent:#456b61;
+}
+:root[data-theme="orbit"] :is(.topbar,.feature-head) {
+  background:var(--coast-body); color:var(--coast-case-ink); border-bottom:1px solid color-mix(in srgb,var(--coast-body) 75%,#203441);
+}
+:root[data-theme="orbit"] :is(.feature-head p,.room-heading small) { color:var(--coast-case-ink); }
+:root[data-theme="orbit"] .model-button {
+  background:var(--coast-display); color:var(--coast-display-ink); padding:4px 8px; min-height:32px; border-radius:5px;
+  box-shadow:inset 0 0 0 1px #667d78,inset 0 2px #8ca9a1;
+}
+:root[data-theme="orbit"] .model-name { color:var(--coast-display-ink); }
+:root[data-theme="orbit"] :is(.model-quick-picker,.feature-body,.feature-panel > footer) { color:var(--text); }
+/* Solid key face and inset side wall, with no gradient or layout-affecting shadow. */
+:root[data-theme="orbit"] :is(.icon-button,.feature-back,.room-top-action,.feature-head-action,.round-add,.composer-side,.composer-primary,.action-button,.variant-switch button,.memory-tabs button,.button-row button,.primary-wide,.model-toolbar button,.model-actions button,.letter-details button,.local-room-state button,.lighthouse-letter button,.memory-filter-chip,.self-portrait-toolbar button,.coast-vault-modes button,.coast-vault-query-row button,.coast-vault-kinds button,.coast-vault-note-line button,.coast-vault-actions button,.coast-vault-note-buttons button,.coast-vault-rename-actions button,.coast-vault-image-toolbar button,.daily-sync-note button,.diary-card-actions button,.moment-actions button,.moment-comment-editor button) {
+  --orbit-button-face:var(--coast-key); --orbit-button-side:var(--coast-key-side);
+  border-radius:7px; background:var(--orbit-button-face); color:#203441;
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--orbit-button-side) 80%,#29444f),inset 0 -3px var(--orbit-button-side),inset 0 1px #ffffff90;
+}
+:root[data-theme="orbit"] :is(.action-button,.variant-switch button) {
+  border-radius:6px; box-shadow:inset 0 -2px var(--orbit-button-side),inset 0 1px #ffffff90;
+}
+:root[data-theme="orbit"] :is(.action-button.is-active,.memory-tabs button.is-active,.self-portrait-toolbar button.is-active,.model-actions .is-current,.coast-vault-modes button[aria-current="page"],.coast-vault-kinds button[aria-current="true"],.moment-actions .is-liked) {
+  --orbit-button-face:var(--coast-display); --orbit-button-side:#8da89d;
+}
+:root[data-theme="orbit"] :is(.composer-primary,.round-add,.primary-wide,.button-row .primary) {
+  --orbit-button-face:var(--coast-signal); --orbit-button-side:#b77550;
+}
+:root[data-theme="orbit"] .composer[data-finalizing="true"] .composer-primary {
+  --orbit-button-face:var(--coast-display); --orbit-button-side:#8da89d;
+  background:var(--orbit-button-face); color:var(--coast-display-ink);
+}
+:root[data-theme="orbit"] :is(.action-button,.variant-switch button,.memory-tabs button):disabled { opacity:.45; }
+:root[data-theme="orbit"] :is(.feature-card,.model-quick-card,.composer-attachment-menu,.conversation-menu,.window-context-sheet) {
+  border-radius:10px; background:var(--surface-raised); border:1px solid #c8b494;
+  box-shadow:0 3px #c7bda8;
+}
+:root[data-theme="orbit"] .coast-status-card {
+  border-radius:6px; background:var(--coast-display); color:var(--coast-display-ink);
+  box-shadow:inset 0 0 0 1px #789e96,inset 0 2px #91b2a9;
+}
+:root[data-theme="orbit"] .sidebar-search { background:var(--surface-raised); box-shadow:inset 0 1px #c7bda8; border-radius:7px; }
+:root[data-theme="orbit"] .paper-chat-canvas { background:var(--bg); }
+/* Bubble face, two rivets and a left receiver mark. Respect the existing --user override. */
+:root[data-theme="orbit"] :is(.user-bubble,.assistant-text) {
+  position:relative; border-radius:12px;
+  box-shadow:inset 0 0 0 1px #20344145,0 4px color-mix(in srgb,var(--orbit-bubble-fill) 74%,#203441);
+  --orbit-bubble-fill:var(--orbit-user-bubble,var(--user));
+  background-color:var(--orbit-bubble-fill);
+  background-image:radial-gradient(circle at 7px 7px,#939b8b 0 1.7px,transparent 2px),radial-gradient(circle at calc(100% - 7px) 7px,#939b8b 0 1.7px,transparent 2px);
+}
+:root[data-theme="orbit"] .assistant-text { --orbit-bubble-fill:var(--orbit-assistant-bubble,var(--surface-raised)); background-color:var(--orbit-bubble-fill); padding:10px 13px; }
+:root[data-theme="orbit"] .assistant-text:not(:empty)::before {
+  content:''; position:absolute; left:1px; top:17px; width:3.5px; height:14px;
+  border-radius:3px; background:#71998e; pointer-events:none;
+}
+:root[data-theme="orbit"] .assistant-text:empty { padding:0; box-shadow:none; background:none; }
+:root[data-theme="orbit"] .model-metadata-trace {
+  border-radius:9px; background:var(--coast-key); box-shadow:0 3px var(--coast-key-side);
+}
+:root[data-theme="orbit"] .model-metadata-trace[open] { background:var(--surface-raised); }
+:root[data-theme="orbit"] .thought-soil-entry {
+  padding:4px 10px; border-radius:8px; color:var(--coast-display-ink);
+  background:var(--coast-display); box-shadow:inset 0 0 0 1px #789e96;
+}
+:root[data-theme="orbit"] .composer--chat { background:var(--bg); border-top:1px solid var(--line); box-shadow:none; padding-bottom:calc(8px + var(--safe-bottom)); }
+:root[data-theme="orbit"] .input-pill { background:var(--surface-raised); border-radius:9px; border:1px solid #c8bda7; box-shadow:inset 0 2px #e5ddca; }
+
+/* Face is clipped to its own circular 28px content box; transparent tooth gaps show the paper, never the avatar. */
+:root[data-theme="orbit"] .assistant-head .avatar {
+  position:relative; box-sizing:border-box; width:36px; height:36px;
+  padding:4px; border:0; border-radius:50%; background-color:transparent;
+  background-size:cover; background-origin:content-box; background-clip:content-box;
+  overflow:visible;
+}
+:root[data-theme="orbit"] .assistant-head .avatar::before {
+  content:''; position:absolute; inset:0; pointer-events:none;
+  background:center/100% 100% no-repeat url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2036%2036%22%3E%3Cpath%20d%3D%22M31.35%2012.59L31.89%2014.20L35.33%2014.69L35.33%2021.31L31.89%2021.80L31.35%2023.41L31.26%2023.61L30.51%2025.13L32.59%2027.92L27.92%2032.59L25.13%2030.51L23.61%2031.26L23.41%2031.35L21.80%2031.89L21.31%2035.33L14.69%2035.33L14.20%2031.89L12.59%2031.35L12.39%2031.26L10.87%2030.51L8.08%2032.59L3.41%2027.92L5.49%2025.13L4.74%2023.61L4.65%2023.41L4.11%2021.80L0.67%2021.31L0.67%2014.69L4.11%2014.20L4.65%2012.59L4.74%2012.39L5.49%2010.87L3.41%208.08L8.08%203.41L10.87%205.49L12.39%204.74L12.59%204.65L14.20%204.11L14.69%200.67L21.31%200.67L21.80%204.11L23.41%204.65L23.61%204.74L25.13%205.49L27.92%203.41L32.59%208.08L30.51%2010.87L31.26%2012.39Z%20M32%2018%20A14%2014%200%201%200%204%2018%20A14%2014%200%201%200%2032%2018Z%22%20fill%3D%22%23bfc9bb%22%20fill-rule%3D%22evenodd%22%20stroke%3D%22%23667d78%22%20stroke-width%3D%22.55%22%2F%3E%3Ccircle%20cx%3D%2218%22%20cy%3D%2218%22%20r%3D%2214.25%22%20fill%3D%22none%22%20stroke%3D%22%23f5e6c5%22%20stroke-width%3D%22.7%22%2F%3E%3C%2Fsvg%3E");
+}
+:root[data-theme="orbit"] .message.assistant:has(.typing-cursor) .avatar::after {
+  content:''; position:absolute; right:0; bottom:0; width:5px; height:5px;
+  border-radius:50%; background:#ed925e; pointer-events:none;
+}
+@media (prefers-reduced-motion:no-preference) {
+  :root[data-theme="orbit"] .message.assistant:has(.typing-cursor) .avatar::before {
+    animation:orbit-avatar-gear 8.5s linear infinite;
+  }
+  :root[data-theme="orbit"] :is(.icon-button,.feature-back,.room-top-action,.feature-head-action,.round-add,.composer-side,.composer-primary,.action-button,.variant-switch button,.memory-tabs button,.button-row button,.primary-wide,.model-toolbar button,.model-actions button,.letter-details button,.local-room-state button,.lighthouse-letter button,.memory-filter-chip,.self-portrait-toolbar button,.coast-vault-modes button,.coast-vault-query-row button,.coast-vault-kinds button,.coast-vault-note-line button,.coast-vault-actions button,.coast-vault-note-buttons button,.coast-vault-rename-actions button,.coast-vault-image-toolbar button,.daily-sync-note button,.diary-card-actions button,.moment-actions button,.moment-comment-editor button):enabled:active {
+    scale:1; translate:0 1.8px;
+  }
+}
+@keyframes orbit-avatar-gear { to { transform:rotate(1turn); } }
+/* Navigation stays flat. */
+:root[data-theme="orbit"] .history-item.is-active { background:var(--selection); }
+
+/* Shared global actions are scoped to explicit control owners, not navigation rows or dialog internals. */
+:root[data-theme="orbit"] :is(.icon-button,.feature-back,.room-top-action,.feature-head-action,.round-add,.composer-side,.composer-primary,.action-button,.variant-switch button,.memory-tabs button,.button-row button,.primary-wide,.model-toolbar button,.model-actions button,.letter-details button,.local-room-state button,.lighthouse-letter button,.memory-filter-chip,.self-portrait-toolbar button,.coast-vault-modes button,.coast-vault-query-row button,.coast-vault-kinds button,.coast-vault-note-line button,.coast-vault-actions button,.coast-vault-note-buttons button,.coast-vault-rename-actions button,.coast-vault-image-toolbar button,.daily-sync-note button,.diary-card-actions button,.moment-actions button,.moment-comment-editor button):focus-visible { outline:2px solid color-mix(in srgb,var(--accent) 72%,white); outline-offset:2px; }
+
+:root[data-theme="orbit"] :is(.diary-card-actions .is-delete,.button-row .danger,.coast-vault-actions .danger) { color:var(--danger); }
+
+.coast-player-open[hidden]{display:none!important}

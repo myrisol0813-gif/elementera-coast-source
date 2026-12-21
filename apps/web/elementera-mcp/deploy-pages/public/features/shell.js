@@ -1,14 +1,15 @@
 import { q, qa } from '../core/dom.js';
 
-const THEMES = Object.freeze(['light', 'dark', 'gold', 'paper', 'mist', 'sage', 'blush', 'warm-moss']);
+const THEMES = Object.freeze(['light', 'dark', 'gold', 'paper', 'mist', 'sage', 'blush', 'warm-moss', 'orbit']);
 const THEME_LABELS = Object.freeze({
   light: '浅色', dark: '深色', gold: '黑金',
-  paper: '雪粒信笺', mist: '海雾蓝', sage: '苔原绿', blush: '薄暮粉', 'warm-moss': '暖苔信笺',
+  paper: '雪粒信笺', mist: '海雾蓝', sage: '苔原绿', blush: '薄暮粉', 'warm-moss': '暖苔信笺', orbit: '光碟机',
 });
 const THEME_BACKGROUNDS = Object.freeze({
   light: '#ffffff', dark: '#171717', gold: '#0b0b0c',
-  paper: '#edf3f6', mist: '#eaf3f7', sage: '#eef2e9', blush: '#f8eff2', 'warm-moss': '#f1eee7',
+  paper: '#edf3f6', mist: '#eaf3f7', sage: '#eef2e9', blush: '#f8eff2', 'warm-moss': '#f1eee7', orbit: '#29444f',
 });
+const ORBIT_CASE_META = Object.freeze(['#29444f','#34383c','#773c4d','#f6f0e5','#455b5d']);
 const ROOTS = Object.freeze({
   sidebar: '#sidebar',
   scrim: '#scrim',
@@ -20,25 +21,93 @@ const SIDEBAR_LOCAL_ACTIONS = new Set([
   'chat:delete-conversation',
 ]);
 const DAILY_ROUTES = new Set([
-  'daily-home', 'moments', 'moments-compose', 'diary', 'diary-compose', 'daily-placeholder',
+  'daily-home', 'moments', 'moments-compose', 'diary', 'diary-compose', 'daily-placeholder', 'records',
 ]);
 
 export function createShell({ storage }) {
   let viewportCleanup = null;
+  let deck = null;
+  let deckDialog = null;
+  let deckRevision = 0;
+  let shellRouter;
+  function updateRecordsEntry(){const b=q('.coast-player-open');if(b)b.hidden=localStorage.getItem('coast.records.sidebar')==='hidden';}
+  function firstRecords(){if(localStorage.getItem('coast.records.seen')==='yes')return openDeck();const d=document.createElement('dialog');d.className='ec-welcome';d.setAttribute('aria-label','关于光碟机');d.innerHTML='<strong>光碟机</strong><p>换主题后，光碟机依然在侧栏。想隐藏入口，可以到「小组件 → 唱片机 → 设置」里关闭。</p><button value="ok">知道了</button><button value="settings">前往唱片机</button>';d.addEventListener('click',e=>{const v=e.target.closest('button')?.value;if(!v)return;localStorage.setItem('coast.records.seen','yes');d.close();if(v==='settings')shellRouter?.open('records');else void openDeck();});d.addEventListener('close',()=>d.remove(),{once:true});document.body.append(d);d.showModal();}
+
+  function releaseDeck() {
+    deckRevision++;
+    delete document.documentElement.dataset.deckCase;
+    q('.coast-player-decal')?.replaceChildren();
+    deck?.destroy();
+    deck = null;
+    deckDialog?.remove();
+    deckDialog = null;
+  }
+
+  async function openDeck() {
+    const revision = ++deckRevision;
+    if (!deckDialog) {
+      const { mountDeck, decal } = await import('./coast-deck.js');
+      if (revision !== deckRevision) return;
+      const dialog = document.createElement('dialog');
+      dialog.className = 'ec-dialog';
+      dialog.setAttribute('aria-label', '光碟机');
+      const host = document.createElement('div');
+      host.className = 'ec-mount';
+      dialog.append(host);
+      const player = mountDeck(host, {
+        initialSkin: storage.read().preferences.orbitCase,
+        onClose() { dialog.close(); },
+        onPlayer(page) {
+          dialog.close();
+          const stop=shellRouter.subscribe(({reason,previous})=>{
+            if(previous?.params?.fromDeck&&reason!=='refresh'&&reason!=='open'){
+              stop();
+              if(reason==='back'&&deckDialog===dialog&&!dialog.open)dialog.showModal();
+            }
+          });
+          return shellRouter.open('records',{page,fromDeck:true});
+        },
+        onChange({ skin, sticker }) {
+          document.documentElement.dataset.deckCase = String(skin);
+          if (storage.read().preferences.orbitCase !== skin) storage.update(state => { state.preferences.orbitCase = skin; });
+          const meta=q('meta[name="theme-color"]'); if(meta&&document.documentElement.dataset.theme==='orbit')meta.content=ORBIT_CASE_META[skin]||ORBIT_CASE_META[0];
+          const slot = q('.coast-player-decal');
+          if (slot) slot.innerHTML = decal(sticker);
+        },
+        onOpen(track) {
+          dialog.close();
+          // Route through the existing chat owner, including its pending-work checks.
+          q(`#mainRooms [data-action="chat:open-type"][data-kind="${track.room}"]`)?.click();
+        },
+      });
+      dialog.addEventListener('close', () => player.stop());
+      dialog.addEventListener('click', event => {
+        if (event.target === dialog) dialog.close();
+      });
+      document.body.append(dialog);
+      deck = player;
+      deckDialog = dialog;
+    }
+    if (!deckDialog.open) deckDialog.showModal();
+  }
 
   function applyPreferences() {
     const preferences = storage.read().preferences;
     const theme = THEMES.includes(preferences.theme) ? preferences.theme : 'light';
+    if (theme !== 'orbit') releaseDeck();
     document.documentElement.dataset.theme = theme;
     document.documentElement.dataset.fontMode = ['classic', 'soft', 'note'].includes(preferences.fontMode) ? preferences.fontMode : 'classic';
-    if (preferences.userBubble) document.documentElement.style.setProperty('--user', preferences.userBubble);
-    else document.documentElement.style.removeProperty('--user');
+    if (theme === 'orbit') document.documentElement.dataset.deckCase = String(preferences.orbitCase || 0);
+    const root=document.documentElement;
+    for (const [variable,value] of [['--user',theme==='orbit'?'':preferences.userBubble],['--orbit-user-bubble',theme==='orbit'?preferences.orbitUserBubble:''],['--orbit-assistant-bubble',theme==='orbit'?preferences.orbitAssistantBubble:'']]) {
+      if(value)root.style.setProperty(variable,value);else root.style.removeProperty(variable);
+    }
     if (preferences.accent) document.documentElement.style.setProperty('--accent', preferences.accent);
     else document.documentElement.style.removeProperty('--accent');
     const label = q('#themeLabel');
     if (label) label.textContent = THEME_LABELS[theme];
     const themeMeta = q('meta[name="theme-color"]');
-    if (themeMeta) themeMeta.content = THEME_BACKGROUNDS[theme];
+    if (themeMeta) themeMeta.content = theme==='orbit'?(ORBIT_CASE_META[preferences.orbitCase]||ORBIT_CASE_META[0]):THEME_BACKGROUNDS[theme];
   }
 
   function syncViewportHeight() {
@@ -137,6 +206,9 @@ export function createShell({ storage }) {
   }
 
   function handleAction(name) {
+    if (name === 'deck') return firstRecords();
+    if (name === 'records-open') return openDeck();
+    if (name === 'records-sidebar') {localStorage.setItem('coast.records.sidebar',localStorage.getItem('coast.records.sidebar')==='hidden'?'shown':'hidden');updateRecordsEntry();return shellRouter?.refresh();}
     if (name === 'toggle-side-rooms') return toggleSideRooms();
     if (name === 'open-sidebar') return openSidebar();
     if (name === 'close-sidebar') return closeSidebar();
@@ -147,6 +219,8 @@ export function createShell({ storage }) {
   }
 
   function mount(context = {}) {
+    shellRouter=context.router;
+    updateRecordsEntry();
     bindViewportHeight();
     restoreSideRooms();
     applyPreferences();
@@ -161,6 +235,7 @@ export function createShell({ storage }) {
   }
 
   function destroy() {
+    releaseDeck();
     viewportCleanup?.();
     viewportCleanup = null;
     document.documentElement.style.removeProperty('--app-viewport-height');
