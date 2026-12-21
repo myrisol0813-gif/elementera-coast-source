@@ -19,7 +19,7 @@ for (const field of ['date', 'time', 'calendar']) {
 for (const field of ['weather', 'battery', 'location', 'recent_app', 'app_usage', 'steps']) {
   assert.doesNotMatch(settings, new RegExp(`\\['${field}'[^\\n]+\\]`), `${field} should not be a source PWA reality option`);
 }
-assert.match(settings, /PWA 只递入日期、时间和未来 7 天日历/);
+assert.match(settings, /PWA 可按选择递入日期、时间、未来 7 天日历和本机播放快照/);
 assert.doesNotMatch(settings, /window-weather-save|windowWeatherCity/);
 assert.match(settings, /现实上下文/);
 assert.match(settings, /整理当前对话的纸条/);

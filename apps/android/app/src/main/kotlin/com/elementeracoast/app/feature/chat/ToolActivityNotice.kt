@@ -22,18 +22,18 @@ import kotlinx.coroutines.flow.asStateFlow
 data class ToolActivityNotice(
     val id: String,
     val text: String,
-    val success: Boolean = true
+    val success: Boolean = true,val conversationId:String?=null,val petPhase:String?=null,val at:Long=0L
 )
 
 object ToolActivityBus {
     private val _notice = MutableStateFlow<ToolActivityNotice?>(null)
     val notice = _notice.asStateFlow()
 
-    fun publish(id: String, text: String, success: Boolean = true) {
+    fun publish(id: String, text: String, success: Boolean = true,conversationId:String?=null,toolName:String?=null) {
         val cleanId = id.trim()
         val cleanText = text.trim()
         if (cleanId.isBlank() || cleanText.isBlank()) return
-        _notice.value = ToolActivityNotice(cleanId, cleanText, success)
+        _notice.value = ToolActivityNotice(cleanId, cleanText, success,conversationId,toolName?.let{if(Regex("read|search|list|fetch",RegexOption.IGNORE_CASE).containsMatchIn(it))"reading" else "tool"},android.os.SystemClock.elapsedRealtime())
     }
 
     fun clear(id: String) {

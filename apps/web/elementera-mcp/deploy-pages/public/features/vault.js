@@ -53,7 +53,7 @@ export function createCoastVault({ router, chat, toast }) {
     const image = item.kind === 'image';
     const originalName = saved ? item.excerpt || '' : item.name || '';
     const name = image
-      ? (item.display_name || originalName || '海岸影像')
+      ? (item.display_name || originalName || '前端影像')
       : saved ? (item.kind === 'text' ? '文字摘录' : item.kind === 'soil'
         ? '原位纸条' : audio ? '语音收藏' : '媒体收藏')
         : item.name || (audio ? '已生成语音' : '媒体');
@@ -231,7 +231,7 @@ export function createCoastVault({ router, chat, toast }) {
       body: modeBar + searchForm + upload + migration + itemsHtml + (next
         ? '<button type="button" class="coast-vault-next" data-action="vault:more" data-cursor="' +
           escapeAttribute(next) + '">下一页</button>' : '') +
-        '<p class="coast-vault-hint">媒体库收录当前可访问的海岸附件和已生成语音；原来不存在或已经失效的文件无法凭索引恢复。</p>',
+        '<p class="coast-vault-hint">媒体库收录当前可访问的前端附件和已生成语音；原来不存在或已经失效的文件无法凭索引恢复。</p>',
     };
   }
 
@@ -404,6 +404,7 @@ export function createCoastVault({ router, chat, toast }) {
       return;
     }
     if (name === 'source') {
+      if(item.detached)return toast('原聊天已删除，独立珍藏仍保留。');
       const mediaId=item.source_id||item.id;
       if(['audio','image'].includes(item.kind)&&/^(att|voice)_dream_/.test(mediaId)){
         return router.open('dream-tide-activity',{conversationId:item.conversation_id,mediaId});

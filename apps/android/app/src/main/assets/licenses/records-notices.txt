@@ -1,0 +1,431 @@
+Additional component notices
+
+
+androidx.exifinterface:exifinterface:1.3.6
+POM: The Apache Software License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0.txt)
+POM sha256=59cfe5bd98506c27617b778143eb09a6b986a5417a0b1b0fd8b875eaa8db4bab
+Sources sha256=90df2b40e195bce9d2294ff0224f3f37d65d253ea7e804a11a835ddb3929dffa
+Runtime artifact exifinterface:aar sha256=1804105e9e05fdd8f760413bad5de498c381aa329f4f9d94c851bc891ac654c6
+Notice original source copyright headers: SHA256 033b42607449a80992f5dd49ed3391e30892caceb2db8b5467b86b3b131c4eea
+Notice Apache-2.0 original Guava COPYING: SHA256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+
+androidx.media3:media3-common:1.4.1
+POM: The Apache Software License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0.txt)
+POM sha256=ff48f952c6fb65662a720f83d52b123c20082e9cade754320df44d9cae662bc9
+Sources sha256=4f3b869087f7d3c390fbb79c1f0b39928bfc05f18a54bc623ff7628a3c19bbd4
+Runtime artifact media3-common:aar sha256=973e5e7b0ecf8e6c8cd825cab35145b84c56020af7c3ec52815e595ef71baa16
+Notice original source copyright headers: SHA256 c4b8551efecd0d3e33989eefd4cf3e1903164b42404d3dc0955724acf1b55cd1
+Notice Apache-2.0 original Guava COPYING: SHA256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+
+androidx.media3:media3-container:1.4.1
+POM: The Apache Software License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0.txt)
+POM sha256=67e07e64ceebb75c5c39d7ed5a731810f8ce0d9d7fda05522374b48f9f0bef27
+Sources sha256=8512bb2e8f8f3ffb4efbd00ccd326da951dc5f3407cba025cd9842c8158b68ad
+Runtime artifact media3-container:aar sha256=65b6d22c96dfb5ce76754b08f5b004ee0dbdbe60793c5eab9f95c1f54f95f4b0
+Notice original source copyright headers: SHA256 3cd3a15d59421bc0871f32d76156b7c4bbb735f86a5623c65dda469861821285
+Notice Apache-2.0 original Guava COPYING: SHA256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+
+androidx.media3:media3-database:1.4.1
+POM: The Apache Software License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0.txt)
+POM sha256=f37770c0d8ff610241c5e775ccb9376120925bd4f9a3b3893096a123f36851de
+Sources sha256=1baca4ff0a32e76d08b92ed5d33e0278aa34a9e9c537edbc2fd39573e8ec46a3
+Runtime artifact media3-database:aar sha256=2170ae6448cd499fc570dafa81e5687ad813995b7c2b7ff6801acaaa9a88bb4a
+Notice original source copyright headers: SHA256 97f52b1b9cbde3d972edab029168c1f7c8869e9cd3e435918c0fb19f1ea1174a
+Notice Apache-2.0 original Guava COPYING: SHA256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+
+androidx.media3:media3-datasource:1.4.1
+POM: The Apache Software License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0.txt)
+POM sha256=e36ef0d3ff89283389b0a38e6f27331558c40ea2194e6f6c87f43f2d8c719832
+Sources sha256=56ec0b70a9adf2aab66b799d49ac59edb203f85ab48e7c4ed023806f4a3a41f8
+Runtime artifact media3-datasource:aar sha256=1c0bb41ee88a6bfaf24720bbfe2d29a033abad21c30e0921efbdce6c1fa28842
+Notice original source copyright headers: SHA256 1048e757b211512c1e058bd74ebb27c95e8acc03bb6cc7a54c69de88f6799d4d
+Notice Apache-2.0 original Guava COPYING: SHA256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+
+androidx.media3:media3-decoder:1.4.1
+POM: The Apache Software License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0.txt)
+POM sha256=1d3306347cd68526c651852e7232ebc66e4015abde71490a0e173aa5595b5ded
+Sources sha256=ad480c1cf5420ae0800223843016dcd16fcc13055f2904182f7879c899faf69b
+Runtime artifact media3-decoder:aar sha256=f7d97c5a39dca3c3c21bc8a70145d931d8633ed0dae89198c370e7b7e3c3f183
+Notice original source copyright headers: SHA256 895e566fbb1da3fc199fa16ce2b220d12a07654d0f5d1a2c7916de2942b97cd3
+Notice Apache-2.0 original Guava COPYING: SHA256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+
+androidx.media3:media3-exoplayer:1.4.1
+POM: The Apache Software License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0.txt)
+POM sha256=60f4ccd8872495ae3ee7df21a06bf0b418941387195c8eb32ed03445730cb0b5
+Sources sha256=7488386cb3da92d461c14437807ef95d14034f110b783c8b017705f694957852
+Runtime artifact media3-exoplayer:aar sha256=66cd0f99209191660823d32c8fc329e383a8a7ff33e0d676632387361abcba70
+Notice original source copyright headers: SHA256 709c98cbae31c97ff7a8625dab328aca130489a84036e64cb661fd64e7792013
+Notice Apache-2.0 original Guava COPYING: SHA256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+
+androidx.media3:media3-extractor:1.4.1
+POM: The Apache Software License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0.txt)
+POM sha256=97de06a4e1c83919e05a2de63a6bb3ac516c7638f46176f1bf647e716f6f357c
+Sources sha256=e1f27d7b6173e02f7bdb00ea88f4e47e308f1d59f67d447911ebab6d29740e47
+Runtime artifact media3-extractor:aar sha256=1f51e4633e1e6137f0a4b80552afc399e269208b700352f96543d4513be6bf28
+Notice original source copyright headers: SHA256 1e3ce9eab3ea6c4163aa8cb77314d5aabb2c766e205a81f82323267dfcba54b5
+Notice Apache-2.0 original Guava COPYING: SHA256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+
+androidx.media3:media3-session:1.4.1
+POM: The Apache Software License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0.txt)
+POM sha256=d8819a82b42033d1b68d9bfeafd309ddc235eb0504aaff51f33103d891df7c74
+Sources sha256=53ba43211ea0d77be4997f265aa96462c148636e8c7182f6213a241514f0953e
+Runtime artifact media3-session:aar sha256=b619b200405e237136e7daaaec79eb694348f0562390c8b8b545a4294e3641d4
+Notice original source copyright headers: SHA256 21f562d51a87e1a6dc85b71a049e5aa4d7f8c196ee347ffd5c4a35ead64653c7
+Notice Apache-2.0 original Guava COPYING: SHA256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+
+androidx.media:media:1.7.0
+POM: The Apache Software License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0.txt)
+POM sha256=696656b7e3ebdeef216edb2d8bbaa0f395248864c2fc34b199fbc24f3266b8e1
+Sources sha256=a8d1d2cf78fcbe0c0bf4adedb1b88468e0a02bf4fa28af376f88fc916e2091e6
+Runtime artifact media:aar sha256=81a199ee87c6d3d59fb35f7dbec71b3f1d507128611099b6ac3a4b1c5a0bf1f9
+Notice original source copyright headers: SHA256 379fe44449c06e828bace8aa4d7cb1209560ea2de95f504e4bad7c74570184b4
+Notice Apache-2.0 original Guava COPYING: SHA256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+
+com.google.guava:failureaccess:1.0.2
+POM: The Apache Software License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0.txt); inherited via com.google.guava:guava-parent:26.0-android POM sha256=f8698ab46ca996ce889c1afc8ca4f25eb8ac6b034dc898d4583742360016cc04
+POM sha256=19ebc6f4bdb4edbb3d07b6ee994f846b54ef295582a9b5634719ffa9f31d03b2
+Sources sha256=dd3bfa5e2ec5bc5397efb2c3cef044c192313ff77089573667ff97a60c6978e0
+Runtime artifact failureaccess:jar sha256=8a8f81cf9b359e3f6dfa691a1e776985c061ef2f223c9b2c80753e1b458e8064
+Notice original source copyright headers: SHA256 29559a775700608f950b5abd8f6601b00afe084f3f3f60f577698391fbb1cff2
+Notice Apache-2.0 original Guava COPYING: SHA256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+
+com.google.guava:guava:33.0.0-android
+POM: Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0.txt); inherited via com.google.guava:guava-parent:33.0.0-android POM sha256=5af483b78c49de78c49faedd2a58752784a44c8363f5e25e52e297814c09177a
+POM sha256=d11ef66b08c8012ff7682e0b0bcb72932932470a509d7252803fc621e2c965f6
+Sources sha256=73255bb91c2bf374c74027edfa771672dfd4ab6c04a5b68a3a1978c499125f80
+Runtime artifact guava:jar sha256=640535014a304c50221abad19d6b22a096f13119c7c447a655cc1e009a32208d
+Notice original source copyright headers: SHA256 22067575051844ec9ffa92580ca03e209a0ad3020d7eb5a8d2f99d75e9251f3d
+Notice Apache-2.0 original Guava COPYING: SHA256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+
+com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava
+POM: The Apache Software License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0.txt); inherited via com.google.guava:guava-parent:26.0-android POM sha256=f8698ab46ca996ce889c1afc8ca4f25eb8ac6b034dc898d4583742360016cc04; upstream POM description: An empty artifact that Guava depends on to signal that it is providing ListenableFuture -- but is also available in a second "version" that contains com.google.common.util.concurrent.ListenableFuture class, without any other Guava classes. The idea is: - If users want only ListenableFuture, they depend on listenablefuture-1.0. - If users want all of Guava, they depend on guava, which, as of Guava 27.0, depends on listenablefuture-9999.0-empty-to-avoid-conflict-with-guava. The 9999.0-... version number is enough for some build systems (notably, Gradle) to select that empty artifact over the "real" listenablefuture-1.0 -- avoiding a conflict with the copy of ListenableFuture in guava itself. If users are using an older version of Guava or a build system other than Gradle, they may see class conflicts. If so, they can solve them by manually excluding the listenablefuture artifact or manually forcing their build systems to use 9999.0-....; exact JAR has metadata only, no class or other payload: META-INF/MANIFEST.MF, META-INF/maven/com.google.guava/listenablefuture/pom.properties, META-INF/maven/com.google.guava/listenablefuture/pom.xml
+POM sha256=18d4b1db26153d4e55079ce1f76bb1fe05cdb862ef9954a88cbcc4ff38b8679b
+Sources sha256=-
+Runtime artifact listenablefuture:jar sha256=b372a037d4230aa57fbeffdef30fd6123f9c0c2db85d0aced00c91b974f33f99
+Notice Apache-2.0 original Guava COPYING: SHA256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+
+Original notice text (deduplicated by UTF-8 SHA256)
+
+===== SHA256 033b42607449a80992f5dd49ed3391e30892caceb2db8b5467b86b3b131c4eea =====
+* Copyright 2018 The Android Open Source Project
+* Copyright 2020 The Android Open Source Project
+
+===== SHA256 1048e757b211512c1e058bd74ebb27c95e8acc03bb6cc7a54c69de88f6799d4d =====
+* Copyright (C) 2016 The Android Open Source Project
+* Copyright (C) 2017 The Android Open Source Project
+* Copyright (C) 2018 The Android Open Source Project
+* Copyright (C) 2019 The Android Open Source Project
+* Copyright (C) 2021 The Android Open Source Project
+* Copyright (C) 2023 The Android Open Source Project
+* Copyright 2021 The Android Open Source Project
+* Copyright 2023 The Android Open Source Project
+
+===== SHA256 1e3ce9eab3ea6c4163aa8cb77314d5aabb2c766e205a81f82323267dfcba54b5 =====
+* Copyright (C) 2016 The Android Open Source Project
+* Copyright (C) 2017 The Android Open Source Project
+* Copyright (C) 2018 The Android Open Source Project
+* Copyright (C) 2019 The Android Open Source Project
+* Copyright (C) 2020 The Android Open Source Project
+* Copyright 2020 The Android Open Source Project
+* Copyright 2021 The Android Open Source Project
+* Copyright 2022 The Android Open Source Project
+* Copyright 2023 The Android Open Source Project
+* Copyright 2024 The Android Open Source Project
+// Codes that start with the copyright character (omitted) and have equivalent ID3 frames.
+
+===== SHA256 21f562d51a87e1a6dc85b71a049e5aa4d7f8c196ee347ffd5c4a35ead64653c7 =====
+* Copyright 2019 The Android Open Source Project
+* Copyright 2020 The Android Open Source Project
+* Copyright 2021 The Android Open Source Project
+* Copyright 2022 The Android Open Source Project
+* Copyright 2023 The Android Open Source Project
+* Copyright 2024 The Android Open Source Project
+
+===== SHA256 22067575051844ec9ffa92580ca03e209a0ad3020d7eb5a8d2f99d75e9251f3d =====
+* Copyright (C) 2005 The Guava Authors
+* Copyright (C) 2006 The Guava Authors
+* Copyright (C) 2007 The Guava Authors
+* Copyright (C) 2008 The Guava Authors
+* Copyright (C) 2009 The Guava Authors
+* Copyright (C) 2010 The Guava Authors
+* Copyright (C) 2011 The Guava Authors
+* Copyright (C) 2011 The Guava Authors.
+* Copyright (C) 2012 The Guava Authors
+* Copyright (C) 2013 The Guava Authors
+* Copyright (C) 2014 The Guava Authors
+* Copyright (C) 2015 The Guava Authors
+* Copyright (C) 2016 The Guava Authors
+* Copyright (C) 2017 The Guava Authors
+* Copyright (C) 2018 The Guava Authors
+* Copyright (C) 2019 The Guava Authors
+* Copyright (C) 2020 The Guava Authors
+* Copyright (C) 2021 The Guava Authors
+* Copyright (C) 2023 The Guava Authors
+* Copyright 2019 The Guava Authors
+* domain. The author hereby disclaims copyright to this source code.
+// Copyright 2011 Google Inc. All Rights Reserved.
+
+===== SHA256 29559a775700608f950b5abd8f6601b00afe084f3f3f60f577698391fbb1cff2 =====
+* Copyright (C) 2018 The Guava Authors
+
+===== SHA256 379fe44449c06e828bace8aa4d7cb1209560ea2de95f504e4bad7c74570184b4 =====
+* Copyright (C) 2013 The Android Open Source Project
+* Copyright (C) 2014 The Android Open Source Project
+* Copyright 2018 The Android Open Source Project
+* Copyright 2020 The Android Open Source Project
+/* Copyright 2014, The Android Open Source Project
+
+===== SHA256 3cd3a15d59421bc0871f32d76156b7c4bbb735f86a5623c65dda469861821285 =====
+* Copyright (C) 2016 The Android Open Source Project
+* Copyright (C) 2019 The Android Open Source Project
+* Copyright (C) 2023 The Android Open Source Project
+* Copyright 2023 The Android Open Source Project
+* Copyright 2024 The Android Open Source Project
+
+===== SHA256 709c98cbae31c97ff7a8625dab328aca130489a84036e64cb661fd64e7792013 =====
+* Copyright (C) 2016 The Android Open Source Project
+* Copyright (C) 2017 The Android Open Source Project
+* Copyright (C) 2018 The Android Open Source Project
+* Copyright (C) 2019 The Android Open Source Project
+* Copyright (C) 2020 The Android Open Source Project
+* Copyright (C) 2021 The Android Open Source Project
+* Copyright (C) 2022 The Android Open Source Project
+* Copyright (C) 2023 The Android Open Source Project
+* Copyright 2020 The Android Open Source Project
+* Copyright 2021 The Android Open Source Project
+* Copyright 2023 The Android Open Source Project
+* Copyright 2024 The Android Open Source Project
+
+===== SHA256 895e566fbb1da3fc199fa16ce2b220d12a07654d0f5d1a2c7916de2942b97cd3 =====
+* Copyright (C) 2016 The Android Open Source Project
+* Copyright (C) 2017 The Android Open Source Project
+* Copyright (C) 2019 The Android Open Source Project
+
+===== SHA256 97f52b1b9cbde3d972edab029168c1f7c8869e9cd3e435918c0fb19f1ea1174a =====
+* Copyright (C) 2018 The Android Open Source Project
+* Copyright (C) 2019 The Android Open Source Project
+
+===== SHA256 c4b8551efecd0d3e33989eefd4cf3e1903164b42404d3dc0955724acf1b55cd1 =====
+* Copyright (C) 2010 Bill Cox, Sonic Library
+* Copyright (C) 2014 The Android Open Source Project
+* Copyright (C) 2016 The Android Open Source Project
+* Copyright (C) 2017 The Android Open Source Project
+* Copyright (C) 2018 The Android Open Source Project
+* Copyright (C) 2019 The Android Open Source Project
+* Copyright (C) 2020 The Android Open Source Project
+* Copyright (C) 2021 The Android Open Source Project
+* Copyright (C) 2022 The Android Open Source Project
+* Copyright (C) 2023 The Android Open Source Project
+* Copyright 2017 The Android Open Source Project
+* Copyright 2020 The Android Open Source Project
+* Copyright 2021 The Android Open Source Project
+* Copyright 2022 The Android Open Source Project
+* Copyright 2023 The Android Open Source Project
+* Copyright 2024 The Android Open Source Project
+
+===== SHA256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 =====
+
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright [yyyy] [name of copyright owner]
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+
+
+Unresolved source notice evidence:

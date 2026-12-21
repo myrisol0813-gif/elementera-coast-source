@@ -50,7 +50,7 @@ export async function readArchiveAttachment(db,conversationId,id){
     return {metadata,descriptor,chunks};
   }
   const record=await getChatAttachmentRecord(db,conversationId,id);
-  if(id.startsWith('att_dream_'))validateDreamMediaOrigin(await readDreamArchive(db,conversationId),record,'image');
+  if(id.startsWith('att_dream_')&&!(await db.prepare("SELECT id FROM conversations WHERE id=? AND source='saved_materials'").bind(conversationId).first()))validateDreamMediaOrigin(await readDreamArchive(db,conversationId),record,'image');
   const bytes=toBytes(record.data);
   check(bytes&&Number.isSafeInteger(record.size)&&record.size===bytes.length&&record.size>0&&record.size<=MAX_ATTACHMENT_BYTES,'attachment original missing or corrupt');
   const chunks=[];for(let offset=0;offset<bytes.length;offset+=ARCHIVE_CHUNK_BYTES)chunks.push(bytes.subarray(offset,offset+ARCHIVE_CHUNK_BYTES));
@@ -125,7 +125,7 @@ export async function prepareArchiveDogtalk(db,{records,snapshots},{conversation
   const insert=(table,columns,values)=>db.prepare('INSERT INTO '+table+' ('+columns.join(',')+') VALUES ('+columns.map(()=>'?').join(',')+')').bind(...values);
   for(const r of records){
     validate(r,['type','status','source','updated_at','archived_at','last_read_at']);
-    check(!parents.has(r.id)&&['xiaohan_mystic_dogtalk','owner_mystic_dogtalk'].includes(r.type)&&['draft','saved','archived'].includes(r.status)&&typeof r.source==='string'&&r.source.length<=160&&stamp(r.updated_at)&&[r.archived_at,r.last_read_at].every(v=>v==null||stamp(v)),'invalid parent record');
+    check(!parents.has(r.id)&&['owner_mystic_dogtalk'].includes(r.type)&&['draft','saved','archived'].includes(r.status)&&typeof r.source==='string'&&r.source.length<=160&&stamp(r.updated_at)&&[r.archived_at,r.last_read_at].every(v=>v==null||stamp(v)),'invalid parent record');
     check(!await db.prepare('SELECT id FROM coast_mystic_dogtalk WHERE id=?').bind(r.id).first(),'parent already exists; never overwrite');
     // A second active draft in the same scope would alter which draft is visible.
     if(r.status!=='archived'){

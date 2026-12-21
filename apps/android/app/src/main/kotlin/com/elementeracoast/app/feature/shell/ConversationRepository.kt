@@ -18,14 +18,15 @@ interface ConversationRepository {
 class DefaultConversationRepository(
     private val api: CoastApiClient,
     private val cache: RemoteCacheStore,
-    private val titleRemote: ConversationTitleRemoteDataSource
+    private val titleRemote: ConversationTitleRemoteDataSource,
+    private val localAuthority:Boolean=false
 ) : ConversationRepository {
-    override fun cached(): List<ConversationSummary> = cache.conversations().filter{it.source!="sticker_library"}.map(::toSummary)
+    override fun cached(): List<ConversationSummary> = cache.conversations().filter{it.source !in setOf("sticker_library","saved_materials")}.map(::toSummary)
 
     override suspend fun refresh(): List<ConversationSummary> {
         val remote = api.listConversations()
-        cache.putConversations(remote)
-        return remote.filter{it.source!="sticker_library"}.map(::toSummary)
+        if(!localAuthority)cache.putConversations(remote)
+        return remote.filter{it.source !in setOf("sticker_library","saved_materials")}.map(::toSummary)
     }
 
     override suspend fun create(roomType: RoomType, title: String): ConversationSummary {
@@ -48,12 +49,11 @@ class DefaultConversationRepository(
 
     override suspend fun delete(id: String) {
         api.deleteConversation(id)
-        cache.putConversations(cache.conversations().filterNot { it.id == id })
-        cache.removeHistory(id)
+        if(!localAuthority){cache.putConversations(cache.conversations().filterNot { it.id == id });cache.removeHistory(id)}
     }
 
     private fun replaceCached(value: RemoteConversation) {
-        cache.putConversations(listOf(value) + cache.conversations().filterNot { it.id == value.id })
+        if(!localAuthority)cache.putConversations(listOf(value) + cache.conversations().filterNot { it.id == value.id })
     }
 
     private fun toSummary(value: RemoteConversation): ConversationSummary = ConversationSummary(

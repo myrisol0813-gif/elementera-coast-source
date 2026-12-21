@@ -79,10 +79,10 @@ export async function writeMessageModelMetadata(db, conversationId, messageId, v
   const rawJson = safeJson(value.raw_metadata_sanitized, MAX_RAW_JSON);
   const status = String(value.status || 'saved').slice(0, 40);
   const sanitized = value.sanitized === false ? 0 : 1;
-  await db.prepare(`INSERT INTO message_model_metadata (
+  const result=await db.prepare(`INSERT INTO message_model_metadata (
       message_id, conversation_id, status, sanitized, metadata_json,
       raw_metadata_sanitized_json, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS(SELECT 1 FROM conversations WHERE id=? AND user_id='owner' AND deleted_at IS NULL AND source!='saved_materials')
     ON CONFLICT(message_id) DO UPDATE SET
       conversation_id = excluded.conversation_id,
       status = excluded.status,
@@ -99,9 +99,10 @@ export async function writeMessageModelMetadata(db, conversationId, messageId, v
       rawJson,
       timestamp,
       timestamp,
+      safeConversationId,
     )
     .run();
-  return { message_id: safeMessageId, conversation_id: safeConversationId, status, sanitized: Boolean(sanitized) };
+  return { message_id: safeMessageId, conversation_id: safeConversationId, status:result.meta?.changes===1?status:'source_deleted', sanitized: Boolean(sanitized) };
 }
 
 export async function readMessageModelMetadata(db, conversationId, messageId, { includeRaw = false } = {}) {

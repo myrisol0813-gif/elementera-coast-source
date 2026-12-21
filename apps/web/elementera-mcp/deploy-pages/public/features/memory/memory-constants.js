@@ -8,8 +8,8 @@ export const MEMORY_ROUTES = new Set([
   'memory-vector-status',
   'user-portrait',
   'user-portrait-edit',
-  'global-excerpt',
-  'global-excerpt-edit',
+  'self-portrait',
+  'self-portrait-edit',
 ]);
 
 export const MEMORY_TAGS = Object.freeze([

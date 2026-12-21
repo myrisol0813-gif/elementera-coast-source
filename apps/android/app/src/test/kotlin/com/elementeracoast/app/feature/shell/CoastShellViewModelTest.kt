@@ -69,7 +69,7 @@ import org.junit.Test
 class CoastShellViewModelTest {
 
     @Test
-    fun pendingHistoryRequiresSuccessfulExportBeforeExplicitReturn()=kotlinx.coroutines.runBlocking {
+    fun legacyPendingHistoryDoesNotBlockSendAndRestoresTextWithoutReplay()=kotlinx.coroutines.runBlocking {
         val fixture=Fixture()
         val a=fixture.conversations.seed(RoomType.Main,"Recovery origin")
         val b=fixture.conversations.seed(RoomType.Main,"Other")
@@ -81,32 +81,27 @@ class CoastShellViewModelTest {
         val vm=fixture.vm()
         vm.selectConversation(a.id)
         assertTrue(vm.state.value.historyRecovery!=null)
-        assertFalse(vm.state.value.historyRecoveryExported)
-        vm.sendMessage("must not replay")
-        assertEquals(0,fixture.chat.persistCalls)
-        vm.resumeSavedHistory(a.id)
+        vm.sendMessage("fresh message")
+        assertEquals(1,fixture.chat.streamCalls)
         assertEquals(listOf(entry),fixture.chat.recoveryRows[a.id])
         vm.selectConversation(b.id)
         assertEquals(null,vm.state.value.historyRecovery)
         vm.selectConversation(a.id)
         vm.exportPendingHistory(a.id){throw java.io.IOException("fixture download failure")}
         assertFalse(vm.state.value.historyRecoveryExported)
+        assertEquals(listOf(entry),fixture.chat.recoveryRows[a.id])
         var exported=""
         vm.exportPendingHistory(a.id){exported=it}
         assertTrue(exported.contains("unsaved recovery fixture"))
         assertTrue(vm.state.value.historyRecoveryExported)
-        val later=entry.copy(ticket="ticket-two")
-        fixture.chat.recoveryRows[a.id]=listOf(entry,later)
+        val persistBeforeRecovery=fixture.chat.persistCalls
         vm.resumeSavedHistory(a.id)
-        assertEquals(listOf(entry,later),fixture.chat.recoveryRows[a.id])
-        vm.exportPendingHistory(a.id){}
-        vm.resumeSavedHistory(a.id)
+        assertEquals("unsaved recovery fixture",vm.state.value.composerDraft)
         assertTrue(fixture.chat.recoveryRows[a.id].orEmpty().isEmpty())
         assertEquals(null,vm.state.value.historyRecovery)
-        assertEquals(0,fixture.chat.persistCalls)
-        assertEquals(0,fixture.chat.streamCalls)
+        assertEquals(persistBeforeRecovery,fixture.chat.persistCalls)
+        assertEquals(1,fixture.chat.streamCalls)
     }
-
 
     @Test
     fun streamingReplyAndSoilFinishInOriginalWindowAfterNavigation() {
@@ -652,6 +647,7 @@ class CoastShellViewModelTest {
         override suspend fun refreshGlobalExcerpt() = Unit
         override suspend fun setGlobalExcerptWriteEnabled(enabled: Boolean) = Unit
         override suspend fun clearGlobalExcerpt(expectedRevision: Int) = Unit
+        override suspend fun restoreGlobalExcerpt(revision: Int, expectedRevision: Int) = unsupported<Unit>()
         override suspend fun confirmGlobalExcerptCandidate(id: String, editedBody: String?) = Unit
         override suspend fun discardGlobalExcerptCandidate(id: String) = Unit
         override suspend fun saveEntry(entry: MemoryEntry): MemoryEntry = unsupported()

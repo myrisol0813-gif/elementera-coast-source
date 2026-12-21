@@ -13,13 +13,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.Pets
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.Icon
@@ -46,8 +55,7 @@ import com.elementeracoast.app.ui.theme.SnowLetterSurfaceRole
 import kotlinx.coroutines.launch
 
 internal data class DailyLandingItem(val title: String, val subtitle: String)
-internal enum class DailyPage { Home, Moments, MomentCompose, Diary, DiaryCompose, Calendar, Library, Vault, Pet }
-
+internal enum class DailyPage { Home, Moments, MomentCompose, Diary, DiaryCompose, Calendar, Library, Vault }
 @Composable
 fun DailyLanding(
     repository: DailyRepository,
@@ -60,7 +68,10 @@ fun DailyLanding(
     onActionLogged: (String, String, String) -> Unit,
     onSnackbar: (String) -> Unit,
     guideTarget: String? = null,
-    onGuideConsumed: () -> Unit = {}
+    onGuideConsumed: () -> Unit = {},
+    openRecords:Boolean=false,
+    onRecordsOpened:()->Unit={},
+    onOpenDeck:()->Unit={},
 ) {
     var page by remember { mutableStateOf(DailyPage.Home) }
     var vaultGuideMode by remember { mutableStateOf<String?>(null) }
@@ -74,12 +85,17 @@ fun DailyLanding(
                 vaultGuideMode = if (guideTarget == "collection") "treasures" else "basic"
                 DailyPage.Vault
             }
-            "pets" -> DailyPage.Pet
+            "pets" -> DailyPage.Home
             "library" -> DailyPage.Library
             else -> return@LaunchedEffect
         }
         onGuideConsumed()
     }
+    var recordsOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(openRecords){if(openRecords){page=DailyPage.Home;recordsOpen=true;onRecordsOpened()}}
+    if(recordsOpen)com.elementeracoast.app.feature.records.RecordsSheet(onOpenDeck={recordsOpen=false;onOpenDeck()}){recordsOpen=false}
+    // The list leaves composition in a child page; retain its scroll at this owner.
+    val homeScroll = rememberLazyListState()
     var libraryShelf by remember { mutableStateOf(true) }
     var libraryChromeVisible by remember { mutableStateOf(true) }
     var libraryImportRequest by remember { androidx.compose.runtime.mutableIntStateOf(0) }
@@ -125,7 +141,7 @@ fun DailyLanding(
             DailyPage.Moments -> FeaturePageTopBar(
                 title = "碳硅圈",
                 guide = FeatureGuides.moments,
-                subtitle = "前端默认朋友圈",
+                subtitle = "动态与评论",
                 onBack = { page = DailyPage.Home },
                 actionLabel = "+ 动态",
                 onAction = { page = DailyPage.MomentCompose },
@@ -159,17 +175,13 @@ fun DailyLanding(
             DailyPage.Calendar -> FeaturePageTopBar("日历", "公历 · 日程与纪念日", { page = DailyPage.Home }, compact = true, guide = FeatureGuides.calendar)
             DailyPage.Vault -> FeaturePageTopBar("文件库", "基本文件库与收藏", { page = DailyPage.Home }, compact = true, guide = FeatureGuides.vault)
             DailyPage.Library -> Unit
-            DailyPage.Pet -> FeaturePageTopBar(
-                "休憩箱",
-                "休憩箱尚未展开",
-                { page = DailyPage.Home },
-                compact = true, guide = FeatureGuides.pets
-            )
         }
 
         Box(Modifier.weight(1f)) {
             when (page) {
-                DailyPage.Home -> DailyHome(onOpen = { page = it }, onFutureWidgets = {
+                DailyPage.Home -> DailyHome(scroll = homeScroll, onRecords={recordsOpen=true}, onOpen = {
+                    page = it
+                }, onFutureWidgets = {
                     onSnackbar("未来小组件还没有长出来；这里只保留 PWA 母版入口。")
                 })
                 DailyPage.Moments -> MomentScreen(
@@ -192,7 +204,6 @@ fun DailyLanding(
                     onShelfChanged = { libraryShelf = it },
                     onReadingChromeChanged = { libraryChromeVisible = it }
                 )
-                DailyPage.Pet -> PetScreen()
             }
         }
       }
@@ -212,22 +223,36 @@ fun DailyLanding(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun DailyHome(onOpen: (DailyPage) -> Unit, onFutureWidgets: () -> Unit) {
+private fun DailyHome(scroll: LazyListState, onRecords:()->Unit, onOpen: (DailyPage) -> Unit, onFutureWidgets: () -> Unit) {
+
     val mapping = listOf(
-        Triple(DailyPage.Moments, DailyLandingItem("碳硅圈", "前端默认朋友圈"), Icons.Default.FavoriteBorder),
+        Triple(DailyPage.Moments, DailyLandingItem("碳硅圈", "动态与评论"), Icons.Default.FavoriteBorder),
         Triple(DailyPage.Diary, DailyLandingItem("日记", "留下今天的纸页"), Icons.Default.Edit),
         Triple(DailyPage.Vault, DailyLandingItem("文件库", "媒体归总与收藏"), Icons.Default.AutoStories),
         Triple(DailyPage.Calendar, DailyLandingItem("日历", "公历日程与纪念日"), Icons.Default.CalendarMonth),
         Triple(DailyPage.Library, DailyLandingItem("书房", "翻书、划线与批注"), Icons.Default.AutoStories),
-        Triple(DailyPage.Pet, DailyLandingItem("休憩箱", "休憩箱尚未展开"), Icons.Default.Pets)
+
     )
     LazyColumn(
+        state = scroll,
+        modifier = Modifier.testTag("daily_home_list").semantics {
+            testTagsAsResourceId=true
+            contentDescription="小组件入口列表"
+            stateDescription="page=home;phase=ready;first="+scroll.firstVisibleItemIndex+
+                ";offset="+scroll.firstVisibleItemScrollOffset+
+                ";last="+(scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1)+
+                ";total="+scroll.layoutInfo.totalItemsCount
+        },
         contentPadding = PaddingValues(horizontal = 28.dp, vertical = 30.dp),
         verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)
     ) {
-        items(mapping) { (destination, item, icon) -> DailyHomeCard(item, icon) { onOpen(destination) } }
-        item { DailyHomeCard(DailyLandingItem("未来小组件", "以后再慢慢长出来"), Icons.Default.Add, onFutureWidgets) }
+        items(mapping, key = { it.first.name }) { (destination, item, icon) ->
+            DailyHomeCard(item, icon) { onOpen(destination) }
+        }
+        item { DailyHomeCard(DailyLandingItem("唱片机", "歌曲、歌单与收藏"), Icons.Default.LibraryMusic) { onRecords() } }
+        item { DailyHomeCard(DailyLandingItem("未来小组件", "以后再慢慢长出来"), Icons.Default.Add, onClick = onFutureWidgets) }
     }
 }
 
@@ -237,7 +262,7 @@ private fun DailyHomeCard(item: DailyLandingItem, icon: ImageVector, onClick: ()
     SnowLetterSurface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clickable(role = Role.Button, onClick = onClick),
         role = SnowLetterSurfaceRole.StatusCard,
         fallbackColor = MaterialTheme.colorScheme.surfaceVariant,
         fallbackShape = shape
@@ -262,10 +287,10 @@ private fun DailyHomeCard(item: DailyLandingItem, icon: ImageVector, onClick: ()
 
 /** Active Daily destinations. Future widgets is a visual PWA-mother placeholder, not an active page. */
 internal fun dailyLandingItems(): List<DailyLandingItem> = listOf(
-    DailyLandingItem("碳硅圈", "前端默认朋友圈"),
+    DailyLandingItem("碳硅圈", "动态与评论"),
     DailyLandingItem("日记", "留下今天的纸页"),
     DailyLandingItem("文件库", "媒体归总与收藏"),
     DailyLandingItem("日历", "公历日程与纪念日"),
     DailyLandingItem("书房", "翻书、划线与批注"),
-    DailyLandingItem("休憩箱", "休憩箱尚未展开")
+    DailyLandingItem("唱片机", "歌曲、歌单与收藏")
 )

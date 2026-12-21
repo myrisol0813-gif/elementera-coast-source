@@ -10,6 +10,7 @@ interface LocalPersistence {
     fun getBinary(key:String):ByteArray?=error("当前工作区不支持原件存储。")
     fun putBinary(key:String,value:ByteArray):Unit=error("当前工作区不支持原件存储。")
     fun <T> readConsistent(block: (LocalPersistence) -> T): T = block(this)
+    fun <T> atomicDelete(block: (LocalPersistence) -> T): T = atomic(block)
     fun <T> atomic(block: (LocalPersistence) -> T): T = error("当前工作区不支持本机恢复事务。")
 }
 

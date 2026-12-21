@@ -129,7 +129,7 @@ test('reply group with real sticker original and individual desk receipts round 
  const src=new D1Database(),dst=new D1Database(),returned=new D1Database();
  const c=await createConversation(src,'Group migration','main');
  const {uploadOwnerSticker,deliverSticker}=await import('../functions/sticker-library.js');
- const {acquireReplyRun,reserveReplyStep,claimReplyStep,reserveReplyMedia,commitReplyStep,settleReplyRun,isReplyRunActive,claimReplyRunSoil}=await import('../functions/chat-reply-run.js');
+ const {acquireReplyRun,reserveReplyStep,claimReplyStep,commitReplyStep,settleReplyRun,isReplyRunActive,claimReplyRunSoil}=await import('../functions/chat-reply-run.js');
  const {readConversationState}=await import('../functions/chat-store.js');
  const bytes=Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,6,0,0,0]);
  const sticker=await uploadOwnerSticker(src,{name:'group.png',mime:'image/png',description:'group fixture',bytes},{actor:'owner'});
@@ -138,9 +138,10 @@ test('reply group with real sticker original and individual desk receipts round 
  assert.equal(await acquireReplyRun(src,identity,{maxMessages:2,toolBudget:3,tokenBudget:9000}),true);
  assert.equal(await reserveReplyStep(src,identity,'group-first',0),true);
  assert.ok(await claimReplyStep(src,identity,'group-first'));
- assert.equal(await reserveReplyMedia(src,identity,'group-first','fixture/chat',{sticker:true}),true);
+ const {mediaBranchKey}=await import('../functions/reply-media-guard.js');
+ const lazyBranch=mediaBranchKey((await readConversationState(src,c.id)).turns[0],'group-first');
  await assert.rejects(()=>readArchiveChat(src,c.id),e=>e.type==='archive_reply_run_active');
- await deliverSticker(src,{conversation_id:c.id,turn_id:identity.turnId,user_variant_id:identity.userVariantId,message_id:'group-first',sticker_id:sticker.id},{allowSend:true,sequenceId:identity.sequenceId});
+ await deliverSticker(src,{conversation_id:c.id,turn_id:identity.turnId,user_variant_id:identity.userVariantId,message_id:'group-first',sticker_id:sticker.id},{allowSend:true,sequenceId:identity.sequenceId,lazyBranch,replyModel:'fixture/chat'});
  assert.ok(await commitReplyStep(src,identity,'group-first',{id:'group-first',content:'',finish_reason:'stop',model_id:'fixture/chat',desk_slip:{summary:'first desk'}},{tool_calls:1,total_tokens:100,continue_requested:true}));
  assert.equal(await reserveReplyStep(src,identity,'group-second',1),true);
  assert.ok(await claimReplyStep(src,identity,'group-second'));

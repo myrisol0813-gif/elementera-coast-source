@@ -6,8 +6,9 @@ import {isDreamTidePath,routeDreamTide} from './dream-tide-api.js';
 import { attachImageTool } from './chat-image-tool.js';
 import { attachStickerTools } from './chat-sticker-tool.js';
 import { prepareReplyGroupDogtalk } from './dogtalk-store.js';
-import { acquireSingleChatRun, maintainSingleChatRun, recoverSingleChatRuns } from './chat-single-run.js';
-import { canonicalReplyContext, executeDurableReplyRun, isReplyRunActive, recoverStaleReplyRuns, reserveReplyMedia } from './chat-reply-run.js';
+import { recordChannel, acceptRecordReceipt } from './records-device.js';
+import { hasSingleChatClaim, acquireSingleChatRun, maintainSingleChatRun, recoverSingleChatRuns } from './chat-single-run.js';
+import { refreshReplyClaim, canonicalReplyContext, executeDurableReplyRun, isReplyRunActive, recoverStaleReplyRuns } from './chat-reply-run.js';
 import {
   apiError,
   json,
@@ -78,7 +79,7 @@ const BODY_LIMIT = 2 * 1024 * 1024;
 const CONVERSATIONS_PATH = '/api/chat/conversations';
 const FORMAL_CHAT_PATH = '/api/chat';
 const REPLY_SEQUENCE_PATH = '/api/chat/reply-sequence';
-const PWA_REALITY_FIELDS = Object.freeze(['date', 'time', 'calendar']);
+const PWA_REALITY_FIELDS = Object.freeze(['date', 'time', 'calendar', 'playback']);
 const LANDING_LETTER_PATH = '/api/chat/landing-letter';
 const MODEL_METADATA_PATH = '/api/chat/message-metadata';
 const ATTACHMENTS_PATH = '/api/chat/attachments';
@@ -404,6 +405,7 @@ function streamFormalChat(lease, env, input, assembled, metadataContext, dogtalk
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
+      input.bindDevice((event,data)=>controller.enqueue(encoder.encode(encodeSseEvent(event,data))));
       let metadataCaptured = false;
       let serverTools = null;
       try {
@@ -424,6 +426,7 @@ function streamFormalChat(lease, env, input, assembled, metadataContext, dogtalk
           takePrivateContinuation: assembled.takePrivateContinuation,
           hasGeneratedImage: assembled.hasGeneratedImage,
           onMetadata: async (snapshot) => {
+            if(lease.signal.aborted)return;
             metadataCaptured = true;
             await saveModelEcho(env, metadataContext.conversationId, metadataContext.messageId, snapshot);
           },
@@ -440,7 +443,7 @@ function streamFormalChat(lease, env, input, assembled, metadataContext, dogtalk
           serverTools,
         }))));
       } catch (error) {
-        if (!metadataCaptured) {
+        if (!metadataCaptured && !lease.signal.aborted) {
           await saveModelEcho(env, metadataContext.conversationId, metadataContext.messageId, safeFailureMetadata(
             input.model,
             input.settings,
@@ -462,7 +465,7 @@ function streamFormalChat(lease, env, input, assembled, metadataContext, dogtalk
         try{controller.close();}catch{}
       }
     },
-    cancel(){lease.abort();},
+    cancel(){lease.abort();return lease.close();},
   });
   return new Response(stream, {
     headers: {
@@ -500,6 +503,7 @@ async function replySequenceChat(request,env){
   const budget=value.budget||{};
   const controller=new AbortController();
   const abort=()=>controller.abort();
+  const deadline=setTimeout(abort,30*60*1000);
   if(request.signal?.aborted)abort();else request.signal?.addEventListener('abort',abort,{once:true});
   const encoder=new TextEncoder();
   const stream=new ReadableStream({
@@ -522,6 +526,7 @@ async function replySequenceChat(request,env){
             const groupDogtalk=step.index===0?await prepareReplyGroupDogtalk(db,{conversationId:identity.conversationId,turnId:identity.turnId,user:activeUser,submission:value.dogtalk}):deliveredDogtalk;
             let assembled=await assembleCleanContext(env,{
               conversationId:identity.conversationId,sourceTurnId:identity.turnId,messages,lastUser,
+              recordsDevice:step.toolBudget>0?recordChannel(db,value,step.signal,emit,()=>refreshReplyClaim(db,identity,step.messageId)):null,
               settings,localDate:localDate(value.local_date),localDateTime:value.local_datetime,
               realityContext:value.reality_context,realityAllowedFields:PWA_REALITY_FIELDS,
               surface:conversationSurface(conversation.room_type),model:value.model,
@@ -530,8 +535,6 @@ async function replySequenceChat(request,env){
             const sticker=step.state.context_settings.sticker_send_enabled||step.state.context_settings.sticker_add_enabled;
             if(step.toolBudget>0&&(imageModel||sticker)){
               if(imageModel&&(await readProfile(db)).current_image_model!==imageModel)throw new ChatStoreError('image_model_changed','生图模型已变化，未继续请求。',409);
-              if(!await reserveReplyMedia(db,identity,step.messageId,value.model,{image:!!imageModel,sticker:!!sticker}))
-                throw new ChatStoreError('reply_media_reservation_lost','媒体预约未确认；没有发起模型请求。',409);
               const mediaOptions={conversationId:identity.conversationId,turnId:identity.turnId,messageId:step.messageId,
                 roomType:conversation.room_type,chatModel:value.model,enabled:!!imageModel,expectedImageModel:imageModel||null,signal:step.signal,sequenceId:identity.sequenceId};
               assembled=await attachImageTool(env,assembled,mediaOptions);
@@ -565,7 +568,7 @@ async function replySequenceChat(request,env){
             let content='',usage=null,finishReason='',model=value.model,receipt=null,serverTools=null;
             if(step.signal.aborted)throw new DOMException('Aborted','AbortError');
             if(settings.streamingEnabled===true){
-              for await(const item of performFormalChatStream(env,input,{...options,onMetadata:snapshot=>saveModelEcho(env,identity.conversationId,step.messageId,snapshot)})){
+              for await(const item of performFormalChatStream(env,input,{...options,onMetadata:snapshot=>!step.signal.aborted&&saveModelEcho(env,identity.conversationId,step.messageId,snapshot)})){
                 if(item.event==='meta')model=item.data.model||model;
                 if(item.event==='delta'){content+=item.data.content;delta(item.data.content);}
                 if(item.event==='usage')usage=item.data;
@@ -574,6 +577,7 @@ async function replySequenceChat(request,env){
               }
             }else{
               const data=await performFormalChatWithTools(env,input,{...options,captureMetadata:true});
+              if(step.signal.aborted)throw new DOMException('Aborted','AbortError');
               content=data.message.content;model=data.model;usage=data.usage;finishReason=data.finish_reason;
               receipt=data.reply_sequence_receipt;serverTools=data.server_tools;
               await saveModelEcho(env,identity.conversationId,step.messageId,data.model_metadata);
@@ -589,7 +593,7 @@ async function replySequenceChat(request,env){
         });
         emit('reply_group_end',{...result,...(!['completed','limit_reached'].includes(result.status)?{history:await readVersionedHistory(db,identity.conversationId)}:{})});
       }catch(error){emit('reply_group_error',safeStreamError(error));}
-      finally{request.signal?.removeEventListener('abort',abort);try{output.close();}catch{}}
+      finally{clearTimeout(deadline);request.signal?.removeEventListener('abort',abort);try{output.close();}catch{}}
     },
     cancel(){abort();}
   });
@@ -621,7 +625,9 @@ async function formalChat(request, env) {
   const claim=await acquireSingleChatRun(env.COAST_CHAT_DB,conversationId);
   if(!claim)throw new ChatStoreError('window_execution_busy','当前窗口已有生成任务，请先结束原任务。',409);
   const lease=maintainSingleChatRun(env.COAST_CHAT_DB,claim,request.signal);
-  let transferred=false;
+  let transferred=false,sendDevice;
+  const recordsDevice=recordChannel(env.COAST_CHAT_DB,value,lease.signal,(event,data)=>sendDevice(event,data),
+    ()=>hasSingleChatClaim(env.COAST_CHAT_DB,conversationId,claim.claimId));
   try {
   let dogtalkSubmission = null;
   if (value.dogtalk && typeof value.dogtalk === 'object' && !Array.isArray(value.dogtalk)) {
@@ -639,7 +645,7 @@ async function formalChat(request, env) {
   }
 
   let assembled = await assembleCleanContext(env, {
-    conversationId,
+    recordsDevice,conversationId,
     sourceTurnId,
     messages,
     lastUser,
@@ -655,8 +661,8 @@ async function formalChat(request, env) {
     initialFurniture: dogtalkSubmission ? ['收好一张私人草稿纸条'] : [],
     crossWindow: value.cross_window,
   });
-  assembled=await attachImageTool(env,assembled,{conversationId,turnId:sourceTurnId,messageId,roomType:conversation.room_type,chatModel:value.model,enabled:value.image_tool_enabled===true,expectedImageModel:value.image_model_id??null,signal:lease.signal});
-  assembled=await attachStickerTools(env,assembled,{conversationId,turnId:sourceTurnId,messageId,roomType:conversation.room_type,signal:lease.signal});
+  assembled=await attachImageTool(env,assembled,{conversationId,turnId:sourceTurnId,messageId,roomType:conversation.room_type,chatModel:value.model,enabled:value.image_tool_enabled===true,expectedImageModel:value.image_model_id??null,signal:lease.signal,singleClaim:claim.claimId});
+  assembled=await attachStickerTools(env,assembled,{conversationId,turnId:sourceTurnId,messageId,roomType:conversation.room_type,signal:lease.signal,singleClaim:claim.claimId,chatModel:value.model});
   const attachmentIds = (Array.isArray(value.attachment_ids) ? value.attachment_ids : [])
     .map((item) => String(item || '').trim())
     .filter(Boolean)
@@ -675,6 +681,7 @@ async function formalChat(request, env) {
     : assembled.modelMessages;
   if (value.stream === true) {
     const response=streamFormalChat(lease, env, {
+      bindDevice:send=>{sendDevice=send;},
       model: value.model,
       settings: requestSettings,
       web_search_query: lastUser.content,
@@ -682,6 +689,24 @@ async function formalChat(request, env) {
     transferred=true;
     return response;
   }
+  // Non-streaming model calls still use the response channel for device
+  // commands. Return exactly one final chat_result, with no text deltas.
+  if(recordsDevice){
+    const encoder=new TextEncoder();
+    const stream=new ReadableStream({
+      async start(output){
+        sendDevice=(event,data)=>output.enqueue(encoder.encode(encodeSseEvent(event,data)));
+        try{sendDevice('chat_result',await (await complete()).json());}
+        catch(error){if(!lease.signal.aborted)sendDevice('error',safeStreamError(error));}
+        finally{await lease.close();try{output.close();}catch{}}
+      },
+      cancel(){lease.abort();return lease.close();}
+    });
+    transferred=true;
+    return new Response(stream,{headers:{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store, no-transform'}});
+  }
+  return await complete();
+  async function complete(){
   let result;
   try {
     result = await performFormalChatWithTools(env, {
@@ -699,7 +724,7 @@ async function formalChat(request, env) {
       signal: lease.signal,
     });
   } catch (error) {
-    await saveModelEcho(env, conversationId, messageId, safeFailureMetadata(value.model, requestSettings, { error }));
+    if(!lease.signal.aborted)await saveModelEcho(env, conversationId, messageId, safeFailureMetadata(value.model, requestSettings, { error }));
     if (error instanceof ModelRequestError) {
       const failedSlip = withRuntimeDeskSlip(failedCrossWindowDeskSlip(assembled, error), {
         attachments: attachmentReceiptOnFailure(attachmentReceipt, error),
@@ -712,6 +737,7 @@ async function formalChat(request, env) {
     }
     throw error;
   }
+  if(lease.signal.aborted)throw new DOMException("Aborted","AbortError");
   const metadataSave = await saveModelEcho(env, conversationId, messageId, result.model_metadata);
   const { model_metadata: _modelMetadata, ...publicResult } = result;
   return json({
@@ -730,6 +756,7 @@ async function formalChat(request, env) {
       serverTools: result.server_tools,
     }),
   });
+  }
   } finally {
     if(!transferred)await lease.close();
   }
@@ -885,6 +912,7 @@ export function isChatApiPath(pathname) {
     || pathname.startsWith(`${ATTACHMENTS_PATH}/`)
     || pathname === LANDING_LETTER_PATH
     || pathname === MODEL_METADATA_PATH
+    || pathname === '/api/chat/records-receipt'
     || pathname === '/api/chat/image-generate'
     || pathname === '/api/chat/native-single-run'
     || pathname === '/api/chat/native-reply-sequence'
@@ -908,6 +936,12 @@ export async function routeChatApi(request, env) {
     if(isDreamTidePath(pathname))return await routeDreamTide(request,env);
     if (pathname === FORMAL_CHAT_PATH) return await formalChat(request, env);
     if (pathname === REPLY_SEQUENCE_PATH) return await replySequenceChat(request, env);
+    if (pathname === '/api/chat/records-receipt') {
+      if(request.method!=='POST')return methodNotAllowed('POST');
+      requireSameOrigin(request);
+      const ok=await acceptRecordReceipt(env.COAST_CHAT_DB,await body(request));
+      return json({ok},ok?200:409);
+    }
     if (pathname === '/api/chat/image-generate') {
       if (request.method !== 'POST') return methodNotAllowed('POST');
       requireSameOrigin(request);

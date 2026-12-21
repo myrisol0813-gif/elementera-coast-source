@@ -1,6 +1,10 @@
 package com.elementeracoast.app.feature.memory
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.serialization.json.*
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,6 +16,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import kotlinx.coroutines.CancellationException
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -63,33 +75,89 @@ fun UserPortraitScreen(
 }
 
 @Composable
-fun GlobalExcerptScreen(
+fun SelfPortraitScreen(
     repository: MemoryRepository,
-    onSnackbar: (String) -> Unit
+    onSnackbar: (String) -> Unit,
+    onOpenSource:(com.elementeracoast.app.core.model.ChatSearchHit)->Unit={}
 ) {
     val snapshot by repository.snapshot.collectAsState()
+    val sourceScope=rememberCoroutineScope()
+    val context=LocalContext.current.applicationContext
+    var evidence by remember{mutableStateOf<Triple<String,String,JsonObject?>?>(null)}
+    suspend fun readEvidence(rowId:String,noteId:String):JsonObject?{
+        repository.refreshGlobalExcerpt()
+        val current=repository.snapshot.value.globalExcerpt
+        require(current.candidates.any{it.id==rowId&&noteId in it.evidenceNoteIds}||current.revisions.any{it.id==rowId&&noteId in it.evidenceNoteIds})
+        if (!com.elementeracoast.app.core.local.NativeWorkspace.isLocal) return null
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.elementeracoast.app.core.local.NativeWorkspace.persistence(context).readConsistent { store ->
+                com.elementeracoast.app.core.local.LocalRestJournal(store).notes(buildJsonObject {
+                    put("note_id", noteId); put("limit", 1)
+                }).getValue("items").jsonArray.singleOrNull()?.jsonObject?.takeIf {
+                    it["ordinary"]?.jsonPrimitive?.intOrNull == 1
+                }
+            }
+        }
+    }
     PortraitScreen(
         document = snapshot.globalExcerpt,
         title = "自我画像",
+        versionedCandidates = true,
         refresh = repository::refreshGlobalExcerpt,
         setAutoOrganize = repository::setGlobalExcerptWriteEnabled,
+        restore = repository::restoreGlobalExcerpt,
+        onOpenSource={ target ->
+            sourceScope.launch {
+                runCatching { repository.refreshGlobalExcerpt() }
+                    .onSuccess {
+                        val current=repository.snapshot.value.globalExcerpt
+                        if(current.candidates.any{it.sourceTarget==target}||current.revisions.any{it.sourceTarget==target})onOpenSource(target)
+                        else onSnackbar("来源已不可访问。")
+                    }
+                    .onFailure { onSnackbar("来源读取失败，未打开窗口。") }
+            }
+        },
+        onOpenEvidence={row,note->sourceScope.launch{
+            runCatching{readEvidence(row,note)}.onSuccess{evidence=Triple(row,note,it)}.onFailure{onSnackbar("札记证据不可访问。")}
+        }},
         clear = repository::clearGlobalExcerpt,
         confirm = repository::confirmGlobalExcerptCandidate,
         discard = repository::discardGlobalExcerptCandidate,
         onSnackbar = onSnackbar
     )
+    evidence?.let{(row,note,value)->
+        val source=(value?.get("source_target") as? JsonObject)?.let{com.elementeracoast.app.core.model.ChatSearchHit.fromJson(it)}
+        AlertDialog(onDismissRequest={evidence=null},title={Text("札记证据")},text={
+            Column(Modifier.verticalScroll(rememberScrollState())){
+                Text(value?.get("body")?.jsonPrimitive?.contentOrNull?:"原札记不可访问或已不存在。")
+                if(source==null&&value!=null)Text("原消息当前不可访问。")
+            }
+        },confirmButton={
+            if(source!=null)TextButton(onClick={sourceScope.launch{
+                runCatching{readEvidence(row,note)}.onSuccess{fresh->
+                    val target=(fresh?.get("source_target") as? JsonObject)?.let{com.elementeracoast.app.core.model.ChatSearchHit.fromJson(it)}
+                    if(target==source){evidence=null;onOpenSource(source)}else onSnackbar("原消息当前不可访问。")
+                }.onFailure{onSnackbar("来源读取失败。")}
+            }}){Text("回到原消息")} else TextButton(onClick={evidence=null}){Text("关闭")}
+        },dismissButton={if(source!=null)TextButton(onClick={evidence=null}){Text("关闭")}})
+    }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun PortraitScreen(
     document: GlobalExcerpt,
     title: String,
+    versionedCandidates: Boolean = false,
     refresh: suspend () -> Unit,
     setAutoOrganize: suspend (Boolean) -> Unit,
     clear: suspend (Int) -> Unit,
     confirm: suspend (String, String?) -> Unit,
     discard: suspend (String) -> Unit,
-    onSnackbar: (String) -> Unit
+    onSnackbar: (String) -> Unit,
+    restore: (suspend (Int,Int)->Unit)?=null,
+    onOpenSource:((com.elementeracoast.app.core.model.ChatSearchHit)->Unit)?=null,
+    onOpenEvidence:((String,String)->Unit)?=null
 ) {
     val scope = rememberCoroutineScope()
     var guidanceOpen by remember(title) { mutableStateOf(false) }
@@ -99,10 +167,15 @@ private fun PortraitScreen(
     var editBody by remember(title) { mutableStateOf("") }
     var busyId by remember(title) { mutableStateOf<String?>(null) }
     var clearConfirmation by remember(title) { mutableStateOf(false) }
+    var restoreRequest by remember(title){mutableStateOf<Pair<Int,Int>?>(null)}
 
+    val listState=rememberLazyListState()
+    var loadState by remember(title){mutableStateOf("loading")}
     LaunchedEffect(title) {
-        runCatching { refresh() }
-            .onFailure { onSnackbar("$title 读取失败：${it.message ?: "未知错误"}") }
+        loadState="loading"
+        try{refresh();loadState="ready"}
+        catch(e:CancellationException){throw e}
+        catch(e:Exception){loadState="error";onSnackbar("$title 读取失败：${e.message ?: "未知错误"}")}
     }
 
     fun runAction(id: String = "portrait", success: String, block: suspend () -> Unit) {
@@ -116,6 +189,7 @@ private fun PortraitScreen(
         }
     }
 
+    restoreRequest?.let{(revision,base)->if(restore!=null)AlertDialog(onDismissRequest={restoreRequest=null},title={Text("恢复历史 revision "+revision+"？")},text={Text("恢复会创建新修订，不删除原来的历史。")},confirmButton={Button(enabled=busyId==null,onClick={restoreRequest=null;runAction(success="历史已恢复为新修订。"){restore(revision,base)}}){Text("确认恢复")}},dismissButton={TextButton(onClick={restoreRequest=null}){Text("取消")}})}
     if (clearConfirmation) {
         AlertDialog(
             onDismissRequest = { if (busyId == null) clearConfirmation = false },
@@ -144,7 +218,15 @@ private fun PortraitScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        state=listState,
+        modifier = Modifier.fillMaxSize().testTag("portrait_list").semantics{
+            testTagsAsResourceId=true
+            contentDescription=title+"内容"
+            stateDescription="page="+(if(versionedCandidates)"self_portrait" else "user_portrait")+";load="+loadState+
+                ";revision="+document.revision+";history="+document.revisions.size+";evidence="+document.revisions.sumOf{it.evidenceNoteIds.size}+
+                ";first="+listState.firstVisibleItemIndex+";offset="+listState.firstVisibleItemScrollOffset+
+                ";last="+(listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1)+";total="+listState.layoutInfo.totalItemsCount+";scrolling="+listState.isScrollInProgress
+        },
         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -192,7 +274,7 @@ private fun PortraitScreen(
                     Column(Modifier.weight(1f)) {
                         Text("自动整理", fontWeight = FontWeight.SemiBold)
                         Text(
-                            if (document.writeEnabled) "开启 · 思维壤可在形成新认识时提出修改候选"
+                            if (document.writeEnabled) "开启 · 整理纸条可在形成新认识时提出修改候选"
                             else "关闭 · 正式正文仍会照常参与上下文",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall
@@ -249,6 +331,7 @@ private fun PortraitScreen(
                 )
             }
             items(document.candidates, key = { it.id }) { candidate ->
+                val canConfirm = !versionedCandidates || candidate.baseRevision == document.revision
                 val diff = diffPreview(
                     document.body,
                     candidate.proposedBody,
@@ -264,12 +347,14 @@ private fun PortraitScreen(
                         Text(candidate.reason.ifBlank { "这一轮形成了新的认识。" }, fontWeight = FontWeight.SemiBold)
                         val source = listOfNotNull(
                             candidate.sourceModel.takeIf(String::isNotBlank),
-                            candidate.sourceConversationId?.takeIf(String::isNotBlank),
+                            candidate.sourceConversationId?.takeIf{!versionedCandidates&&it.isNotBlank()},
                             candidate.createdAt?.takeIf(String::isNotBlank)
                         ).joinToString(" · ")
                         if (source.isNotBlank()) {
                             Text(source, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                         }
+                        if(onOpenSource!=null)candidate.sourceTarget?.let{target->TextButton(onClick={onOpenSource(target)}){Text(if(target.kind=="message")"查看来源轮次 / 消息" else "打开来源窗口")}}
+                        if(onOpenEvidence!=null)candidate.evidenceNoteIds.forEachIndexed{i,id->TextButton(onClick={onOpenEvidence(candidate.id,id)}){Text("札记证据 "+(i+1))}}
                         Spacer(Modifier.height(10.dp))
                         Text("候选完整正文", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
                         Spacer(Modifier.height(5.dp))
@@ -280,6 +365,7 @@ private fun PortraitScreen(
                             Text(diff.removedText, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         }
                         Spacer(Modifier.height(12.dp))
+                        if(!canConfirm)Text("写入已关闭或候选基准已失效；原文保留，可驳回后重新生成。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         if (editingCandidateId == candidate.id) {
                             OutlinedTextField(
                                 value = editBody,
@@ -291,7 +377,7 @@ private fun PortraitScreen(
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    enabled = busyId == null && editBody.isNotBlank(),
+                                    enabled = canConfirm && busyId == null && editBody.isNotBlank(),
                                     onClick = {
                                         runAction(candidate.id, "编辑后的$title 已确认。") {
                                             confirm(candidate.id, editBody)
@@ -304,14 +390,14 @@ private fun PortraitScreen(
                         } else {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Button(
-                                    enabled = busyId == null,
+                                    enabled = canConfirm && busyId == null,
                                     onClick = {
                                         runAction(candidate.id, "$title 已确认更新。") {
                                             confirm(candidate.id, null)
                                         }
                                     }
                                 ) { Text("确认") }
-                                TextButton(onClick = {
+                                TextButton(enabled = canConfirm && busyId == null, onClick = {
                                     editingCandidateId = candidate.id
                                     editBody = candidate.proposedBody
                                 }) { Text("编辑后确认") }
@@ -339,7 +425,7 @@ private fun PortraitScreen(
             ) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 17.dp, vertical = 15.dp)) {
                     Row(
-                        Modifier.fillMaxWidth().clickable { historyOpen = !historyOpen },
+                        Modifier.fillMaxWidth().testTag("portrait_history").clickable { historyOpen = !historyOpen }.semantics{stateDescription=if(historyOpen)"expanded" else "collapsed"},
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(Modifier.weight(1f)) {
@@ -358,13 +444,13 @@ private fun PortraitScreen(
                                 Column(
                                     Modifier
                                         .fillMaxWidth()
-                                        .clickable {
-                                            expandedRevisionIds = if (open) expandedRevisionIds - revision.id else expandedRevisionIds + revision.id
-                                        }
                                         .padding(vertical = 8.dp)
                                 ) {
                                     Text(
                                         "revision ${revision.revision} · ${revision.createdAt.orEmpty().replace('T', ' ').take(16)}",
+                                        modifier=Modifier.fillMaxWidth().testTag("portrait_revision_"+revision.revision).clickable{
+                                            expandedRevisionIds=if(open)expandedRevisionIds-revision.id else expandedRevisionIds+revision.id
+                                        }.semantics{stateDescription=if(open)"expanded" else "collapsed"},
                                         fontWeight = FontWeight.SemiBold,
                                         style = MaterialTheme.typography.bodySmall
                                     )
@@ -372,12 +458,15 @@ private fun PortraitScreen(
                                         listOf(
                                             revision.confirmationMode.ifBlank { "confirm" },
                                             revision.operator.ifBlank { "user" },
-                                            revision.sourceConversationId.orEmpty()
+                                            revision.sourceModel,
+                                            if(versionedCandidates)"" else revision.sourceConversationId.orEmpty()
                                         ).filter(String::isNotBlank).joinToString(" · "),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         style = MaterialTheme.typography.labelSmall
                                     )
                                     if (open) {
+                                        if(onOpenSource!=null)revision.sourceTarget?.let{target->TextButton(onClick={onOpenSource(target)}){Text(if(target.kind=="message")"查看来源轮次 / 消息" else "打开来源窗口")}}
+                        if(onOpenEvidence!=null)revision.evidenceNoteIds.forEachIndexed{i,id->TextButton(modifier=Modifier.testTag("portrait_evidence_"+revision.revision+"_"+(i+1)),onClick={onOpenEvidence(revision.id,id)}){Text("札记证据 "+(i+1))}}
                                         if (revision.modelReason.isNotBlank()) {
                                             Spacer(Modifier.height(5.dp))
                                             Text("模型理由：${revision.modelReason}", style = MaterialTheme.typography.bodySmall)
@@ -388,6 +477,10 @@ private fun PortraitScreen(
                                         Spacer(Modifier.height(5.dp))
                                         Text("修改后", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                                         Text(revision.afterBody, style = MaterialTheme.typography.bodySmall)
+                                        if(restore!=null){
+                                            TextButton(enabled=busyId==null,onClick={restoreRequest=(revision.revision-1) to document.revision}){Text("恢复修改前正文")}
+                                            if(revision.revision<document.revision)TextButton(enabled=busyId==null,onClick={restoreRequest=revision.revision to document.revision}){Text("恢复此版")}
+                                        }
                                     }
                                 }
                             }

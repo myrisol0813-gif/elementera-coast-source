@@ -25,6 +25,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.elementeracoast.app.ui.theme.orbitActive
+import com.elementeracoast.app.ui.theme.orbitPanel
 import com.elementeracoast.app.ui.theme.CoastChatTokens
 import com.elementeracoast.app.ui.theme.CoastThemePreset
 import com.elementeracoast.app.ui.theme.LocalCoastAppearance
@@ -41,7 +43,8 @@ fun FeaturePageTopBar(
     secondaryActionLabel: String? = null,
     onSecondaryAction: (() -> Unit)? = null,
     compact: Boolean = false,
-    guide: FeatureGuide? = null
+    guide: FeatureGuide? = null,
+    backDescription: String = "返回"
 ) {
     val minHeight = if (compact) CoastChatTokens.TopBarHeight else 54.dp
     val horizontalPadding = if (compact) CoastChatTokens.TopBarHorizontalPadding else 8.dp
@@ -53,7 +56,7 @@ fun FeaturePageTopBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack, modifier = Modifier.size(backSize)) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", modifier = Modifier.size(22.dp))
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = backDescription, modifier = Modifier.size(22.dp))
             }
             Spacer(Modifier.width(4.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -92,7 +95,7 @@ private fun PageAction(label: String?, onClick: (() -> Unit)?) {
     Text(
         label,
         modifier = Modifier
-            .coastSurfaceBackground(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(16.dp))
+            .then(if (orbitActive) Modifier.orbitPanel() else Modifier.coastSurfaceBackground(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(16.dp)))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),

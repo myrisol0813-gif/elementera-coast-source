@@ -22,7 +22,7 @@ internal class LocalCrossWindow(store: LocalPersistence) {
     fun sources(currentId: String): RemoteCrossWindowSourcesResponse {
         require(cache.conversations().any { it.id == currentId }) { "当前本机窗口不存在。" }
         return RemoteCrossWindowSourcesResponse(ok = true, description = "手动选择的旧消息仅用于本轮。",
-            sources = cache.conversations().filter { it.id != currentId && it.deletedAt == null && it.source != "sticker_library" }.map { c ->
+            sources = cache.conversations().filter { it.id != currentId && it.deletedAt == null && it.source !in setOf("sticker_library","saved_materials") }.map { c ->
                 val messages = items(c.id)
                 val turns = messages.groupBy { it.turn }.values.map { group ->
                     RemoteCrossWindowTurn(group.first().turn, group.first().number, group.map { item ->

@@ -115,9 +115,10 @@ internal fun vaultVisibleRows(rows: List<JsonObject>, mode: String, kind: String
 /** Read-only gallery index over canonical Coast media; no duplicate data store. */
 @Composable
 fun CoastVaultScreen(repository: SideRoomsRepository, onSnackbar: (String) -> Unit,
-    onOpenSource: (ChatSearchHit) -> Unit, guideMode: String? = null, onGuideModeConsumed: () -> Unit = {}) {
+    onOpenSource: (ChatSearchHit) -> Unit, initialTreasureId:String?=null, guideMode: String? = null, onGuideModeConsumed: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
-    var mode by remember { mutableStateOf("basic") }
+    var mode by remember { mutableStateOf(if(initialTreasureId.isNullOrBlank())"basic" else "treasures") }
+    var target by remember{mutableStateOf(initialTreasureId.orEmpty())}
     var kind by remember { mutableStateOf("all") }
     var query by remember { mutableStateOf("") }
     var submittedQuery by remember { mutableStateOf("") }
@@ -167,10 +168,11 @@ fun CoastVaultScreen(repository: SideRoomsRepository, onSnackbar: (String) -> Un
             val remoteKind = if (kind == "writing" || kind == "other") "all" else kind
             val response = if(mode=="stickers") repository.vaultStickers(submittedQuery,cursor) else if (mode == "basic") {
                 repository.vaultMedia(remoteKind, submittedQuery, cursor)
-            } else repository.vaultTreasures(remoteKind, submittedQuery, cursor)
+            } else repository.vaultTreasures(remoteKind, submittedQuery, cursor,treasureId=target)
             val received = response.vaultItems("items")
             rows = if (cursor.isBlank()) received else rows + received
             nextCursor = response.vaultText("next_cursor")
+            if(target.isNotEmpty()&&rows.none{it.vaultText("id")==target})failure="关联珍藏不存在或不可访问；家具引用保留。"
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
@@ -188,7 +190,7 @@ fun CoastVaultScreen(repository: SideRoomsRepository, onSnackbar: (String) -> Un
             onGuideModeConsumed()
         }
     }
-    LaunchedEffect(mode, kind, submittedQuery, revision) { load() }
+    LaunchedEffect(mode, kind, submittedQuery, revision,target) { load() }
     val labels = if(mode=="stickers") emptyList() else if (mode == "basic") basicKinds else treasureKinds
     val visibleRows = vaultVisibleRows(rows, mode, kind)
     val groupOrder = if (kind == "all") vaultSectionOrder(mode == "treasures")
@@ -207,12 +209,13 @@ fun CoastVaultScreen(repository: SideRoomsRepository, onSnackbar: (String) -> Un
     ) {
         item(key = "controls") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if(target.isNotBlank())TextButton(onClick={target="";query="";submittedQuery="";kind="all";mode="treasures"}){Text("查看全部收藏") }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("basic" to "基本文件库", "treasures" to "收藏", "stickers" to "表情包").forEach { (value, title) ->
                         SnowLetterSurface(
                             modifier = Modifier.weight(1f).height(44.dp).clickable {
                                 if (mode != value) {
-                                    mode = value
+                                    target="";mode = value
                                     kind = "all"
                                     query = ""
                                     submittedQuery = ""
@@ -298,7 +301,7 @@ fun CoastVaultScreen(repository: SideRoomsRepository, onSnackbar: (String) -> Un
                 }
                 if (failure.isNotBlank()) Text("读取失败：" + failure,
                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                if (loading && rows.isEmpty()) Text("正在寻找海岸里的记录…",
+                if (loading && rows.isEmpty()) Text("正在寻找前端里的记录…",
                     style = MaterialTheme.typography.bodySmall)
                 if (!loading && visibleRows.isEmpty() && failure.isBlank()) Text(
                     if (mode == "basic") "这里还没有符合条件的已存媒体。"
@@ -351,7 +354,7 @@ fun CoastVaultScreen(repository: SideRoomsRepository, onSnackbar: (String) -> Un
             }
         }
         item(key = "footnote") {
-            Text("媒体来自海岸已保存的原件。取消珍藏不会删除原聊天、图片或声音。",
+            Text("媒体来自前端已保存的原件。取消珍藏不会删除原聊天、图片或声音。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 14.dp))
@@ -380,10 +383,10 @@ private fun CoastVaultCard(
     val displayName = item.vaultText("display_name")
     val heading = when (kind) {
         "audio" -> "已保存语音"
-        "soil" -> "原位思维壤"
+        "soil" -> "原位整理纸条"
         "text" -> "文字摘抄"
         else -> (if (kind == "image") displayName.ifBlank { originalName } else originalName)
-            .ifBlank { if (kind == "image") "海岸影像" else "海岸附件" }
+            .ifBlank { if (kind == "image") "前端影像" else "前端附件" }
     }
     var note by remember(id) { mutableStateOf(item.vaultText("notes")) }
     var noteExpanded by remember(id) { mutableStateOf(false) }
@@ -430,7 +433,7 @@ private fun CoastVaultCard(
                     else repository.vaultAttachment(sourceId, conversation)
                 pendingBytes = bytes
                 saveLauncher.launch(if (kind == "audio") "coast-voice-" + sourceId + ".mp3"
-                    else originalName.ifBlank { "海岸附件" })
+                    else originalName.ifBlank { "前端附件" })
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) { onSnackbar("下载失败：" + error.message) }
@@ -489,6 +492,7 @@ private fun CoastVaultCard(
     }
 
     fun openSource() {
+        if(item.vaultFlag("detached")){onSnackbar("原聊天已删除，独立珍藏仍保留。");return}
         if (conversation.isBlank()) return
         if(kind in setOf("audio","image")&&sourceId.matches(Regex("(att|voice)_dream_.+"))){
             if(dreamOriginLoading)return
@@ -685,7 +689,7 @@ private fun CoastVaultCard(
                         hasMedia = true, hasText = false, onRename = { showRename = true }, onSticker={showSticker=true;imageOpen=null})
                 }
             }
-            Image(imageOpen!!.asImageBitmap(), contentDescription = "海岸影像原图",
+            Image(imageOpen!!.asImageBitmap(), contentDescription = "前端影像原图",
                 modifier = Modifier.fillMaxWidth().heightIn(max = 540.dp),
                 contentScale = ContentScale.Fit)
             Text(heading, style = MaterialTheme.typography.bodyMedium)
@@ -860,7 +864,7 @@ private fun CoastVaultImage(
         .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(13.dp))
         .clickable { bitmap?.let(onOpen) }, contentAlignment = Alignment.Center) {
         bitmap?.let {
-            Image(it.asImageBitmap(), contentDescription = "点按放大海岸影像",
+            Image(it.asImageBitmap(), contentDescription = "点按放大前端影像",
                 modifier = Modifier.fillMaxWidth().aspectRatio(1f),
                 contentScale = ContentScale.Fit)
         } ?: Text("影像", style = MaterialTheme.typography.labelSmall,

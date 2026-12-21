@@ -62,7 +62,10 @@ data class GlobalExcerptCandidate(
     val sourceConversationId: String? = null,
     val sourceMessageId: String? = null,
     val sourceModel: String = "",
-    val createdAt: String? = null
+    val createdAt: String? = null,
+    val baseRevision: Int? = null,
+    val sourceTarget:com.elementeracoast.app.core.model.ChatSearchHit?=null,
+    val evidenceNoteIds:List<String> = emptyList()
 )
 
 data class GlobalExcerptRevision(
@@ -75,7 +78,10 @@ data class GlobalExcerptRevision(
     val modelReason: String = "",
     val confirmationMode: String = "",
     val operator: String = "",
-    val createdAt: String? = null
+    val createdAt: String? = null,
+    val sourceModel: String = "",
+    val sourceTarget:com.elementeracoast.app.core.model.ChatSearchHit?=null,
+    val evidenceNoteIds:List<String> = emptyList()
 )
 
 data class GlobalExcerpt(
@@ -86,7 +92,8 @@ data class GlobalExcerpt(
     val createdAt: String? = null,
     val updatedAt: String? = null,
     val candidates: List<GlobalExcerptCandidate> = emptyList(),
-    val revisions: List<GlobalExcerptRevision> = emptyList()
+    val revisions: List<GlobalExcerptRevision> = emptyList(),
+    val writeMode:String=if(writeEnabled)"candidate" else "read_only"
 )
 
 data class MemorySnapshot(

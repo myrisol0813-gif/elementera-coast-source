@@ -6,6 +6,7 @@ const DEFAULT_WORKBENCH_PROMPT = "用户欢迎你使用这里为你开放的诸�
 const WEB_REALITY_FIELDS = Object.freeze([
   ['date', '日期', '今天是哪一天'],
   ['time', '时间', '当前本地时间'],
+  ['playback', '本机播放快照', '发送时的曲名、进度和最多三句同步歌词，不含音频'],
   ['calendar', '未来 7 天日历', '读取未来 7 天的重要日期'],
 ]);
 
@@ -143,7 +144,7 @@ export function createChatWindowSettings({
           </section>
           <section class="window-context-card window-context-note">
             <strong>PWA 与 Native 的边界</strong>
-            <p>PWA 只递入日期、时间和未来 7 天日历，保持轻量，不在聊天前等待天气或设备信息。完整现实上下文仍由 Native 提供。</p>
+            <p>PWA 可按选择递入日期、时间、未来 7 天日历和本机播放快照，保持轻量，不在聊天前等待天气或设备信息。完整现实注入仍由 Native 提供。</p>
           </section>
 
           <button class="window-context-letter" type="button" data-action="chat:window-letter-open">新居信</button>

@@ -13,7 +13,8 @@ export function recoverImageTasks(state,now=Date.now()){
     const waiting=v.finish_reason==='image_tool_ready'||v.finish_reason==='sticker_tool_ready';
     v.finish_reason=saved?(sticker?'sticker_saved_interrupted':'image_saved_interrupted'):waiting?'cancelled':'image_failed';
     v.errorDetail=saved?'图片已保存，后续文字未完成。':waiting?(sticker?'回复已中断，未发送表情包。':'回复已中断，未确认发起绘图。'):IMAGE_UNCONFIRMED;
-    if(waiting&&!saved)v.content='';
+    // A legacy ready slot may already contain text. Recovery only settles
+    // its status; it must never erase existing conversation content.
     changed=true;
   }
   return changed;

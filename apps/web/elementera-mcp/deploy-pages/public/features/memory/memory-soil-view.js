@@ -149,8 +149,9 @@ export function createSoilViews({ runtime, currentId, maxAfterthoughts, currentS
       ${candidateBlock(memoryCandidates, '没有想递往记忆库的内容。')}
       <div class="feature-kicker">种子候选 · ${seedCandidates.length}</div>
       ${candidateBlock(seedCandidates, '没有想递往种子库的内容。')}
+      <div class="feature-kicker">画像</div>
       ${portraitCandidate('用户画像', userPortraitCandidate, 'user-portrait')}
-      ${portraitCandidate('自我画像', selfPortraitCandidate, 'global-excerpt')}
+      ${portraitCandidate('自我画像', selfPortraitCandidate, 'self-portrait')}
       ${memoryCandidates.length || seedCandidates.length || userPortraitCandidate || selfPortraitCandidate ? '<p class="feature-note">四个去处都只是模型建议；正式内容仍需经过各自的确认流程。</p>' : ''}
     `;
     const pocketEntry = pendingPockets.length || memoryCandidates.length || seedCandidates.length

@@ -28,6 +28,13 @@ export function createHistoryRecovery(storage,session=crypto.randomUUID()){
       }
       return entries.sort((a,b)=>b.entry.saved_at.localeCompare(a.entry.saved_at));
     },
+    removeConversation(id){
+      // Explicit confirmed window deletion owns every local recovery slot for this ID.
+      for(let i=storage.length-1;i>=0;i--){
+        const slot=storage.key(i);
+        if(slot?.startsWith(prefix(id)))storage.removeItem(slot);
+      }
+    },
     discard(id,entries){
       for(const {slot,entry} of entries){
         if(!slot.startsWith(prefix(id))||entry.conversation_id!==id)throw Error('history_recovery_scope');

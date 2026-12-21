@@ -133,7 +133,7 @@ class ArchiveV2LocalTest {
             val req=com.elementeracoast.app.core.network.RemoteReplyRunRequest("cid",base.turnId,base.history.turns.single().user.variants.single().id,"seq","model",com.elementeracoast.app.core.network.RemoteReplyRunBudget(1,1,2000),"2026-11-26","2026-11-26 12:00",JsonObject(emptyMap()))
             val ledger=LocalReplyRunStore(source)
             assertTrue(ledger.acquire(req));assertTrue(ledger.reserve("cid","seq","a0",0))
-            assertNotNull(ledger.claim("cid","seq","a0"));assertTrue(ledger.reserveMedia("cid","seq","a0","model",false))
+            assertNotNull(ledger.claim("cid","seq","a0"))
             val file=File(root,"active.zip");val app="com.elementeracoast.source"
             assertTrue(runCatching{ArchiveV2Local.export(source,app,file)}.isFailure)
             assertFalse(file.exists())

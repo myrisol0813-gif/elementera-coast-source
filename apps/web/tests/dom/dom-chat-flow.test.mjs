@@ -239,7 +239,7 @@ export async function runChatPrelude() {
   renamed.querySelector('[data-action="chat:menu"]').click();
   renamed.querySelector('[data-action="chat:delete-conversation"]').click();
   danger = await waitForDanger('删除这个聊天窗口？');
-  assert.ok(danger.textContent.includes('这个窗口会从侧边栏移除。其他窗口不会受到影响。'));
+  assert.ok(danger.textContent.includes('将永久删除这个窗口的消息和独占附件。独立收藏、共享资料和已有备份会保留。'));
   acceptDanger(danger);
   await waitFor(() => document.querySelectorAll('#chatConversationList .conversation-row').length === 1, 'delete conversation');
 }

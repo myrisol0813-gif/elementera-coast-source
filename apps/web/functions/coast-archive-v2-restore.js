@@ -55,6 +55,7 @@ export async function prepareArchiveChatGroup(db,sessionId,manifest,conversation
   // Raw persisted history is retained byte-for-byte. Refuse records whose visible
   // representation would change under the target's normalizer.
   check(equal(history,normalizeState(history)),'target would normalize or lose original chat fields');
+  check(c.source!=='saved_materials'||(history.turns.length===0&&entry.data.dream_tide==null),'saved materials owner cannot contain chat or task history');
   const turns=new Set(),variants=new Set(),variantTurns=new Map(),assistantTurns=new Map(),attachmentRefs=new Map(),attachmentTurns=new Map(),snapshotRefs=new Map(),voiceRefs=new Map();
   for(const t of history.turns){
     check(id(t.id)&&!turns.has(t.id),'duplicate turn id');turns.add(t.id);
@@ -84,13 +85,13 @@ export async function prepareArchiveChatGroup(db,sessionId,manifest,conversation
     if(r.module==='attachments'){
       check(kind==='attachment'&&r.media_objects.length===1&&(data.turn_id==null||turns.has(data.turn_id)),'invalid attachment group');
       const ref=attachmentRefs.get(data.id);
-      validateDreamMediaOrigin(entry.data.dream_tide,data,'image');
+      if(c.source!=='saved_materials')validateDreamMediaOrigin(entry.data.dream_tide,data,'image');
       check(!data.id.startsWith('att_dream_')||data.kind==='image'&&(data.turn_id==null?!ref:!!ref&&attachmentTurns.get(data.id)?.size===1&&attachmentTurns.get(data.id).has(data.turn_id)),'autonomous original must match its formal message');
        check(!ref||(ref.size===data.size&&ref.type===data.kind&&ref.name===data.name&&ref.mime===data.mime&&(data.turn_id==null||[...attachmentTurns.get(data.id)].every(t=>t===data.turn_id))),'attachment metadata differs from history');
       const d=objects.get(r.media_objects[0]);statements.push(...await prepareArchiveAttachment(db,data,d,readStagedArchiveChunks(db,sessionId,d.object_sha256),{conversationIds}));foundAttachments.add(data.id);
     }else if(r.module==='voice'){
       check(kind==='voice'&&r.media_objects.length===1,'invalid voice record');
-      validateDreamMediaOrigin(entry.data.dream_tide,data,'voice');
+      if(c.source!=='saved_materials')validateDreamMediaOrigin(entry.data.dream_tide,data,'voice');
       if(data.source==='dream_tide'&&data.message_id!==null){const ref=voiceRefs.get(data.id);check(ref?.turn===data.turn_id&&ref?.message===data.message_id,'autonomous voice message reference missing');voiceRefs.delete(data.id);}
       const d=objects.get(r.media_objects[0]);
       statements.push(...await prepareArchiveVoice(db,data,d,readStagedArchiveChunks(db,sessionId,d.object_sha256),{conversationId:c.id,turns,variantTurns}));voices++;

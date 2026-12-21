@@ -63,7 +63,7 @@ export async function readArchiveVoice(db,clipId){
   check(id.test(clipId),'invalid voice clip id');await ensureVoiceSchema(db);
   const metadata=await db.prepare(modules.voice.sql+' AND id=?').bind(clipId).first();
   if(!metadata)throw Object.assign(Error('voice clip not found'),{status:404});
-  if(metadata.source==='dream_tide'||clipId.startsWith('voice_dream_'))validateDreamMediaOrigin(await readDreamArchive(db,metadata.conversation_id),metadata,'voice');
+  if((metadata.source==='dream_tide'||clipId.startsWith('voice_dream_'))&&!(await db.prepare("SELECT id FROM conversations WHERE id=? AND source='saved_materials'").bind(metadata.conversation_id).first()))validateDreamMediaOrigin(await readDreamArchive(db,metadata.conversation_id),metadata,'voice');
   const bytes=await voiceClipAudio(db,clipId);
   check(bytes.length===metadata.audio_bytes&&bytes.length>0&&bytes.length<=VOICE_LIMITS.audio_bytes,'voice original incomplete');
   const chunks=[];for(let i=0;i<bytes.length;i+=ARCHIVE_CHUNK_BYTES)chunks.push(bytes.subarray(i,i+ARCHIVE_CHUNK_BYTES));

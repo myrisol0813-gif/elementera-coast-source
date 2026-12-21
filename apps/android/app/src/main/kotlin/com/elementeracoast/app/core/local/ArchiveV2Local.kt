@@ -11,8 +11,8 @@ import kotlinx.serialization.json.*
 internal object ArchiveV2Local {
     private val json=Json { ignoreUnknownKeys=false }
     private val modules=CoastTransferCodec.supportedModules
-    val localModules=modules+ArchiveV2Knowledge.modules+setOf("attachments","appearance",ArchiveV2ChatLayout.MODULE)+LocalSideRecords.modules+LocalDogtalkStore.modules
-    val cloudModules get()=ArchiveV2CloudToLocal.supportedModules+ArchiveV2Knowledge.modules+setOf("attachments","appearance",ArchiveV2ChatLayout.MODULE)+LocalSideRecords.modules+LocalDogtalkStore.modules
+    val localModules=modules+ArchiveV2Knowledge.modules+setOf("attachments","appearance","rest_journal",ArchiveV2ChatLayout.MODULE)+LocalSideRecords.modules+LocalDogtalkStore.modules
+    val cloudModules get()=ArchiveV2CloudToLocal.supportedModules+ArchiveV2Knowledge.modules+setOf("attachments","appearance","rest_journal",ArchiveV2ChatLayout.MODULE)+LocalSideRecords.modules+LocalDogtalkStore.modules
     private fun describe(bytes:ByteArray):ArchiveV2Object {
         val chunk=ArchiveV2Chunks.CHUNK_BYTES
         val hashes=(bytes.indices step chunk).map { ArchiveV2Chunks.digest(bytes.copyOfRange(it,minOf(it+chunk,bytes.size))) }
@@ -28,19 +28,20 @@ internal object ArchiveV2Local {
         val metadata=attachmentRows.associate{it.metadata.getValue("id").jsonPrimitive.content to it.metadata}
         for(c in LocalBackupArchive.capture(store,applicationId).conversations)for(t in c.history.turns)for(v in t.user.variants+t.assistant.variantsByUserVariant.values.flatten())for(a in v.attachments)LocalAttachmentStore.checkReference(c.conversation.id,t.id,a,metadata)
         val dreamArchive=LocalDreamArchive(store)
-        for(row in attachmentRows)if(row.metadata.getValue("id").jsonPrimitive.content.startsWith("att_dream_"))dreamArchive.validateMediaOrigin(dreamArchive.export(row.metadata.getValue("conversation_id").jsonPrimitive.content),row.metadata,"image")
-        for(row in LocalSideRecords(store).rows().filter{it.kind=="voice"&&it.data["source"]==JsonPrimitive("dream_tide")})dreamArchive.validateMediaOrigin(dreamArchive.export(row.data.getValue("conversation_id").jsonPrimitive.content),row.data,"voice")
+        val detached=RemoteCacheStore(store,strictReads=true).conversations().filter{it.source=="saved_materials"}.map{it.id}.toSet()
+        for(row in attachmentRows)if(row.metadata.getValue("id").jsonPrimitive.content.startsWith("att_dream_")&&row.metadata.getValue("conversation_id").jsonPrimitive.content !in detached)dreamArchive.validateMediaOrigin(dreamArchive.export(row.metadata.getValue("conversation_id").jsonPrimitive.content),row.metadata,"image")
+        for(row in LocalSideRecords(store).rows().filter{it.kind=="voice"&&it.data["source"]==JsonPrimitive("dream_tide")&&it.data.getValue("conversation_id").jsonPrimitive.content !in detached})dreamArchive.validateMediaOrigin(dreamArchive.export(row.data.getValue("conversation_id").jsonPrimitive.content),row.data,"voice")
         for(row in LocalMemoryStore(store).snapshot().pockets.filter{it["deleted_at"]==JsonNull&&(it["source_type"]==JsonPrimitive("dream_tide")||it.getValue("id").jsonPrimitive.content.startsWith("pocket_dream_"))})dreamArchive.validateCandidateOrigin(dreamArchive.export(row.getValue("conversation_id").jsonPrimitive.content),row)
         val records=mutableListOf<ArchiveV2Record>();val objects=linkedMapOf<String,ArchiveV2Object>()
         try {
             ArchiveV2ZipWriter(output.outputStream()).use { writer->
-                fun add(module:String,id:String,kind:String,data:JsonElement,media:List<String> = emptyList(),links:List<String>?=null) {
+                fun add(module:String,id:String,kind:String,data:JsonElement,media:List<String> = emptyList(),links:List<String>?=null):ArchiveV2Object {
                     require(data!=JsonNull)
                     val raw=buildJsonObject { put("kind",kind);put("data",data) }.toString().encodeToByteArray()
                     val d=describe(raw)
                     ByteArrayInputStream(raw).use { writer.objectEntry(d,it) }
                     val dependencies=links?:if(module in setOf("calendar","daily")+LocalMemoryStore.modules+LocalSoilStore.modules+setOf("tools","attachments"))data.jsonObject["conversation_id"]?.jsonPrimitive?.contentOrNull?.let { listOf("chat/"+it) }?:emptyList() else emptyList()
-                    objects[d.objectSha256]=d;records.add(ArchiveV2Record(module,id,d.objectSha256,media,dependencies))
+                    objects[d.objectSha256]=d;records.add(ArchiveV2Record(module,id,d.objectSha256,media,dependencies));return d
                 }
                 fun list(module:String,field:String,kind:String,id:(JsonObject)->String) {
                     for(row in payload.getValue(field).jsonArray.map { it.jsonObject })add(module,id(row),kind,row)
@@ -77,6 +78,9 @@ internal object ArchiveV2Local {
                     }
                     add(row.module,row.id,row.kind,row.data,media,row.dependencies)
                 }
+                if(applicationId=="com.elementeracoast.source"){
+                    LocalRestJournal(store).archive()?.let{value->ArchiveV2Journal.split(value){id,kind,data,links->add("rest_journal",id,kind,data,links=links)}}
+                }
                 if(appearanceRoot!=null){
                     val appearance=ArchiveV2Appearance.capture(store,appearanceRoot)
                     val media=appearance.originals.map{a->
@@ -87,7 +91,7 @@ internal object ArchiveV2Local {
                 }
                 val counts=records.groupingBy { it.module }.eachCount()
                 val manifest=ArchiveV2Manifest("elementera-coast-archive",2,"local",applicationId,payload.getValue("exportedAt").jsonPrimitive.content,
-                    ArchiveV2Manifests.modules.map { ArchiveV2Coverage(it,if(it in localModules&&(it!="appearance"||appearanceRoot!=null))"partial" else "unavailable",counts[it]?:0) },records,objects.values.toList())
+                    ArchiveV2Manifests.modules.map { ArchiveV2Coverage(it,if(it in localModules&&(it!="appearance"||appearanceRoot!=null||counts[it]!=null)&&(it !in setOf("rest_journal")||applicationId=="com.elementeracoast.source"))"partial" else "unavailable",counts[it]?:0) },records,objects.values.toList())
                 ArchiveV2Manifests.validate(manifest);writer.finish(manifest);return manifest
             }
         }catch(e:Throwable){output.delete();throw e}
@@ -149,7 +153,7 @@ internal object ArchiveV2Local {
             }
         }else emptyList()
         val extra=selection.intersect(ArchiveV2Knowledge.modules)
-        val base=selection-extra-setOf("attachments","appearance",ArchiveV2ChatLayout.MODULE)-LocalSideRecords.modules-LocalDogtalkStore.modules
+        val base=selection-extra-setOf("attachments","appearance","rest_journal",ArchiveV2ChatLayout.MODULE)-LocalSideRecords.modules-LocalDogtalkStore.modules
         val layout=ArchiveV2ChatLayout.read(manifest,stage,selection)
         val incomingChatRows=if("chat" in selection)manifest.records.filter{it.module=="chat"}.map{r->
             val raw=Json.parseToJsonElement(stage.verify(objects.getValue(r.recordObject),CoastTransferCodec.MAX_BYTES.toLong()).readBytes().decodeToString(throwOnInvalidSequence=true)).jsonObject
@@ -157,8 +161,9 @@ internal object ArchiveV2Local {
         }else emptyList()
         val dogtalk=ArchiveV2Dogtalk.read(manifest,stage,selection,applicationId)
         val snapshots=dogtalk.filter{it.module=="dogtalk_snapshots"}.associate{it.id to it.data}
-        require("appearance" !in selection||appearanceRoot!=null){"外观恢复缺少设备文件目录。"}
+        val journal=if("rest_journal" in selection){require(manifest.applicationId==applicationId&&applicationId=="com.elementeracoast.source");ArchiveV2Journal.read(manifest,stage)}else null
         val appearance=ArchiveV2Appearance.read(manifest,stage,selection)
+        require(appearance==null||appearanceRoot!=null){"外观恢复缺少设备文件目录。"}
         val stickerRecords=if("vault" in selection)manifest.records.filter{it.module=="vault"&&it.id.startsWith("vault_stickers:")}else emptyList()
         val stickers=stickerRecords.map{r->
             val raw=Json.parseToJsonElement(stage.verify(objects.getValue(r.recordObject),1800000).readBytes().decodeToString(throwOnInvalidSequence=true)).jsonObject
@@ -176,6 +181,7 @@ internal object ArchiveV2Local {
             val parents=bytes?.let{LocalTransferRestore.plannedParents(it,applicationId,base,target,attachmentMeta,snapshots)}
             val cache=RemoteCacheStore(target,strictReads=true)
             val existing=cache.conversations().map{it.id}.toSet()
+            val detachedOwners=cache.conversations().filter{it.source=="saved_materials"}.map{it.id}.toSet()+incomingChatRows.filter{it["source"]==JsonPrimitive("saved_materials")}.map{it.getValue("id").jsonPrimitive.content}
             require(existing.none{LocalReplyRunStore(target).active(it)||LocalDreamLedger(target).active(it)}){"本机有窗口正在连续回复，请结束本组后再恢复归档。"}
             val histories=if(extra.any{it in LocalSoilStore.modules}||"attachments" in selection||selection.any{it in LocalSideRecords.modules||it in LocalDogtalkStore.modules})bytes?.let{LocalTransferRestore.plannedHistories(it,applicationId,base,target,attachmentMeta,snapshots)}?:existing.associateWith{requireNotNull(cache.history(it))} else emptyMap()
             val main=cache.conversations().filter{it.deletedAt==null&&it.roomType=="main"}.map{it.id}.toSet()+incomingChatRows.filter{it["room_type"]==JsonPrimitive("main")}.map{it.getValue("id").jsonPrimitive.content}
@@ -190,11 +196,11 @@ internal object ArchiveV2Local {
             val dreamByCid=dreams.toMap()
             for(item in attachments.filter{it.metadata.getValue("id").jsonPrimitive.content.startsWith("att_dream_")}){
                 val cid=item.metadata.getValue("conversation_id").jsonPrimitive.content
-                dreamArchive.validateMediaOrigin(dreamByCid[cid]?:dreamArchive.export(cid),item.metadata,"image")
+                if(cid !in detachedOwners)dreamArchive.validateMediaOrigin(dreamByCid[cid]?:dreamArchive.export(cid),item.metadata,"image")
             }
             for(row in side.map{it.row}.filter{it.kind=="voice"&&it.data["source"]==JsonPrimitive("dream_tide")}){
                 val cid=row.data.getValue("conversation_id").jsonPrimitive.content
-                dreamArchive.validateMediaOrigin(dreamByCid[cid]?:dreamArchive.export(cid),row.data,"voice")
+                if(cid !in detachedOwners)dreamArchive.validateMediaOrigin(dreamByCid[cid]?:dreamArchive.export(cid),row.data,"voice")
             }
             for(row in rows.filter{it.module=="memory_pockets"&&(it.data["source_type"]==JsonPrimitive("dream_tide")||it.id.startsWith("pocket_dream_"))}){
                 val cid=row.data.getValue("conversation_id").jsonPrimitive.content
@@ -205,7 +211,7 @@ internal object ArchiveV2Local {
             val sideCounts=if(selection.any{it in LocalSideRecords.modules}){
                 val media=(LocalAttachmentStore(target).entries().map{it.metadata}+attachments.map{it.metadata}).distinctBy{it["id"]}
                 val soil=(LocalSoilStore(target).read().history+rows.filter{it.kind=="thinking_soil_history"}.map{it.data}).distinctBy{it["conversation_id"] to it["assistant_message_id"]}
-                val counts=ArchiveV2SideRecords.apply(side,selection,target,histories,parents?.second.orEmpty(),media,soil,write)
+                val counts=ArchiveV2SideRecords.apply(side,selection,target,histories,parents?.second.orEmpty(),media,soil,write,detachedOwners)
                 if("vault" in selection){
                     val stickerCount=LocalStickerLibrary(target).restoreRows(stickers,histories,parents?.second.orEmpty(),media,write)
                     val count=counts.getValue("vault")
@@ -213,8 +219,12 @@ internal object ArchiveV2Local {
                 }else counts
             }else emptyMap()
             val dogtalkCounts=if(selection.any{it in LocalDogtalkStore.modules})ArchiveV2Dogtalk.apply(dogtalk,selection,target,histories,parents?.second.orEmpty(),write)else emptyMap()
-            val appearanceCounts=if("appearance" in selection)mapOf("appearance" to ArchiveV2Appearance.apply(appearance,target,requireNotNull(appearanceRoot),write))else emptyMap()
-            return LocalRestorePreview(manifest.workspace,report?.counts.orEmpty()+extras+files+sideCounts+dogtalkCounts+appearanceCounts+layoutCounts,report?.unsupportedModules.orEmpty())
+            val appearanceCounts=if("appearance" in selection){
+                val device=if(appearance!=null)ArchiveV2Appearance.apply(appearance,target,requireNotNull(appearanceRoot),write)else LocalRestoreCount(0,0,0)
+                mapOf("appearance" to device)
+            }else emptyMap()
+            val journalCounts=if(journal!=null)mapOf("rest_journal" to LocalRestJournal(target).restoreArchive(journal,write))else emptyMap()
+            return LocalRestorePreview(manifest.workspace,report?.counts.orEmpty()+extras+files+sideCounts+dogtalkCounts+appearanceCounts+layoutCounts+journalCounts,report?.unsupportedModules.orEmpty())
         }
         return if(confirm)store.atomic{run(it,true)}else store.readConsistent{run(it,false)}
     }

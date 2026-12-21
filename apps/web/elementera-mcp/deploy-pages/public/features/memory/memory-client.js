@@ -99,24 +99,24 @@ export async function discardUserPortraitCandidateRequest(id) {
   return requestJson(`${API.memoryUserPortrait}/candidates/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
-export async function fetchGlobalExcerptRequest() {
+export async function fetchSelfPortraitRequest() {
   return requestJson(API.memoryGlobalExcerpt);
 }
 
-export async function setGlobalExcerptWriteEnabledRequest(writeEnabled) {
+export async function setSelfPortraitWriteEnabledRequest(writeEnabled) {
   return requestJson(API.memoryGlobalExcerpt, {
     method: 'PATCH',
     body: JSON.stringify({ write_enabled: writeEnabled === true }),
   });
 }
 
-export async function resolveGlobalExcerptCandidateRequest(id, payload = {}) {
+export async function resolveSelfPortraitCandidateRequest(id, payload = {}) {
   return requestJson(`${API.memoryGlobalExcerpt}/candidates/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     body: JSON.stringify(payload),
   });
 }
 
-export async function discardGlobalExcerptCandidateRequest(id) {
+export async function discardSelfPortraitCandidateRequest(id) {
   return requestJson(`${API.memoryGlobalExcerpt}/candidates/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }

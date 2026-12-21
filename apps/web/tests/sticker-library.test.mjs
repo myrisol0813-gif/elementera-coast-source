@@ -138,7 +138,8 @@ console.log('sticker library index: ok');
 
 // A claimed reply-group media slot can use both existing original transactions;
 // commit promotes that same ID rather than appending a duplicate bubble.
-const {acquireReplyRun,reserveReplyStep,claimReplyStep,reserveReplyMedia,commitReplyStep,settleReplyRun}=await import('../functions/chat-reply-run.js');
+const {acquireReplyRun,reserveReplyStep,claimReplyStep,commitReplyStep,settleReplyRun}=await import('../functions/chat-reply-run.js');
+const {canUseReplyMedia}=await import('../functions/reply-media-guard.js');
 for(const order of [['sticker_send','image_generate'],['image_generate','sticker_send']]){
   const chat=await createConversation(directDb,'连续回复原件','main');
   const identity={conversationId:chat.id,turnId:'group-turn',userVariantId:'group-user',sequenceId:'group-run'};
@@ -147,11 +148,12 @@ for(const order of [['sticker_send','image_generate'],['image_generate','sticker
   await writeConversationState(directDb,chat.id,{context_settings:{reply_sequence_enabled:true,sticker_send_enabled:true},turns:[{id:identity.turnId,user:{variants:[{id:identity.userVariantId,content:'图片'}]}}]});
   assert.equal(await acquireReplyRun(directDb,identity,{maxMessages:2,toolBudget:4,tokenBudget:1000}),true);
   assert.equal(await reserveReplyStep(directDb,identity,'group-first',0),true);
-  assert.equal(await reserveReplyMedia(directDb,identity,'group-first','fixture/chat',{image:true,sticker:true}),false);
+  const media=id=>canUseReplyMedia(directDb,{...identity,userId:identity.userVariantId,messageId:id});
+  assert.equal(await media('group-first'),false);
   assert.ok(await claimReplyStep(directDb,identity,'group-first'));
-  assert.equal(await reserveReplyMedia(directDb,identity,'wrong-id','fixture/chat',{image:true}),false);
-  assert.equal(await reserveReplyMedia(directDb,identity,'group-first','fixture/chat',{image:true,sticker:true}),true);
-  assert.equal(await reserveReplyMedia(directDb,identity,'group-first','fixture/chat',{image:true}),false);
+  assert.equal(await media('wrong-id'),false);
+  assert.equal(await media('group-first'),true);
+  assert.deepEqual((await readConversationState(directDb,chat.id)).turns[0].assistant.variantsByUserVariant['0']??[],[]);
   const env={COAST_CHAT_DB:directDb,OPENROUTER_API_KEY:'fixture'};
   const opts={conversationId:chat.id,turnId:identity.turnId,messageId:'group-first',roomType:'main',chatModel:'fixture/chat',enabled:true,visionOverride:false,sequenceId:identity.sequenceId};
   const unauthorized=await attachStickerTools(env,blank,{...opts,sequenceId:null});
@@ -167,7 +169,7 @@ for(const order of [['sticker_send','image_generate'],['image_generate','sticker
   for(const a of saved[0].attachments)assert.deepEqual(new Uint8Array((await getChatAttachmentRecord(directDb,chat.id,a.id)).data),png);
   assert.equal(await reserveReplyStep(directDb,identity,'group-second',1),true);
   assert.ok(await claimReplyStep(directDb,identity,'group-second'));
-  assert.equal(await reserveReplyMedia(directDb,identity,'group-second','fixture/chat',{sticker:true}),true);
+  assert.equal(await media('group-second'),true);
   const next=await attachStickerTools(env,blank,{...opts,messageId:'group-second'});
   assert.equal((await next.executeTool(call('sticker_send',{sticker_id:direct2.id}))).ok,true);
   if(order[0]==='sticker_send'){

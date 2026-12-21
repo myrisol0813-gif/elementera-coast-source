@@ -1,6 +1,7 @@
 package com.elementeracoast.app.core.local
 
 import android.content.Context
+import com.elementeracoast.app.core.remote.RemoteCacheStore
 import android.util.AtomicFile
 import java.io.File
 import java.io.FileNotFoundException
@@ -34,18 +35,26 @@ object NativeWorkspace {
                 val hidden=all.count { it["deleted_at"]==kotlinx.serialization.json.JsonNull && field(it,"status") !in setOf("active","dormant") }
                 return "${all.size} 条（删除标记 $deleted 条，隐藏状态 $hidden 条）"
             }
-            "本机原始记忆 "+summary("memory")+" · 种子 "+summary("seed")
+            val markedPockets=LocalMemoryStore(it).snapshot().pockets.count{row->row["deleted_at"]!=kotlinx.serialization.json.JsonNull}
+            val markedChats=RemoteCacheStore(it,strictReads=true).conversations().count{row->row.deletedAt!=null}
+            "本机原始记忆 "+summary("memory")+" · 种子 "+summary("seed")+" · 窗口删除标记 $markedChats 条 · 待确认删除标记 $markedPockets 条"
         }
     }
 
     fun localSelected(context:Context):Boolean=context.applicationContext.getSharedPreferences(PREFS,Context.MODE_PRIVATE).getBoolean(KEY,false)
 
+    @Volatile internal var records:com.elementeracoast.app.feature.records.RecordCommands?=null
+        private set
+    internal fun recordsFor(store:LocalPersistence)=records?.takeIf{localStore===store}
     @Synchronized fun initialize(context: Context) {
+        if(records==null)records=com.elementeracoast.app.feature.records.RecordCommands(context.applicationContext)
+
         val local = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getBoolean(KEY, false)
         if (local) {
             if (current != null) return // configuration change: retain the same store and transport
             val store = FileLocalPersistence(File(context.noBackupFilesDir, "coast-local-v1"))
+
             store.semanticIndex = LocalSemanticIndex(File(context.noBackupFilesDir, "coast-embedding-index-v1"), { LocalMemoryStore(store).snapshot().entries }, { CoastEmbedding(context.applicationContext) }).also { it.requestRefresh() }
             localStore = store
             // Fresh process: no previous live coroutine can own these claims.
@@ -117,7 +126,9 @@ class FileLocalPersistence(private val root: File, private val allowTransactions
     override fun putBinary(key:String,value:ByteArray)=synchronized(rootLock){writeAtomic(file(key),value);memoryChanged(key)}
     override fun <T> readConsistent(block: (LocalPersistence) -> T): T = synchronized(rootLock){block(this)}
 
-    override fun <T> atomic(block: (LocalPersistence) -> T): T = synchronized(rootLock) {
+    override fun <T> atomic(block: (LocalPersistence) -> T): T = transaction(false,block)
+    override fun <T> atomicDelete(block: (LocalPersistence) -> T): T = transaction(true,block)
+    private fun <T> transaction(purgePrevious:Boolean,block: (LocalPersistence) -> T): T = synchronized(rootLock) {
         check(allowTransactions) { "不允许嵌套恢复事务。" }
         val old = activeRoot()
         val stage = File(root, "generation-" + java.util.UUID.randomUUID())
@@ -145,8 +156,12 @@ class FileLocalPersistence(private val root: File, private val allowTransactions
             val result = block(stagedStore)
             writeAtomic(pointer(), stage.name.toByteArray(Charsets.UTF_8))
             check(activeRoot() == stage) { "恢复索引未生效。" }
-            // Retain the immediately previous generation; other abandoned stages are not authorities.
-            root.listFiles()?.filter { it.isDirectory && generationName.matches(it.name) && it != old && it != stage }
+            // Explicit deletion must not leave the old canonical body in
+            // an immediately previous generation or the original flat store.
+            if(purgePrevious){
+                val stale=requireNotNull(root.listFiles()).filter{it!=stage&&(it.isDirectory&&generationName.matches(it.name)||it.isFile&&keyName.matches(it.name.removeSuffix(".bak").removeSuffix(".new")))}
+                stale.forEach{check(it.deleteRecursively()&&!it.exists()){"已切换到删除后的资料，但旧本机文件未能完全清除。"}}
+            }else root.listFiles()?.filter { it.isDirectory && generationName.matches(it.name) && it != old && it != stage }
                 ?.forEach { runCatching { it.deleteRecursively() } }
             if(stagedStore.memoryTouched)semanticIndex?.requestRefresh()
             result

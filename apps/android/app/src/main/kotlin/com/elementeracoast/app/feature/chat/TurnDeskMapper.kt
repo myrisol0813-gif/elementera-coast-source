@@ -24,7 +24,7 @@ internal object TurnDeskMapper {
             "prepared_not_confirmed_delivery"->"已准备，递送未确认"
             else->"无上下文确认记录"
         }
-        val labels=mapOf("custom_instructions" to "核心自定义","project_instructions" to "项目自定义","user_portrait" to "用户画像","global_excerpt" to "自我画像","soil" to "思维壤","memory" to "记忆","worldbook" to "世界书","dogtalk" to "私人草稿","cross_window" to "跨窗口","workbench" to "工作台","reality" to "现实上下文","response_mode" to "回应节奏")
+        val labels=mapOf("custom_instructions" to "核心自定义","project_instructions" to "项目自定义","user_portrait" to "用户画像","global_excerpt" to "自我画像","soil" to "整理纸条","memory" to "记忆","worldbook" to "世界书","dogtalk" to "私人草稿","cross_window" to "跨窗口","workbench" to "工作台","reality" to "现实上下文","response_mode" to "回应节奏")
         val details=buildList{
             for((key,label) in listOf("estimated_tokens" to "估算 token","comfort_ceiling" to "舒服区间","trimmed_count" to "裁剪处数","omitted_turns" to "省略历史轮次")){
                 (context[key] as? JsonPrimitive)?.longOrNull?.let{add(TurnDeskDetail(label,it.toString()))}
@@ -50,6 +50,7 @@ internal object TurnDeskMapper {
     fun toUi(value: RemoteDeskSlip): TurnDeskReceipt = value.wakeReceipt?.let { wakeToUi(value,it) } ?: TurnDeskReceipt(
         summary = value.summary.ifBlank { "本轮递给模型" },
         comfort = value.comfort,
+        notebook = value.notebook,
         sections = listOfNotNull(
             section(
                 title = value.currentMessage.label.ifBlank { "当前消息" },

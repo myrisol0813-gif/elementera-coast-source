@@ -33,6 +33,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.elementeracoast.app.ui.theme.orbitActive
+import com.elementeracoast.app.ui.theme.orbitPanel
+import com.elementeracoast.app.ui.theme.orbitKeyFace
+import com.elementeracoast.app.ui.theme.orbitDisplayFace
 import com.elementeracoast.app.ui.theme.SnowLetterSurface
 import com.elementeracoast.app.ui.theme.SnowLetterSurfaceRole
 
@@ -40,10 +44,16 @@ enum class MemoryTab(val title: String) {
     Memory("记忆库"),
     Seed("种子库"),
     UserPortrait("用户画像"),
-    GlobalExcerpt("自我画像"),
+    SelfPortrait("自我画像"),
     Worldbook("世界书"),
     Instructions("自定义指令")
 }
+
+internal fun memoryTabRows():List<List<MemoryTab>> = listOf(
+    listOf(MemoryTab.Memory,MemoryTab.Seed),
+    listOf(MemoryTab.UserPortrait,MemoryTab.SelfPortrait),
+    listOf(MemoryTab.Worldbook,MemoryTab.Instructions)
+)
 
 enum class MemoryFilterKind(val label: String, val allLabel: String, val emptyLabel: String) {
     Date("日期", "全部日期", "暂无日期"),
@@ -68,17 +78,10 @@ fun MemoryTabs(active: MemoryTab, onSelect: (MemoryTab) -> Unit) {
                 .padding(7.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                MemoryTabCell(MemoryTab.Memory, active, Modifier.weight(1f), onSelect)
-                MemoryTabCell(MemoryTab.Seed, active, Modifier.weight(1f), onSelect)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                MemoryTabCell(MemoryTab.UserPortrait, active, Modifier.weight(1f), onSelect)
-                MemoryTabCell(MemoryTab.GlobalExcerpt, active, Modifier.weight(1f), onSelect)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                MemoryTabCell(MemoryTab.Worldbook, active, Modifier.weight(1f), onSelect)
-                MemoryTabCell(MemoryTab.Instructions, active, Modifier.weight(1f), onSelect)
+            memoryTabRows().forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    row.forEach { tab -> MemoryTabCell(tab, active, Modifier.weight(1f), onSelect) }
+                }
             }
         }
     }
@@ -89,7 +92,8 @@ private fun MemoryTabCell(tab: MemoryTab, active: MemoryTab, modifier: Modifier,
     val selected = tab == active
     Column(
         modifier = modifier
-            .background(if (selected) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .42f), RoundedCornerShape(16.dp))
+            .then(if (orbitActive) Modifier.orbitPanel(radius = 9.dp, keyColor = if (selected) orbitDisplayFace else orbitKeyFace)
+                else Modifier.background(if (selected) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .42f), RoundedCornerShape(16.dp)))
             .clickable { onSelect(tab) }
             .padding(vertical = 13.dp),
         horizontalAlignment = Alignment.CenterHorizontally

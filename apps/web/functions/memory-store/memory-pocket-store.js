@@ -187,8 +187,7 @@ export async function deletePocket(db, id) {
   await ensureMemorySchema(db);
   const row = await requirePocketRow(db, id);
   const timestamp = Date.now();
-  await run(db, `UPDATE memory_pockets SET deleted_at = ?, updated_at = ?
-    WHERE id = ? AND user_id = ? AND deleted_at IS NULL`, [timestamp, timestamp, row.id, MEMORY_OWNER_ID]);
+  await run(db, `DELETE FROM memory_pockets WHERE id = ? AND user_id = ? AND deleted_at IS NULL`, [row.id, MEMORY_OWNER_ID]);
   return { ...pocketFromRow(row), deleted_at: iso(timestamp) };
 }
 

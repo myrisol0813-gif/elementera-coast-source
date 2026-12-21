@@ -51,15 +51,15 @@ class SideRoomsRepository(private val config: CoastApiConfig, private val client
                         val error = objectValue?.get("error") as? JsonObject
                         val type = error?.get("type")?.jsonPrimitive?.contentOrNull ?: "request_failed"
                         val message = error?.get("message")?.jsonPrimitive?.contentOrNull
-                            ?: "海岸请求失败（${response.code}）。"
+                            ?: "前端请求失败（${response.code}）。"
                         throw CoastApiException(coastErrorKind(response.code, type), type, message, response.code)
                     }
-                    objectValue ?: throw CoastApiException(CoastApiErrorKind.Decode, "invalid_json", "海岸没有返回可读取的 JSON。")
+                    objectValue ?: throw CoastApiException(CoastApiErrorKind.Decode, "invalid_json", "前端没有返回可读取的 JSON。")
                 }
             } catch (error: CoastApiException) {
                 throw error
             } catch (error: IOException) {
-                throw CoastApiException(CoastApiErrorKind.Network, "network_unreachable", "无法连接海岸后端。", cause = error)
+                throw CoastApiException(CoastApiErrorKind.Network, "network_unreachable", "无法连接前端后端。", cause = error)
             }
         }
 
@@ -87,7 +87,7 @@ class SideRoomsRepository(private val config: CoastApiConfig, private val client
             }
         } catch(error: CoastApiException) { throw error }
         catch(error: IOException) { throw CoastApiException(
-            CoastApiErrorKind.Network,"cover_network_failed","无法读取海岸封面。",cause=error) }
+            CoastApiErrorKind.Network,"cover_network_failed","无法读取前端封面。",cause=error) }
     }
     suspend fun saveBookCover(id: String, jpeg: ByteArray) = withContext(Dispatchers.IO) {
         require(jpeg.isNotEmpty() && jpeg.size <= 600*1024) { "封面不能超过 600 KB。" }
@@ -105,7 +105,7 @@ class SideRoomsRepository(private val config: CoastApiConfig, private val client
             }
         }catch(error: CoastApiException) { throw error }
         catch(error: IOException) { throw CoastApiException(CoastApiErrorKind.Network,
-            "cover_network_failed","封面没有传到海岸。",cause=error) }
+            "cover_network_failed","封面没有传到前端。",cause=error) }
     }
 
     suspend fun books(): JsonObject = request("/api/library/books")
@@ -201,7 +201,7 @@ class SideRoomsRepository(private val config: CoastApiConfig, private val client
                 bytes
             }
         } catch (error: CoastApiException) { throw error }
-        catch (error: IOException) { throw CoastApiException(CoastApiErrorKind.Network, "voice_network_failed", "无法连接海岸声音存储。", cause = error) }
+        catch (error: IOException) { throw CoastApiException(CoastApiErrorKind.Network, "voice_network_failed", "无法连接前端声音存储。", cause = error) }
     }
 
     // Shared Coast Vault API. No local duplicate database and no paid audio regeneration.
@@ -262,12 +262,22 @@ class SideRoomsRepository(private val config: CoastApiConfig, private val client
 
     suspend fun vaultTreasures(
         kind: String = "all", query: String = "", cursor: String = "",
-        conversationId: String = "", turnId: String = ""
+        conversationId: String = "", turnId: String = "", treasureId:String=""
     ): JsonObject = request(
         "/api/coast-vault/treasures?kind=" + encode(kind) + "&q=" + encode(query) +
             "&cursor=" + encode(cursor) + "&conversation_id=" + encode(conversationId) +
-            "&turn_id=" + encode(turnId)
+            "&turn_id=" + encode(turnId)+(if(treasureId.isNotBlank())"&treasure_id="+encode(treasureId)else "")
     )
+
+    internal suspend fun confirmFurnitureSource(kind:String,id:String){
+        require(id.matches(Regex("[A-Za-z0-9_.:-]{1,160}")))
+        val found=when(kind){
+            "library"->book(id)["book"]?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull==id
+            "vault"->(vaultTreasures(treasureId=id)["items"] as? kotlinx.serialization.json.JsonArray)?.singleOrNull()?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull==id
+            else->false
+        }
+        require(found){"关联原文不存在或不可访问；家具引用保留。"}
+    }
 
     suspend fun vaultSave(
         kind: String, conversationId: String, sourceId: String, notes: String,

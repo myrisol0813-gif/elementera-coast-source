@@ -15,7 +15,10 @@ data class CoastAppearance(
     val messageSurfaceAlpha: Float = .94f,
     val chatBackgroundImagePath: String = "",
     val chatBackgroundDimAlpha: Float = .18f,
-    val readingFontFamily: FontFamily? = null
+    val readingFontFamily: FontFamily? = null,
+    val orbitPalette: OrbitPalette = OrbitPalette.Original,
+    val orbitUserBubbleColor: Color? = null,
+    val orbitAssistantBubbleColor: Color? = null
 )
 
 val LocalCoastAppearance = staticCompositionLocalOf { CoastAppearance() }

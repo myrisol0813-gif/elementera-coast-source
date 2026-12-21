@@ -137,7 +137,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
     const capacity=runtime.histories.get(runtime.currentId)?.history_capacity;
     const warning=capacity?.warning?`在线窗口已使用 ${capacity.used_bytes.toLocaleString()} / ${capacity.limit_bytes.toLocaleString()} 字节，剩余 ${capacity.remaining_bytes.toLocaleString()} 字节，请准备新窗口；可利用剩余容量告别。`:'';
     message=message||warning;
-    ui.status.textContent=conflict?(conflict.durable?'刚才的聊天可能没有保存成功。我们已在这台设备上暂存一份记录，请先下载，再重新打开已保存的聊天。':'刚才的聊天可能没有保存成功，暂存记录也未能确认。请先下载当前记录，不要关闭或刷新页面。'):message;
+    ui.status.textContent=conflict?(runtime.composerReady?'有未确认保存的记录。可以继续聊天，也可下载记录或恢复未发送文字。':(message||'聊天记录尚未载入，请刷新。')):message;
     ui.status.dataset.kind=conflict?'error':kind;
     ui.status.hidden=!message&&!conflict;
     if(conflict){
@@ -310,7 +310,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
     if(action==='recovery-export'){
       let entries=[];let readFailed=false;
       try{entries=runtime.historyRecovery.list(id).map(v=>v.entry);}catch{readFailed=true;}
-      const current=runtime.histories.get(id);
+      const current=runtime.historyConflicts.get(id)?.snapshot||runtime.histories.get(id);
       const blob=new Blob([JSON.stringify({format:'coast-pending-history-v1',conversation_id:id,recovery_read_failed:readFailed,entries,current},null,2)],{type:'application/json'});
       const url=URL.createObjectURL(blob),link=document.createElement('a');
       link.href=url;link.download='coast-pending-history-'+id+'.json';link.click();
@@ -321,13 +321,26 @@ export function createChat({ storage, toast, dogtalk, router }) {
     if(action==='recovery-resume'){
       let entries;
       try{entries=runtime.historyRecovery.list(id);}catch{return toast('暂存记录无法读取，没有删除任何记录。');}
-      if(!await confirmDanger({title:'返回已保存的聊天？',message:'请先确认聊天备份已下载。继续后，本次暂存在设备上的记录将被移除，页面会重新读取服务器上已保存的聊天。未保存成功的内容不会自动补回，也不会重新发送消息。',confirmText:'返回已保存的聊天',cancelText:'暂不返回'}))return;
+      if(!await confirmDanger({title:'返回已保存的聊天？',message:'重新读取已保存的聊天，并将未发送文字放回输入框，保留已有草稿。不会自动发送。旧暂存附件仍可下载；未保存的助手回复可先选择下载。',confirmText:'返回已保存的聊天',cancelText:'暂不返回'}))return;
       if(runtime.currentId!==id||runtime.saveChains.has(id)||runtime.generation||runtime.finalizing||runtime.pendingComposerSend)return;
       try{
-        runtime.historyRecovery.discard(id,entries);
-        if(runtime.historyRecovery.list(id).length)return toast('检测到另一份新副本，请先处理。');
-        runtime.historyConflicts.delete(id);
-        runtime.histories.delete(id);
+        const fresh=await requestJson(API.history+'?conversation_id='+encodeURIComponent(id));
+        if(runtime.currentId!==id||runtime.saveChains.has(id)||runtime.generation||runtime.finalizing||runtime.pendingComposerSend)return;
+        const saved=normalizeState(fresh.history),ids=new Set(saved.turns.flatMap(t=>t.user.variants.map(v=>v.id)));
+        const snapshots=[...entries.map(v=>v.entry.history),runtime.historyConflicts.get(id)?.snapshot].filter(Boolean);
+        const unsent=[...new Map(snapshots.flatMap(h=>h.turns.flatMap(t=>t.user.variants)).filter(v=>!ids.has(v.id)&&!v.hidden&&!v.rest_home_intent).map(v=>[v.id,v])).values()];
+        const draft=runtime.composerDrafts.read(id),texts=[...new Set(unsent.map(v=>v.content).filter(Boolean))];
+        const combined=[draft,...texts.filter(v=>v!==draft)].filter(Boolean).join('\n\n');
+        if(combined!==draft){
+          localStorage.setItem(draftKey(id),combined);
+          if(localStorage.getItem(draftKey(id))!==combined)throw Error('draft_write_failed');
+          runtime.composerDrafts.write(id,combined);
+        }
+        if(!unsent.some(v=>v.attachments?.length)){
+          runtime.historyRecovery.discard(id,entries);
+          if(!runtime.historyRecovery.list(id).length)runtime.historyConflicts.delete(id);
+        }
+        setHistory(id,saved);
         await loadConversation(id);
       }catch{toast('未能完成恢复操作，请检查聊天备份是否已下载。');}
     }
@@ -670,7 +683,7 @@ export function createChat({ storage, toast, dogtalk, router }) {
 
   let wakeChecking=false;
   const latestWake=state=>[...(state?.turns||[])].reverse().find(t=>t.turn_type==='dream_tide')?.id||null;
-  const canRefreshWake=cid=>runtime.currentId===cid&&runtime.composerReady&&!runtime.generation&&!runtime.finalizing&&!runtime.pendingComposerSend&&!runtime.attachmentUploading&&!runtime.saveChains.has(cid)&&!runtime.historyConflicts.has(cid)&&!runtime.searchPreview.has(cid)&&!runtime.deletedIds.has(cid)&&!document.hidden&&ui.root?.getClientRects().length>0;
+  const canRefreshWake=cid=>runtime.currentId===cid&&runtime.composerReady&&!runtime.generation&&!runtime.finalizing&&!runtime.pendingComposerSend&&!runtime.attachmentUploading&&!runtime.saveChains.has(cid)&&!runtime.searchPreview.has(cid)&&!runtime.deletedIds.has(cid)&&!document.hidden&&ui.root?.getClientRects().length>0;
   async function checkWakeArrival(){
     const cid=runtime.currentId,room=runtime.conversations.find(x=>x.id===cid);
     if(wakeChecking||!cid||room?.room_type!=='main'||room?.source!=='coast'||!canRefreshWake(cid))return;

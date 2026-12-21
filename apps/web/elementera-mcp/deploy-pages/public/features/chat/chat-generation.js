@@ -1,10 +1,13 @@
+import { visibleCrossWindowFailure } from './chat-cross-window-errors.js';
+import { capturePlayback } from '../records-player.js';
 import { createManualImageSender, prepareAutonomousImageTurn, imageToolSucceeded } from './chat-manual-image.js';
-import { readReservedMediaRebase } from './chat-media-rebase.js';
+import { readReservedMediaRebase, ownsVariant } from './chat-media-rebase.js';
 import { API, requestJson } from '../../core/api.js';
 import { activeBranch, onlineHistoryFits, appendAssistantVariant, appendTurn, updateAssistantVariant } from '../chat-state.js';
 import { DEFAULT_MODEL, isImageModel } from './chat-profile.js';
 import { contextMessages as buildContextMessages } from './chat-context.js';
 import { chatRequestContext as buildChatRequestContext } from './chat-request-context.js';
+import { requestChatResult } from './chat-stream.js';
 import { runChatStreamFlow } from './chat-stream-flow.js';
 import { createReplySequenceGenerator } from './chat-reply-sequence-generation.js';
 import { localDateKey, localDateTimeKey } from './chat-local-time.js';
@@ -17,37 +20,6 @@ function soilIsBlank(soil = {}) {
     && !(Array.isArray(soil.hand_seeds) && soil.hand_seeds.length)
     && !String(soil.do_not_repeat || '').trim()
     && !(Array.isArray(soil.pocket_candidates) && soil.pocket_candidates.length);
-}
-
-function crossWindowFailureSection(error, deskSlip) {
-  const candidates = [deskSlip?.cross_window, error?.details?.cross_window, error?.details?.details?.cross_window];
-  return candidates.find((section, index) => section && typeof section === 'object' && (index !== 0 || section.mode !== 'off')) || null;
-}
-
-function visibleCrossWindowFailure(error, deskSlip) {
-  const section = crossWindowFailureSection(error, deskSlip);
-  if (!section || section.status !== '递送失败') return '';
-  const requested = Math.max(0, Number(section.requested_turns ?? section.total_requested_turns) || 0);
-  const loaded = Math.max(0, Number(section.loaded_turns ?? section.total_loaded_turns) || 0);
-  const attempted = Math.max(0, Number(section.attempted_delivered_turns ?? loaded) || 0);
-  const chars = Math.max(0, Number(section.attempted_chars ?? section.loaded_chars) || 0);
-  const estimated = Math.max(0, Number(section.attempted_estimated_tokens) || 0);
-  const type = String(section.provider_error_type || error?.type || 'request_failed');
-  const message = String(section.provider_error_message || error?.message || '模型请求失败。');
-  const tooLong = ['provider_context_limit', 'provider_body_limit'].includes(String(section.failure_reason || ''));
-  const head = tooLong
-    ? '这轮跨窗口读取内容太长，provider / 模型未能完成回复。前端没有偷偷裁剪内容，也没有假装递完。'
-    : '这轮跨窗口读取没有完成递送。前端没有偷偷裁剪内容，也没有假装递完。';
-  return [
-    head,
-    `requested_turns=${requested}`,
-    `loaded_turns=${loaded}`,
-    `attempted_delivered_turns=${attempted}`,
-    `attempted_chars=${chars}`,
-    ...(estimated ? [`estimated_tokens=${estimated}`] : []),
-    `provider_error_type=${type}`,
-    `provider_error_message=${message}`,
-  ].join('\n');
 }
 
 export function createChatGeneration({
@@ -76,7 +48,9 @@ export function createChatGeneration({
   });
 
   function patchGeneratedVariant(conversationId, turnId, appended, patch, { render = true } = {}) {
-    let latest = runtime.histories.get(conversationId) || appended.state;
+    const source = runtime.histories.get(conversationId);
+    if (!ownsVariant(source,turnId,appended)||runtime.deletedIds.has(conversationId))return null;
+    let latest = source;
     latest = updateAssistantVariant(latest, turnId, appended.userIndex, appended.assistantIndex, patch);
     setHistory(conversationId, latest);
     if (render) renderMessages(conversationId);
@@ -84,14 +58,14 @@ export function createChatGeneration({
   }
   const generateSequence=createReplySequenceGenerator({runtime,toast,dogtalk,setHistory,composerState,renderMessages,patchAssistantStreamingText,saveHistory,voice,chatRequestContext,patchGeneratedVariant,autoTitle});
 
-  async function generate(conversationId, turnId, { dogtalkSubmission = null, crossWindowSubmission = null } = {}) {
+  async function generate(conversationId, turnId, { dogtalkSubmission = null, crossWindowSubmission = null, humanSaved = false, reality = capturePlayback(runtime.histories.get(conversationId)?.context_settings) } = {}) {
     if (runtime.generation || runtime.finalizing || runtime.deletedIds.has(conversationId)) return;
     const targetConversation = runtime.conversations.find((item) => item.id === conversationId);
     if (targetConversation?.room_type === 'lighthouse') return;
     const original = runtime.histories.get(conversationId);
     if(original&&!onlineHistoryFits(original)){toast('在线窗口剩余容量不足以生成回复，请保留历史并换新窗口。');return false;}
     if(original?.context_settings?.reply_sequence_enabled===true&&['main','radio'].includes(targetConversation?.room_type)&&targetConversation?.source!=='rikkahub')
-      return generateSequence(conversationId,turnId,original,{dogtalkSubmission,crossWindowSubmission});
+      return generateSequence(conversationId,turnId,original,{dogtalkSubmission,crossWindowSubmission,reality,humanSaved});
     const appended = appendAssistantVariant(original, turnId, { content: CONNECTING_TEXT });
     if (!appended.turn || !appended.variant) return;
     setHistory(conversationId, appended.state);
@@ -101,11 +75,10 @@ export function createChatGeneration({
     composerState();
     const requestContext = chatRequestContext(conversationId);
     const streamingEnabled = requestContext.settings.streamingEnabled === true;
-    if (!streamingEnabled && !runtime.profile.current_image_model && !appended.state.context_settings?.sticker_send_enabled && !appended.state.context_settings?.sticker_add_enabled) saveHistory(conversationId, appended.state).catch(() => undefined);
     const modelId = runtime.profile.current_chat_model || DEFAULT_MODEL;
     const payload = {
       conversation_id: conversationId,
-      source_turn_id: turnId,
+      source_turn_id: turnId, ...(reality?{reality_context:reality}:{}),
       message_id: appended.variant.id,
       local_date: localDateKey(),
       local_datetime: localDateTimeKey(),
@@ -130,7 +103,7 @@ export function createChatGeneration({
       deskSlip: null,
     };
     try {
-      mediaBaseline=await prepareAutonomousImageTurn(runtime,conversationId,appended,payload,saveHistory);
+      mediaBaseline=prepareAutonomousImageTurn(runtime,original,appended,payload);
       if (streamingEnabled) {
         const streamed = await runChatStreamFlow({
           payload,
@@ -144,16 +117,12 @@ export function createChatGeneration({
           patchAssistantStreamingText,
           state: streamState,
         });
-        patch = streamed.patch;
+        controller.signal.throwIfAborted();patch = streamed.patch;
         finishReason = streamState.finishReason;
         generated = true;
       } else {
-        const data = await requestJson(API.chat, {
-          method: 'POST',
-          signal: controller.signal,
-          body: JSON.stringify(payload),
-        });
-        finishReason = String(data?.finish_reason || '');
+        const data = await requestChatResult(payload,controller.signal,API.chat);
+        controller.signal.throwIfAborted();finishReason = String(data?.finish_reason || '');
         if (runtime.currentId === conversationId) runtime.desk?.captureSlip(data.desk_slip);
         patch = {
           content: data?.message?.content || (data?.tool_results?.some(imageToolSucceeded) ? '' : '模型没有返回文本。'),
@@ -188,7 +157,7 @@ export function createChatGeneration({
       };
       finishReason = patch.finish_reason;
     }
-    if (runtime.deletedIds.has(conversationId)) {
+    if (runtime.deletedIds.has(conversationId)||runtime.generation?.controller!==controller||!ownsVariant(runtime.histories.get(conversationId),turnId,appended)) {
       if (runtime.generation?.controller === controller) runtime.generation = null;
       composerState();
       return;
@@ -197,12 +166,13 @@ export function createChatGeneration({
     runtime.finalizing = true; runtime.finalizingConversationId = conversationId;
     try {
     const rebased = await readReservedMediaRebase(mediaBaseline, conversationId, {turnId,userId:activeBranch(appended.turn).user.id,messageId:appended.variant.id});
+    if (runtime.deletedIds.has(conversationId) || !ownsVariant(runtime.histories.get(conversationId),turnId,appended)) return false;
     if (rebased) setHistory(conversationId, rebased);
     const latest = patchGeneratedVariant(conversationId, turnId, appended, patch, { render: false });
     if (runtime.generation?.controller === controller) runtime.generation = null;
     renderMessages(conversationId);
     composerState();
-    if (!await saveHistory(conversationId, latest).then(() => !runtime.deletedIds.has(conversationId), () => false)) return false;
+      if (!latest||!await saveHistory(conversationId, latest).then(() => !runtime.deletedIds.has(conversationId), () => false)) return false;
       renderMessages(conversationId);
     if (runtime.currentId === conversationId) runtime.desk?.onConversationChanged(latest, conversationId);
     if (generated) void voice?.load(conversationId, { force: true });
@@ -235,7 +205,7 @@ export function createChatGeneration({
       return false;
     }
     const target = { room_scope: 'conversation', conversation_id: runtime.currentId };
-    const turnPapers = { dogtalkSubmission: dogtalk?.submission(target, ui.dogtalk), crossWindowSubmission: dogtalk?.crossWindowSubmission?.(target, ui.dogtalk) };
+    const turnPapers = { reality:capturePlayback(currentHistory()?.context_settings), dogtalkSubmission: dogtalk?.submission(target, ui.dogtalk), crossWindowSubmission: dogtalk?.crossWindowSubmission?.(target, ui.dogtalk) };
     const appended = appendTurn(currentHistory(), content, {
       dogtalk_snapshot_id: turnPapers.dogtalkSubmission?.snapshot_id,
       message_source: 'owner_web',
@@ -248,9 +218,23 @@ export function createChatGeneration({
     renderMessages();
     const conversation = runtime.conversations.find((item) => item.id === runtime.currentId);
     const id = target.conversation_id;
-    const accepted = conversation?.room_type === 'lighthouse'
-      ? await saveHistory(id, appended.state).then(() => !runtime.deletedIds.has(id), () => false)
-      : await generate(id, appended.turn.id, turnPapers);
+    // Persist only the user turn before inference. The composer is accepted
+    // independently of the model result, never by an empty assistant slot.
+    const accepted=await saveHistory(id,appended.state).then(()=>!runtime.deletedIds.has(id),async()=>{
+      // The optimistic UI is not proof of a committed user turn. Only an
+      // authoritative readback may resolve an ambiguous write receipt.
+      try{
+        const fresh=await requestJson(API.history+'?conversation_id='+encodeURIComponent(id));
+        if(runtime.deletedIds.has(id)||!fresh.history)return false;
+        const original=activeBranch(appended.turn).user;
+        const stored=fresh.history.turns?.find(t=>t.id===appended.turn.id);
+        const actual=stored&&activeBranch(stored).user;
+        setHistory(id,fresh.history);
+        if(runtime.currentId===id)renderMessages(id);
+        return !!actual&&actual.id===original.id&&actual.content===original.content&&JSON.stringify(actual.attachments||[])===JSON.stringify(original.attachments||[]);
+      }catch{return false;}
+    });
+    if(accepted&&conversation?.room_type!=='lighthouse')await generate(id,appended.turn.id,{...turnPapers,humanSaved:true});
     if (runtime.currentId === id) dogtalk?.mountComposer(ui.dogtalk, target);
     return accepted === true;
   }

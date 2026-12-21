@@ -67,6 +67,7 @@ export function validatedChat(row,{verifiedMediaGroup=false}={}) {
   require(c.source == null || (typeof c.source === 'string' && c.source.trim() === c.source && c.source.length <= 160), '窗口来源无效。');
   require(c.source_window_id == null || typeof c.source_window_id === 'string', '窗口来源 ID 无效。');
   require(h.version === 4 && h.conversation_id === c.id && Array.isArray(h.turns) && validStamp(h.updated_at), '历史版本、所属窗口或时间无效。');
+  require(c.source!=='saved_materials'||h.turns.length===0,'独立资料归属不能包含原聊天正文。');
   const turnIds = new Set();
   const variantIds = new Set();
   for (const t of h.turns) {

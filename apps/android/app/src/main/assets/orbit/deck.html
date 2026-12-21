@@ -1,0 +1,48 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<style id="deck-layout">/*DECK_CSS*/</style>
+<style>
+/*MOTION_CSS*/
+body{margin:0;background:transparent} main{background:rgba(14,36,45,.60);position:fixed;inset:0;display:grid;place-items:center}
+</style><main><div class="ec-mount" data-orbit-selection="0,0,0"></div></main><script type="module">
+/*DECK_JS*/
+const host = document.querySelector('.ec-mount');
+const stage = host.parentElement;
+// Measure the embedded surface after layout, including sheet resize and rotation.
+function fitDeck() {
+  const {clientWidth: w, clientHeight: h} = stage;
+  if (!w || !h) return;
+  const stacked = w <= h;
+  host.dataset.layout = stacked ? 'stacked' : 'wide';
+  host.style.width = (stacked ? Math.min(.92*w, .46*h, 440) : Math.min(.91*w, 1.25*h, 930)) + 'px';
+}
+stage.addEventListener('click', event => { if (event.target === stage) location.assign('orbit://deck/close'); });
+fitDeck();
+new ResizeObserver(fitDeck).observe(stage);
+
+mountDeck(host, {
+  selection: host.dataset.orbitSelection.split(',').map(Number),
+  onChange: ({index, sticker, skin}) => {
+    host.dataset.orbitSelection = [index, sticker, skin].join(',');
+  },
+  onOpen: track => location.assign('orbit://deck/' + track.room),
+  onClose: () => location.assign('orbit://deck/close')
+});
+// Older Android WebViews drop declarations using container query units.
+if (!CSS.supports('width', '1cqw')) {
+  const layout = document.getElementById('deck-layout');
+  const template = layout.textContent.replace(/(-?[\d.]+)cqw/g, 'calc($1 * var(--orbit-unit))');
+  const deck = host.querySelector('.ec-deckbox');
+  const pad = host.querySelector('.ec-padbox');
+  layout.textContent = template;
+  function syncUnits() {
+    const width = host.getBoundingClientRect().width;
+    host.style.setProperty('--orbit-unit', width / 100 + 'px');
+    for (const box of [deck, pad]) {
+      box.firstElementChild.style.setProperty('--orbit-unit', box.getBoundingClientRect().width / 100 + 'px');
+    }
+  }
+  syncUnits();
+  new ResizeObserver(syncUnits).observe(host);
+}
+</script></html>

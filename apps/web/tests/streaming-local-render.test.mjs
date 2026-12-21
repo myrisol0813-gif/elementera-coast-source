@@ -15,6 +15,7 @@ const user = appendTurn(createState(), '测试流式');
 const appended = appendAssistantVariant(user.state, user.turn.id, { content: '正在连接当前模型……' });
 const runtime = {
   currentId: 'conv-local',
+  composerReady: true,
   histories: new Map([['conv-local', appended.state]]),
   conversations: [],
   rikkahubAttachments: new Map(),

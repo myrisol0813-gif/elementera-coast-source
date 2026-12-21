@@ -1,0 +1,103 @@
+/* A new route gets a fresh panel. Refreshing the same view never replays its entrance. */
+@media (prefers-reduced-motion: no-preference) {
+  #overlayRoot[data-motion="open"] > .feature-panel { animation: coast-in 205ms cubic-bezier(.18,.78,.23,1); }
+  #overlayRoot[data-motion="back"] > .feature-panel { animation: coast-back 180ms cubic-bezier(.18,.78,.23,1); }
+  #overlayRoot[data-motion="replace"] > .feature-panel { animation: coast-fade 140ms ease-out; }
+  #app .sidebar { transition: transform 230ms cubic-bezier(.21,.82,.23,1); }
+  #app .scrim:not([hidden]), #windowContextOverlay:not([hidden]) .window-context-backdrop { animation: coast-fade 165ms ease-out; }
+  #modelQuickPicker { transform-origin: 50% 0; }
+  #attachmentMenu { transform-origin: 18px 100%; }
+  #app .conversation-menu { transform-origin: right top; }
+  #modelQuickPicker:not([hidden]), #attachmentMenu:not([hidden]), #app .conversation-menu:not([hidden]) { animation: coast-pop 165ms cubic-bezier(.18,.8,.27,1.09); }
+  #sideRoomsList:not([hidden]), #toastRoot:not([hidden]) { animation: coast-lift 155ms ease-out; }
+  #windowContextOverlay:not([hidden]) { animation: coast-lift 210ms cubic-bezier(.2,.82,.24,1); }
+  #app .side-rooms-chevron { transition: transform 165ms ease; }
+  #app :is(.icon-button,.composer-primary,.composer-side,.input-action,.feature-back,.feature-head-action,.round-add,.room-top-action,.coast-status-card,.history-item,.account-row,.model-button,.theme-choice,.coast-player-open) {
+    transition: scale 145ms cubic-bezier(.18,.82,.24,1.22), translate 145ms ease, background-color 135ms ease;
+  }
+  #app :is(.icon-button,.composer-primary,.composer-side,.input-action,.feature-back,.feature-head-action,.round-add,.room-top-action,.coast-status-card,.model-button):enabled:active {
+    scale: .945; translate: 0 1px; transition-duration: 55ms;
+  }
+  #app :is(.history-item,.account-row,.theme-choice,.coast-player-open):enabled:active { scale: .985; transition-duration: 55ms; }
+  .ec-dialog[open] .ec-unit { animation: coast-pop 190ms cubic-bezier(.2,.85,.2,1); }
+  .ec-dialog[open]::backdrop { animation: coast-fade 165ms ease-out; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #app .sidebar, #app .side-rooms-chevron { transition: none; }
+}
+@keyframes coast-in { from { opacity:.48; translate:16px 0; } to { opacity:1; translate:0 0; } }
+@keyframes coast-back { from { opacity:.52; translate:-12px 0; } to { opacity:1; translate:0 0; } }
+@keyframes coast-fade { from { opacity:0; } to { opacity:1; } }
+@keyframes coast-pop { from { opacity:.1; scale:.945; } to { opacity:1; scale:1; } }
+@keyframes coast-lift { from { opacity:.12; translate:0 10px; } to { opacity:1; translate:0 0; } }
+
+/* Orbit is one extra palette. All existing font, bubble and accent choices still apply. */
+:root[data-theme="orbit"] {
+  color-scheme: light;
+  --bg:#f5eedf; --surface:#efe3cc; --surface-soft:#e9dbc2; --surface-raised:#fff9eb;
+  --text:#322c27; --text-soft:#584b3e; --muted:#70604f; --line:#cfbfa5;
+  --user:#eadab9; --selection:#d3d7b9; --accent:#a13c2a; --accent-contrast:#fff8e8;
+  --danger:#9f2c2b; --success:#41604a; --shadow:0 8px 24px #4c35242e;
+  --coast-body:linear-gradient(128deg,#395564,#1d3443);
+  --coast-key:linear-gradient(#fff5d9,#f6eacf 16%,#fff9e7 18%,#eadabd 23%,#e1cdab);
+}
+.theme-choice[data-value="orbit"]::after {
+  border-radius:6px; background:linear-gradient(130deg,#294656 0 40%,#a8dacf 40% 55%,#f3e9d6 55% 82%,#ef7746 82%);
+}
+.coast-player-open { display:none; }
+:root[data-theme="orbit"] .coast-player-open {
+  display:flex; width:calc(100% - 8px); margin:4px auto 7px; gap:9px; align-items:center;
+  text-align:left; padding:8px 12px; background:var(--coast-body); color:#fff5db; cursor:pointer;
+  border:1px solid #142e40; border-radius:9px; box-shadow:inset 0 1px #89a3af,0 2px #132c38,0 3px 4px #48261044;
+}
+.coast-player-open span { display:grid; flex:1; }
+.coast-player-open strong { font-size:14px; }
+.coast-player-open small { font:700 10px/1.5 monospace; letter-spacing:.08em; }
+.coast-player-open svg { width:42px; height:42px; flex:none; }
+.ec-dialog { background:transparent; padding:0; border:0; overflow:visible; margin:auto; width:min(91vw,125vh,930px); width:min(91vw,125dvh,930px); max-width:95vw; max-height:none; }
+.ec-dialog::backdrop { background:#0e242dd9; }
+@media (max-width:675px) and (min-height:491px), (max-width:675px) and (orientation:portrait) {
+  .ec-dialog { width:min(92vw,46vh,440px); width:min(92vw,46dvh,440px); }
+}
+.coast-player-open .coast-player-decal { flex:none; transform:rotate(-7deg); }
+.coast-player-open .coast-player-decal svg { width:40px; height:36px; }
+:root[data-theme="orbit"][data-deck-case="1"] {
+  --coast-body:linear-gradient(132deg,#4d4e50,#242326); --coast-key:linear-gradient(#e3e1d9,#b2ada1);
+  --bg:#eeeae0; --surface:#e6e1d6; --surface-soft:#ddd8cc; --user:#d4ddc6; --accent:#495c3c;
+}
+:root[data-theme="orbit"][data-deck-case="2"] {
+  --coast-body:linear-gradient(128deg,#95495c,#602d3c); --coast-key:linear-gradient(#ffe7d9,#edb3a8);
+  --bg:#faeee9; --surface:#f3deda; --surface-soft:#eed4cc; --user:#f3d2c9; --accent:#98334a;
+}
+:root[data-theme="orbit"][data-deck-case="2"] :is(.model-button,#display) {
+  background:repeating-linear-gradient(#2c0e1800 0 2px,#2c0e1829 2px 3px),#582937;
+  color:#ffcec7; text-shadow:0 0 4px #d9546b;
+}
+:root[data-theme="orbit"][data-deck-case="2"] .model-name { color:#ffd0c5; }
+:root[data-theme="orbit"][data-deck-case="2"] .coast-status-card { background:#f1c6c3; color:#653044; }
+:root[data-theme="orbit"] :is(.topbar,.feature-head) {
+  background:var(--coast-body); color:#fff5de; border-bottom:2px solid #192d36; box-shadow:inset 0 1px #94adad,0 2px 5px #4f321429;
+}
+:root[data-theme="orbit"] :is(.feature-head p,.room-heading small) { color:#f7e6c8; }
+:root[data-theme="orbit"] .model-button {
+  background:#b8ded2; color:#1b3441; padding:4px 8px; min-height:32px; border-radius:5px;
+  box-shadow:inset 0 0 0 2px #322e27,inset 1px 4px 4px #25262066,0 1px #ffc590;
+}
+:root[data-theme="orbit"] .model-name { color:#1b3846; }
+:root[data-theme="orbit"] :is(.model-quick-picker,.feature-body,.feature-panel > footer) { color:var(--text); }
+:root[data-theme="orbit"] :is(.icon-button,.feature-back,.room-top-action,.feature-head-action,.round-add,.composer-side,.composer-primary) {
+  border-radius:6px; background:var(--coast-key); color:#3a3128;
+  box-shadow:inset 1px 1px #fff6e3, inset -1px -1px #ba9b75,0 2px #81644c,0 3px 2px #311d1699;
+}
+:root[data-theme="orbit"] :is(.composer-primary,.round-add) {
+  color:var(--accent-contrast); background:var(--accent); box-shadow:inset 1px 1px #fff6e344,0 2px #5b281b;
+}
+:root[data-theme="orbit"] :is(.feature-card,.model-quick-card,.composer-attachment-menu,.conversation-menu,.window-context-sheet) {
+  border-radius:10px; background:var(--surface-raised); border:1px solid #c8b494; box-shadow:inset 0 1px #fffef4,0 2px #b29b7c,0 5px 10px #51311810;
+}
+:root[data-theme="orbit"] .coast-status-card { border-radius:6px; background:#c8ded5; color:#1b3441; box-shadow:inset 0 1px 3px #3a35276b,0 1px #fff9df; }
+:root[data-theme="orbit"] .sidebar-search { background:#fff9eb; box-shadow:inset 0 2px 4px #5d452730; border-radius:7px; }
+:root[data-theme="orbit"] .paper-chat-canvas { background:linear-gradient(90deg,#bd97630a,transparent 12% 88%,#bd97630a),var(--bg); }
+:root[data-theme="orbit"] .user-bubble { border-radius:11px 11px 3px 11px; box-shadow:0 1px #b2936666,inset 0 1px #fff7e577; }
+:root[data-theme="orbit"] .composer--chat { background:#e9d8b9; border-top:1px solid #bea380; box-shadow:inset 0 1px #fff9df; padding-bottom:calc(8px + var(--safe-bottom)); }
+:root[data-theme="orbit"] .input-pill { background:#fffaee; border-radius:9px; box-shadow:inset 0 1px 3px #72523844; }

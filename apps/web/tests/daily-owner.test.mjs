@@ -116,7 +116,7 @@ for (const contract of ['ownsRoute', 'ownsEvent', 'handleEvent', 'mount', 'refre
 assert.equal('sections' in daily, false, 'retired Daily section registry must not return');
 assert.deepEqual(
   [...router.renderers.keys()],
-  ['daily-home', 'moments', 'moments-compose', 'diary', 'diary-compose', 'daily-placeholder'],
+  ['records', 'daily-home', 'moments', 'moments-compose', 'diary', 'diary-compose', 'daily-placeholder'],
 );
 
 const homeWhileLoading = router.renderers.get('daily-home')();

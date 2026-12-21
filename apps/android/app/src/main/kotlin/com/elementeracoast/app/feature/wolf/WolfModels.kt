@@ -34,7 +34,10 @@ data class WolfAppearance(
     val chatBackgroundImagePath: String = "",
     val chatBackgroundDimAlpha: Float = .18f,
     val localFontName: String = "",
-    val localFontPath: String = ""
+    val localFontPath: String = "",
+    val orbitPalette: com.elementeracoast.app.ui.theme.OrbitPalette = com.elementeracoast.app.ui.theme.OrbitPalette.Original,
+    val orbitUserBubbleHex: String = "",
+    val orbitAssistantBubbleHex: String = ""
 )
 
 data class BasicSettings(

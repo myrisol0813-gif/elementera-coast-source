@@ -2,7 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const APP_CACHE_VERSION = 'coast-source-app-54';
+export const APP_CACHE_VERSION = 'coast-source-app-56';
 export const MAILBOX_CACHE_VERSION = 'coast-source-mailbox-02';
 export const MAILBOX_SHARED_CACHE_VERSION = 'coast-app-85';
 export const APP_CACHE_NAME = `elementera-${APP_CACHE_VERSION}`;
@@ -22,6 +22,8 @@ const targets = Object.freeze([
       '/public/styles/features.css': APP_CACHE_VERSION,
       '/public/styles/desk.css': APP_CACHE_VERSION,
       '/public/styles/dev-hands.css': APP_CACHE_VERSION,
+      '/public/styles/coast-motion.css': APP_CACHE_VERSION,
+      '/public/styles/coast-deck.css': APP_CACHE_VERSION,
       '/public/app.js': APP_CACHE_VERSION,
     }),
   }),
@@ -39,6 +41,8 @@ const targets = Object.freeze([
       '/public/styles/features.css': APP_CACHE_VERSION,
       '/public/styles/desk.css': APP_CACHE_VERSION,
       '/public/styles/dev-hands.css': APP_CACHE_VERSION,
+      '/public/styles/coast-motion.css': APP_CACHE_VERSION,
+      '/public/styles/coast-deck.css': APP_CACHE_VERSION,
       '/public/app.js': APP_CACHE_VERSION,
     }),
   }),

@@ -13,7 +13,7 @@ const ROOM_TYPES = new Set(['main', 'radio', 'lighthouse']);
 const MESSAGE_SOURCES = new Set(['owner_web', 'official_mcp', 'rikkahub']);
 const GENERATION_SOURCES = new Set(['chat', 'landing', 'relay', 'radio', 'lighthouse', 'other', 'dream_tide']);
 export const REALITY_CONTEXT_FIELDS = Object.freeze([
-  'date', 'time', 'battery', 'weather', 'location', 'recent_app', 'app_usage', 'calendar', 'steps',
+  'date', 'time', 'battery', 'weather', 'location', 'recent_app', 'app_usage', 'calendar', 'steps', 'playback',
 ]);
 const REALITY_CONTEXT_FIELD_SET = new Set(REALITY_CONTEXT_FIELDS);
 
@@ -436,7 +436,7 @@ export async function listConversations(db) {
   await ensureChatSchema(db);
   const rows = await all(db, `SELECT id, title, room_type, created_at, updated_at, deleted_at, title_manual, title_generated_at, title_model_id, source, source_window_id
     FROM conversations
-    WHERE user_id = ? AND deleted_at IS NULL AND conversation_kind = 'chat'
+    WHERE user_id = ? AND deleted_at IS NULL AND conversation_kind = 'chat' AND source != 'saved_materials'
     ORDER BY updated_at DESC, created_at DESC`, [USER_ID]);
   return rows.map(conversationFromRow);
 }
@@ -471,7 +471,7 @@ export async function latestConversationByType(db, roomType) {
   await ensureChatSchema(db);
   const type = normalizeRoomType(roomType);
   const row = await first(db, `SELECT id, title, room_type, created_at, updated_at, deleted_at, title_manual, title_generated_at, title_model_id, source, source_window_id
-    FROM conversations WHERE user_id = ? AND deleted_at IS NULL AND conversation_kind = 'chat' AND room_type = ?
+    FROM conversations WHERE user_id = ? AND deleted_at IS NULL AND conversation_kind = 'chat' AND source != 'saved_materials' AND room_type = ?
     ORDER BY updated_at DESC, created_at DESC LIMIT 1`, [USER_ID, type]);
   return conversationFromRow(row);
 }
@@ -509,11 +509,12 @@ export async function deleteConversation(db, id) {
   const conversationId = sanitizeId(id, 'conversation');
   const row = await conversationRow(db, conversationId);
   if (!row) throw new ChatStoreError('conversation_not_found', '聊天窗口不存在。', 404);
-  if (row.deleted_at) return conversationFromRow(row);
+  if (row.deleted_at) return conversationFromRow(row); // legacy records are not bulk-purged
+  if(row.source==='saved_materials')throw new ChatStoreError('saved_materials','独立珍藏不是聊天窗口，请从对应资料管理入口操作。',409);
   const timestamp = nowMs();
-  await run(db, `UPDATE conversations SET deleted_at = ?, updated_at = ?
-    WHERE id = ? AND user_id = ? AND deleted_at IS NULL`, [timestamp, timestamp, conversationId, USER_ID]);
-  return conversationFromRow(await conversationRow(db, conversationId));
+  const {deleteChatRecords}=await import('./chat-delete.js');
+  await deleteChatRecords(db,row,JSON.stringify(normalizeState()),timestamp);
+  return conversationFromRow({...row,deleted_at:timestamp,updated_at:timestamp});
 }
 
 // Imported historical desk receipts are immutable evidence. A client that
@@ -720,7 +721,8 @@ export async function appendDreamMessage(db,claim,step,index,body,now=Date.now()
 export async function writeConversationState(db, id, value, {deleteRevision=null,baseRevision=null,withRevision=false}={}) {
   await ensureChatSchema(db);
   const conversationId = sanitizeId(id, 'conversation');
-  await requireActiveConversation(db, conversationId);
+  const owner=await requireActiveConversation(db, conversationId);
+  if(owner.source==='saved_materials')throw new ChatStoreError('saved_materials','独立珍藏不能写入聊天记录。',409);
   const state = normalizeState(value);
   const previous = await first(db,'SELECT state_json FROM conversation_states WHERE conversation_id=?',[conversationId]);
   if(!previous?.state_json)throw new ChatStoreError('conversation_state_missing','聊天记录不存在，未创建替代数据。',409);
@@ -743,7 +745,9 @@ export async function writeConversationState(db, id, value, {deleteRevision=null
   const timestamp = nowMs();
   state.updated_at=iso(timestamp);
   const nextJson=assertHistoryCapacity(JSON.stringify(normalizeState(state)));
-  const changed=await run(db,'UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=? AND EXISTS (SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status=\'running\')',[nextJson,timestamp,conversationId,previous.state_json,conversationId,conversationId]);
+  if(deleteRevision!==null&&!allowDelete)throw new ChatStoreError('history_changed','待删除的版本已变化，请刷新后确认。',409);
+  const update=db.prepare('UPDATE conversation_states SET state_json=?,updated_at=? WHERE conversation_id=? AND state_json=? AND EXISTS (SELECT 1 FROM conversations WHERE id=? AND deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM chat_reply_runs WHERE conversation_id=? AND status=\'running\')').bind(nextJson,timestamp,conversationId,previous.state_json,conversationId,conversationId);
+  const changed=allowDelete?await (await import('./chat-delete.js')).commitMessageDeletion(db,update,conversationId,old,state,nextJson):await update.run();
   if(changed.meta?.changes!==1)throw new ChatStoreError('history_changed','聊天在保存时发生变化，请刷新；未覆盖原记录。',409);
   await run(db, `UPDATE conversations SET updated_at = ?
     WHERE id = ? AND user_id = ? AND deleted_at IS NULL`, [timestamp, conversationId, USER_ID]);

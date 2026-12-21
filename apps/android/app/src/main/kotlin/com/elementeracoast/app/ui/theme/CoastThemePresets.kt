@@ -22,7 +22,8 @@ enum class CoastThemePreset(val label: String, val tag: String) {
     PurpleDreamTide("紫色梦潮", "紫蓝梦感"),
     CreamPaper("奶油纸牌", "奶油粉棕 · 厚描边"),
     Tundra("苔原", "灰绿苔藓 · 冻土"),
-    Automatic("自动配色", "跟随系统 · 壁纸取色");
+    Automatic("自动配色", "跟随系统 · 壁纸取色"),
+    Orbit("光碟机", "ORBIT");
 
     companion object {
         fun fromStored(value: String): CoastThemePreset = when (value) {
@@ -48,6 +49,11 @@ data class CoastThemePalette(
 )
 
 fun CoastThemePreset.palette(): CoastThemePalette = when (this) {
+    CoastThemePreset.Orbit -> CoastThemePalette(
+        background = Color(0xFFF5EEDF), surface = Color(0xFFEFE3CC), card = Color(0xFFFFF9EB),
+        primary = Color(0xFFA13C2A), secondary = Color(0xFF584B3E), textPrimary = Color(0xFF322C27),
+        textSecondary = Color(0xFF70604F), border = Color(0xFFCFBFA5), accent = Color(0xFFA13C2A), isLight = true
+    )
     CoastThemePreset.Automatic -> CoastThemePreset.CoastDefault.palette()
     CoastThemePreset.Tundra -> CoastThemePalette(
         background = Color(0xFFE9ECE4), surface = Color(0xFFF4F5EE), card = Color(0xFFD8DFCE),

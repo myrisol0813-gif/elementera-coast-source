@@ -2,6 +2,7 @@ package com.elementeracoast.app.feature.wolf
 
 import com.elementeracoast.app.core.local.LocalPersistence
 import com.elementeracoast.app.ui.theme.CoastThemePreset
+import com.elementeracoast.app.ui.theme.OrbitPalette
 import com.elementeracoast.app.ui.theme.CoastFontMode
 import com.elementeracoast.app.ui.theme.CoastPaperMode
 import com.elementeracoast.app.ui.theme.CoastReadingWeight
@@ -31,6 +32,18 @@ class WolfStore(private val persistence: LocalPersistence) {
 
     fun setUserBubble(hex: String) = update {
         it.copy(appearance = it.appearance.copy(userBubbleHex = sanitizeHex(hex)))
+    }
+
+    fun setOrbitPalette(value: OrbitPalette) = update {
+        it.copy(appearance = it.appearance.copy(orbitPalette = value))
+    }
+
+    fun setOrbitUserBubble(hex: String) = update {
+        it.copy(appearance = it.appearance.copy(orbitUserBubbleHex = sanitizeHex(hex)))
+    }
+
+    fun setOrbitAssistantBubble(hex: String) = update {
+        it.copy(appearance = it.appearance.copy(orbitAssistantBubbleHex = sanitizeHex(hex)))
     }
 
     fun setAccent(hex: String) = update {
@@ -119,6 +132,9 @@ class WolfStore(private val persistence: LocalPersistence) {
             appearance = WolfAppearance(
                 theme = theme,
                 userBubbleHex = sanitizeHex(persistence.get(KEY_BUBBLE)),
+                orbitPalette = OrbitPalette.fromStored(persistence.get(KEY_ORBIT_PALETTE)),
+                orbitUserBubbleHex = sanitizeHex(persistence.get(KEY_ORBIT_USER_BUBBLE)),
+                orbitAssistantBubbleHex = sanitizeHex(persistence.get(KEY_ORBIT_ASSISTANT_BUBBLE)),
                 accentHex = sanitizeHex(persistence.get(KEY_ACCENT)),
                 fontMode = CoastFontMode.fromStored(persistence.get(KEY_FONT_MODE)).let { mode ->
                     if (mode == CoastFontMode.CustomLocal && localFontPath.isBlank()) CoastFontMode.CoastClassic else mode
@@ -158,6 +174,9 @@ class WolfStore(private val persistence: LocalPersistence) {
         persistence.put(KEY_SIGNATURE, value.profile.signature)
         persistence.put(KEY_THEME_PRESET, value.appearance.theme.name)
         persistence.put(KEY_BUBBLE, value.appearance.userBubbleHex)
+        persistence.put(KEY_ORBIT_PALETTE, value.appearance.orbitPalette.name)
+        persistence.put(KEY_ORBIT_USER_BUBBLE, value.appearance.orbitUserBubbleHex)
+        persistence.put(KEY_ORBIT_ASSISTANT_BUBBLE, value.appearance.orbitAssistantBubbleHex)
         persistence.put(KEY_ACCENT, value.appearance.accentHex)
         persistence.put(KEY_FONT_MODE, value.appearance.fontMode.name)
         persistence.put(KEY_PAPER_MODE, value.appearance.paperMode.name)
@@ -215,6 +234,9 @@ class WolfStore(private val persistence: LocalPersistence) {
         private const val KEY_THEME_PRESET = ROOT + "themePreset"
         private const val KEY_LEGACY_THEME = ROOT + "theme"
         private const val KEY_BUBBLE = ROOT + "bubble"
+        private const val KEY_ORBIT_PALETTE = ROOT + "orbitPalette"
+        private const val KEY_ORBIT_USER_BUBBLE = ROOT + "orbitUserBubble"
+        private const val KEY_ORBIT_ASSISTANT_BUBBLE = ROOT + "orbitAssistantBubble"
         private const val KEY_ACCENT = ROOT + "accent"
         private const val KEY_FONT_MODE = ROOT + "fontMode"
         private const val KEY_PAPER_MODE = ROOT + "paperMode"

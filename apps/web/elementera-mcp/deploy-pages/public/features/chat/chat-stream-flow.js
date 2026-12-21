@@ -148,6 +148,7 @@ export async function runChatStreamFlow({
     selected = await requestChatStream(payload, {
       signal,
       onEvent(item) {
+        signal?.throwIfAborted?.();
         if (item.event === 'desk_slip') {
           streamState.deskSlip = item.data && typeof item.data === 'object' ? item.data : null;
           if (runtime.currentId === conversationId) runtime.desk?.captureSlip(streamState.deskSlip);

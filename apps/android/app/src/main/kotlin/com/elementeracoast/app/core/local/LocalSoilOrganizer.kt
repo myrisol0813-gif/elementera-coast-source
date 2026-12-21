@@ -253,18 +253,19 @@ internal object LocalSoilRun {
         put("display_author",row.str("display_author"));put("created_at",now)
     }
     fun validate(p:Prepared,raw:String) { try{parse(p,raw)}catch(_:Exception){throw LocalSoilFailure("整理回包格式不符合约定")} }
-    fun commit(store:LocalPersistence,p:Prepared,raw:String) {
+    fun commit(store:LocalPersistence,p:Prepared,raw:String,wakeClaim:LocalDreamLedger.Claim?=null) {
         val result=try{parse(p,raw)}catch(_:Exception){throw LocalSoilFailure("整理回包格式不符合约定")}
         // Ordinary soil-only replies need one atomic file write, not a clone of all attachments.
         // Candidate updates span several canonical files and use the existing all-or-nothing transaction.
         val multi=result.candidates.values.any { it.isNotEmpty() } || result.portraits.values.any { it.update }
-        try{if(multi)store.atomic { apply(it,p,result) } else store.readConsistent { apply(it,p,result) }}catch(_:Exception){throw LocalSoilFailure("本机保存校验未通过或资料已变化")}
+        try{if(multi)store.atomic { apply(it,p,result,wakeClaim) } else store.readConsistent { apply(it,p,result,wakeClaim) }}catch(_:Exception){throw LocalSoilFailure("本机保存校验未通过或资料已变化")}
     }
-    private fun apply(s:LocalPersistence,p:Prepared,result:Parsed) {
+    private fun apply(s:LocalPersistence,p:Prepared,result:Parsed,wakeClaim:LocalDreamLedger.Claim?) {
+        if(wakeClaim!=null){require(wakeClaim.cid==p.cid&&LocalDreamLedger(s).authorized(wakeClaim))}
         val soil=LocalSoilStore(s);val rows=soil.read()
         val old=rows.current.singleOrNull { it.str("conversation_id")==p.cid }
         val cache=RemoteCacheStore(s,strictReads=true)
-        require(old==p.row && cache.history(p.cid)?.turns==p.history) { "整理期间资料已变化，原思维壤保留。" }
+        require(old==p.row && cache.history(p.cid)?.turns==p.history) { "整理期间资料已变化，原整理纸条保留。" }
         val portraits=LocalPortraitStore(s)
         require(modules.all { portraits.read(it)?.root==p.portraitRoots[it] }) { "整理期间画像已变化，原资料保留。" }
         val latest=p.turns.last();val now=System.currentTimeMillis()
@@ -294,11 +295,13 @@ internal object LocalSoilRun {
                 val d=portraits.read(module)?:LocalPortraitStore.Document(buildJsonObject{
                     put("id","global");put("body","");put("write_enabled",1);put("revision",1);put("created_at",now);put("updated_at",now)
                 },emptyList(),emptyList())
-                val existing=d.candidates.firstOrNull { it.str("proposed_body")==v.body }
+                val base=p.portraitRoots[module]?.get("revision")?.jsonPrimitive?.int?:1
+                val existing=d.candidates.firstOrNull { it.str("proposed_body")==v.body&&(module!="self_portrait"||it["base_revision"]?.jsonPrimitive?.intOrNull==base) }
                 val id=existing?.str("id")?:UUID.randomUUID().toString()
                 if(existing==null)portraits.write(module,d.copy(candidates=d.candidates+buildJsonObject{
                     put("id",id);put("proposed_body",v.body);put("change_kind","rewrite");put("reason",v.reason)
                     put("source_conversation_id",p.cid);put("source_message_id",latest.assistant.id);put("source_model",p.model.take(200));put("created_at",now)
+                    if(module=="self_portrait")put("base_revision",base)
                 }))
                 buildJsonObject { put("candidate_id",id);put("reason",v.reason);put("source_excerpt",v.excerpt) }
             }

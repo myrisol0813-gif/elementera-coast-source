@@ -1,6 +1,7 @@
 package com.elementeracoast.app.feature.wolf
 
 import com.elementeracoast.app.BuildConfig
+import com.elementeracoast.app.feature.records.RecordArchive
 import com.elementeracoast.app.core.local.*
 import com.elementeracoast.app.core.network.CoastApiClient
 import android.content.Context
@@ -17,6 +18,10 @@ internal class ArchiveV2Operations(private val api:CoastApiClient, private val c
         require(root.isDirectory||root.mkdirs())
         return File(root,UUID.randomUUID().toString()).also { require(it.mkdir()) }
     }
+    var includeAudio=false
+    suspend fun restoreMusic(input:Imported,confirm:Boolean):JsonObject=withContext(Dispatchers.IO){
+        RecordArchive(context).restore(input.manifest,input.stage,confirm)
+    }
     suspend fun export(progress:(Int,Long)->Unit):Pair<File,ArchiveV2Manifest> = withContext(Dispatchers.IO) {
         val dir=folder();val file=File(dir,"archive.zip")
         try {
@@ -27,7 +32,10 @@ internal class ArchiveV2Operations(private val api:CoastApiClient, private val c
                 require(!NativeWorkspace.isLocal)
                 ArchiveV2NativeCollector.collectCloud(api,file,BuildConfig.APPLICATION_ID,progress,ArchiveV2Appearance.basic(SharedPreferencesLocalPersistence(context)))
             }
-            file to manifest
+            val complete=File(dir,"complete.zip")
+            val archive=RecordArchive(context).append(file,manifest,complete,includeAudio)
+            file.delete()
+            complete to archive
         }catch(e:Throwable){dir.deleteRecursively();throw e}
     }
     class Imported(val directory:File,val manifest:ArchiveV2Manifest,val stage:ArchiveV2Stage) {
@@ -50,9 +58,10 @@ internal class ArchiveV2Operations(private val api:CoastApiClient, private val c
         }catch(e:Throwable){dir.deleteRecursively();throw e}
     }
     fun localModules(m:ArchiveV2Manifest):Set<String> =
-        if(local) m.modules.filter { it.coverage!="unavailable" && it.module in (if(m.workspace=="local")ArchiveV2Local.localModules else ArchiveV2Local.cloudModules) && (it.module!="daily"||m.workspace=="local"||m.applicationId==BuildConfig.APPLICATION_ID) && (it.module !in setOf("custom_instructions","memory_entries","memory_pockets","user_portrait","self_portrait","thinking_soil","thinking_soil_history","tools","vault","dogtalk_records","dogtalk_snapshots")||m.applicationId==BuildConfig.APPLICATION_ID) }.map { it.module }.toSet() else emptySet()
+        if(local) m.modules.filter { it.coverage!="unavailable" && it.module in (if(m.workspace=="local")ArchiveV2Local.localModules else ArchiveV2Local.cloudModules) && (it.module!="appearance"||m.records.any{r->r.module=="appearance"&&r.id==ArchiveV2Appearance.ID&&m.workspace=="local"}) && (it.module!="daily"||m.workspace=="local"||m.applicationId==BuildConfig.APPLICATION_ID) && (it.module !in setOf("rest_journal","custom_instructions","memory_entries","memory_pockets","user_portrait","self_portrait","thinking_soil","thinking_soil_history","tools","vault","dogtalk_records","dogtalk_snapshots")||m.applicationId==BuildConfig.APPLICATION_ID) }.map { it.module }.toSet() else emptySet()
     suspend fun localRestore(input:Imported,modules:Set<String>,confirm:Boolean):JsonObject=withContext(Dispatchers.IO){
         require(local&&NativeWorkspace.isLocal)
+        require(modules.all{it in localModules(input.manifest)})
         val report=ArchiveV2Local.restore(input.manifest,input.stage,modules,BuildConfig.APPLICATION_ID,NativeWorkspace.persistence(context),confirm,context.filesDir)
         buildJsonObject{
             put("committed",confirm)
@@ -69,6 +78,7 @@ internal class ArchiveV2Operations(private val api:CoastApiClient, private val c
         val m=input.manifest;val objects=m.objects.associateBy { it.objectSha256 }
         buildList {
             for(r in m.records){
+                if(r.module in setOf("notebook","rest_furniture","rest_journal","appearance"))continue
                 if(r.module=="chat_layout"){if(r.id=="owner")add(Choice("chat_layout",r.id,"聊天组织 · 请先恢复所属聊天窗口",m.workspace=="local"));continue}
                 if(r.module=="appearance")continue
                 if(m.workspace=="local"&&((r.module !in ArchiveV2Local.localModules||r.module in setOf("attachments","appearance"))||r.module in setOf("custom_instructions","memory_entries","memory_pockets","user_portrait","self_portrait","thinking_soil","thinking_soil_history","tools","vault","dogtalk_records","dogtalk_snapshots")&&m.applicationId!=BuildConfig.APPLICATION_ID))continue
@@ -81,7 +91,7 @@ internal class ArchiveV2Operations(private val api:CoastApiClient, private val c
                 if(r.module=="dogtalk_records"&&kind==r.module&&data["conversation_id"]==JsonNull&&m.applicationId==BuildConfig.APPLICATION_ID)add(Choice(r.module,r.id,"房间狗话 · "+data["room_scope"]?.jsonPrimitive?.content,m.workspace=="local"))
                 if(m.workspace=="local"){
                     if(r.module=="library"&&kind=="library_books")add(Choice("book",data.getValue("id").jsonPrimitive.content,data.getValue("title").jsonPrimitive.content,true))
-                    if(r.module=="vault"&&kind in setOf("vault_treasures","vault_media_labels"))add(Choice("vault",r.id,(data["display_name"]?.jsonPrimitive?.contentOrNull?:data["excerpt"]?.jsonPrimitive?.contentOrNull?:"拾潮").take(80),true))
+                    if(r.module=="vault"&&kind in setOf("vault_treasures","vault_media_labels"))add(Choice("vault",r.id,(data["display_name"]?.jsonPrimitive?.contentOrNull?:data["excerpt"]?.jsonPrimitive?.contentOrNull?:"收藏").take(80),true))
                     val kinds=mapOf("local_chat" to "chat","local_calendar" to "calendar","local_moment" to "daily","local_diary" to "daily","local_daily_profile" to "daily","local_model_profile" to "model_profile","worldbook" to "worldbook","custom_instructions" to "custom_instructions","memory_entries" to "memory_entries","memory_pockets" to "memory_pockets","user_portrait" to "user_portrait","self_portrait" to "self_portrait","thinking_soil" to "thinking_soil","thinking_soil_history" to "thinking_soil_history","tools" to "tools")
                     if(kinds[kind]==r.module){val grouped=r.module=="chat"&&m.records.any{it.module in setOf("attachments","voice","dogtalk_records","dogtalk_snapshots","thinking_soil","thinking_soil_history")&&"chat/"+r.id in it.dependencies};if(grouped&&m.applicationId!=BuildConfig.APPLICATION_ID)continue;val title=((data["conversation"] as? JsonObject)?.get("title")?.jsonPrimitive?.contentOrNull?:data["title"]?.jsonPrimitive?.contentOrNull?:data["text"]?.jsonPrimitive?.contentOrNull?:when(r.module){"user_portrait"->"用户画像及历史";"self_portrait"->"自我画像及历史";else->r.module}).take(100);add(Choice(r.module,r.id,title,true,grouped))}
                     continue
@@ -99,7 +109,7 @@ internal class ArchiveV2Operations(private val api:CoastApiClient, private val c
                     val title=if(kind=="daily_profile")"日常资料" else (data["date"]?.jsonPrimitive?.contentOrNull.orEmpty()+" · "+data["text"]?.jsonPrimitive?.contentOrNull.orEmpty()).take(80)
                     add(Choice("daily",r.id,title))
                 }else if(m.applicationId==BuildConfig.APPLICATION_ID&&r.module=="vault"&&kind in setOf("vault_treasures","vault_media_labels")){
-                    val title=(data["display_name"]?.jsonPrimitive?.contentOrNull?:data["excerpt"]?.jsonPrimitive?.contentOrNull?:data["source_id"]?.jsonPrimitive?.contentOrNull?:"拾潮").take(80)
+                    val title=(data["display_name"]?.jsonPrimitive?.contentOrNull?:data["excerpt"]?.jsonPrimitive?.contentOrNull?:data["source_id"]?.jsonPrimitive?.contentOrNull?:"收藏").take(80)
                     add(Choice("vault",r.id,title))
                 }
             }
@@ -112,7 +122,12 @@ internal class ArchiveV2Operations(private val api:CoastApiClient, private val c
         val report=ArchiveV2Appearance.applyBasic(values,SharedPreferencesLocalPersistence(context),confirm)
         buildJsonObject{put("scope","device_basic_settings");put("ready",report.ready);put("existing",report.existing);put("conflicts",report.conflicts);put("committed",confirm)}
     }
-    fun cloudManifest(input:Imported,choice:Choice):ArchiveV2Manifest=ArchiveV2Manifests.forRestore(input.manifest,choice.kind,choice.id)
+    suspend fun cloudManifest(input:Imported,choice:Choice):ArchiveV2Manifest {
+        require(!local&&choice.blocked==null)
+        val selected=ArchiveV2Manifests.forRestore(input.manifest,choice.kind,choice.id)
+        val advertised=api.archiveV2Capabilities().getValue("manifest_modules").jsonArray.map{it.jsonPrimitive.content}
+        return ArchiveV2Manifests.forCloud(selected,advertised)
+    }
     suspend fun acquireSession(input:Imported,choice:Choice):Pair<String,Boolean> {
         require(!local && choice.blocked==null)
         val manifest=cloudManifest(input,choice)

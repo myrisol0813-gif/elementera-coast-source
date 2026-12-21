@@ -369,7 +369,7 @@ internal class ChatGptNativeInference(
                         })
                         // Preserve stateless reasoning across tool-call continuation on older Responses backends.
                         put("include", buildJsonArray { add("reasoning.encrypted_content") })
-                        val sequenceNote=if(sequence!=null) "\n本次属于真实连续回复的一条。只有确实需要另一条独立回复才使用 continue_reply；本条仍须正常完成。套餐 token 为软预算。供应商托管搜索在连续回复中暂未开放；若有海岸联网工具可按授权调用，否则不得声称已搜索。" else ""
+                        val sequenceNote=if(sequence!=null) "\n本次属于真实连续回复的一条。只有确实需要另一条独立回复才使用 continue_reply；本条仍须正常完成。套餐 token 为软预算。供应商托管搜索在连续回复中暂未开放；若有前端联网工具可按授权调用，否则不得声称已搜索。" else ""
                         if (instructions.isNotBlank() || finalOnly || sequence!=null) put("instructions", instructions + sequenceNote + if (finalOnly) "\n本轮工具额度已结束。仅根据已取得的结果正常完成正文，不再调用工具。" else "")
                         // A direct request to search must use search, not merely offer it as optional.
                         // Force only the provider-hosted tool; this never selects Coast write tools.
@@ -380,7 +380,7 @@ internal class ChatGptNativeInference(
                             if (exposed.isNotEmpty()) add(buildJsonObject {
                                 put("type", "namespace")
                                 put("name", "coast")
-                                put("description", "海岸授权工具：记忆、日记、日历、书房、语音生成和开发工具。语音创建请使用 voice_create，未执行不能声称完成。")
+                                put("description", "前端授权工具：记忆、日记、日历、书房、语音生成和开发工具。语音创建请使用 voice_create，未执行不能声称完成。")
                                 put("tools", JsonArray(exposed.map{ item ->
                                     val tool=item.jsonObject
                                     if(tool["type"]?.jsonPrimitive?.contentOrNull=="function") JsonObject(tool+("strict" to JsonPrimitive(false))) else tool
@@ -504,7 +504,7 @@ internal class ChatGptNativeInference(
                             }
                             val guidance = when {
                                 callsMade > 0 -> "工具可能已执行；请先核对朋友圈或工具记录，勿直接重发。"
-                                prepared.tools.isEmpty() -> "海岸本轮未向模型提供工具，请检查后端工具权限。"
+                                prepared.tools.isEmpty() -> "前端本轮未向模型提供工具，请检查后端工具权限。"
                                 else -> "本轮未收到可执行的工具调用，请保留本轮回执供排查。"
                             }
                             val status = response["status"]?.jsonPrimitive?.contentOrNull ?: "unknown"
@@ -569,7 +569,8 @@ internal class ChatGptNativeInference(
                         }else requireNotNull(coast).executeNativeChatGptTool(request, params, callsMade++)
                         runs.addAll(result.furnitureRuns)
                         // A tool preview is not the original delivered context. Preserve the actual input receipt in a sequence.
-                        if(sequence==null)desk = result.deskSlip
+                        if(localTool!=null)desk=result.deskSlip
+                        else desk=mergeToolReceipt(desk,result.deskSlip,sequence!=null)
                         send(NativeChatEvent.Tool(callId, name, result.ok))
                         history.add(nativeCoastToolOutput(requestedTool, result.output))
                         val (imageSaved,images)=nativeSavedImageContinuation(name,result)
@@ -595,4 +596,29 @@ internal class ChatGptNativeInference(
         awaitClose { activeCall.getAndSet(null)?.cancel(); job.cancel() }
     }
 
+}
+
+
+// Keep the exact sent snapshot and unknown desk fields. Online tool calls
+// rebuild a preview per call, while the local session already accumulates.
+internal fun mergeToolReceipt(previous:RemoteDeskSlip,latest:RemoteDeskSlip,group:Boolean):RemoteDeskSlip {
+    val origin=if(group)previous else latest
+    val previousResults=previous.workbench.toolResults
+    val incoming=latest.workbench.toolResults
+    val tools=if(incoming.take(previousResults.size)==previousResults)incoming else previousResults+incoming
+    val furniture=(previous.workbench.furniture+latest.workbench.furniture).distinct()
+    val bench=origin.workbench.copy(toolResults=tools,furniture=furniture,usedCount=furniture.size,
+        status=latest.workbench.status)
+    val raw=origin.archivedJson?.let{source->
+        val saved=source["workbench"] as? JsonObject?:JsonObject(emptyMap())
+        val merged=buildJsonObject{
+            saved.forEach{(key,v)->put(key,v)}
+            put("tool_results",Json.encodeToJsonElement(tools))
+            put("furniture",JsonArray(furniture.map(::JsonPrimitive)))
+            put("used_count",furniture.size);put("status",bench.status)
+        }
+        val snapshot=previous.archivedJson?.get("reality_context")
+        JsonObject(source+("workbench" to merged)+(if(snapshot!=null)mapOf("reality_context" to snapshot)else emptyMap()))
+    }
+    return origin.copy(workbench=bench,realityContext=previous.realityContext,archivedJson=raw)
 }

@@ -1,5 +1,6 @@
 package com.elementeracoast.app.feature.daily
 
+import com.elementeracoast.app.ui.theme.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -60,7 +61,7 @@ internal fun CalendarAnniversaryStrip(repository: SideRoomsRepository, drawerOpe
 @Composable
 private fun AnniversaryCard(label: String, value: String, unit: String, modifier: Modifier, onClick: () -> Unit) {
     Column(modifier.heightIn(min = CoastChatTokens.DrawerStatusHeight)
-        .coastSurfaceBackground(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(CoastChatTokens.DrawerStatusRadius))
+        .then(if (orbitActive) Modifier.orbitPanel(inset = true, display = true) else Modifier.coastSurfaceBackground(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(CoastChatTokens.DrawerStatusRadius)))
         .clickable(onClick = onClick)
         .padding(horizontal = 4.dp, vertical = CoastChatTokens.DrawerStatusVerticalPadding),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {

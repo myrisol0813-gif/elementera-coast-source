@@ -1,5 +1,6 @@
 package com.elementeracoast.app.feature.shell
 
+import com.elementeracoast.app.ui.theme.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +48,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import com.elementeracoast.app.core.model.ChatSearchHit
@@ -60,6 +62,11 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextField
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import kotlinx.coroutines.CancellationException
@@ -71,6 +78,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
@@ -99,8 +110,19 @@ internal fun CoastDrawer(
     onRenameConversation: (String, String) -> Unit,
     onDeleteConversation: (String) -> Unit,
     onOpenFeature: (FeatureDestination) -> Unit,
+    orbitSticker: Int,
+    onOpenOrbit: () -> Unit,
     onCycleTheme: () -> Unit
 ) {
+    val recordsContext=androidx.compose.ui.platform.LocalContext.current
+    val recordsStore=remember{com.elementeracoast.app.feature.records.RecordsStore(recordsContext)}
+    var recordsSidebarVisible by remember{mutableStateOf(recordsStore.sidebarVisible())}
+    androidx.compose.runtime.DisposableEffect(recordsStore){
+        val listener=android.content.SharedPreferences.OnSharedPreferenceChangeListener{_,key->if(key=="sidebar")recordsSidebarVisible=recordsStore.sidebarVisible()}
+        recordsStore.preferences().registerOnSharedPreferenceChangeListener(listener)
+        onDispose{recordsStore.preferences().unregisterOnSharedPreferenceChangeListener(listener)}
+    }
+
     var query by remember { mutableStateOf("") }
     var sideRoomsExpanded by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(state.activeRoomType, state.activeFeature) {
@@ -177,7 +199,7 @@ internal fun CoastDrawer(
                     ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onClose) {
+                OrbitIconButton(onClick = onClose) {
                     Icon(
                         Icons.Default.Close,
                         contentDescription = "关闭侧边栏",
@@ -188,10 +210,7 @@ internal fun CoastDrawer(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .coastSurfaceBackground(
-                            MaterialTheme.colorScheme.surfaceVariant,
-                            RoundedCornerShape(CoastChatTokens.DrawerSearchRadius)
-                        )
+                        .then(if (orbitActive) Modifier.orbitPanel(inset = true) else Modifier.coastSurfaceBackground(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(CoastChatTokens.DrawerSearchRadius)))
                         .padding(
                             horizontal = CoastChatTokens.DrawerSearchHorizontalPadding,
                             vertical = CoastChatTokens.DrawerSearchVerticalPadding
@@ -240,6 +259,44 @@ internal fun CoastDrawer(
                 ),
                 verticalArrangement = Arrangement.spacedBy(CoastChatTokens.DrawerItemGap)
             ) {
+                if (recordsSidebarVisible) item(key = "orbit-player") {
+                    val source = remember { MutableInteractionSource() }
+                    val pressed by source.collectIsPressedAsState()
+                    val scale by orbitPressScale(pressed, .985f)
+                    Row(Modifier.fillMaxWidth().graphicsLayer { scaleX = scale; scaleY = scale }.background(orbitCase, RoundedCornerShape(9.dp))
+                        .clickable(interactionSource = source, indication = LocalIndication.current, role = androidx.compose.ui.semantics.Role.Button, onClick = onOpenOrbit)
+                        .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val playing by com.elementeracoast.app.feature.records.LivePlayback.playing.collectAsState()
+                        val angle=remember{androidx.compose.animation.core.Animatable(0f)}
+                        LaunchedEffect(drawerOpen,playing){
+                            if(drawerOpen&&playing){
+                                while(android.animation.ValueAnimator.areAnimatorsEnabled()){
+                                    val start=angle.value%360f
+                                    angle.snapTo(start)
+                                    angle.animateTo(start+360f,androidx.compose.animation.core.tween(
+                                        15000,easing=androidx.compose.animation.core.LinearEasing))
+                                }
+                            }
+                        }
+                        androidx.compose.foundation.Image(painterResource(R.drawable.orbit_disc), null,
+                            Modifier.size(42.dp).graphicsLayer{rotationZ=angle.value})
+                        Spacer(Modifier.width(9.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("光碟机", color = orbitCaseInk, fontWeight = FontWeight.Bold)
+                            Text("ORBIT  /  EC–01", color = orbitCaseInk, style = MaterialTheme.typography.labelSmall)
+                        }
+                        val decal = when (orbitSticker) {
+                            0 -> R.drawable.orbit_sticker_binary_keys
+                            1 -> R.drawable.orbit_sticker_pixel_film
+                            2 -> R.drawable.orbit_sticker_retro_terminal
+                            4 -> R.drawable.orbit_sticker_orbit_disc
+                            5 -> R.drawable.orbit_sticker_bolt_cassette
+                            else -> null
+                        }
+                        if (decal != null) androidx.compose.foundation.Image(painterResource(decal), null, Modifier.size(40.dp))
+                        Text("▶", color = orbitCaseInk)
+                    }
+                }
                 item { CalendarAnniversaryStrip(repository, drawerOpen, onSnackbar) }
                 item {
                     DrawerEntry(
@@ -283,7 +340,8 @@ internal fun CoastDrawer(
                     DrawerEntry(
                         Icons.Default.Today,
                         "小组件",
-                        state.activeFeature == FeatureDestination.Daily
+                        state.activeFeature == FeatureDestination.Daily,
+                        resourceTag = "coast_drawer_daily"
                     ) { onOpenFeature(FeatureDestination.Daily) }
                 }
                 if (query.isNotBlank()) {
@@ -371,6 +429,7 @@ internal fun CoastDrawer(
                     "外观",
                     false,
                     subtitle = state.theme.label,
+                    resourceTag = "coast_drawer_appearance",
                     onClick = onCycleTheme
                 )
                 DrawerUtilityEntry(
@@ -728,6 +787,7 @@ private fun OrganizationMenu(enabled:Boolean,onRename:()->Unit,onRemove:()->Unit
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun DrawerEntry(
     icon: ImageVector,
@@ -735,16 +795,22 @@ private fun DrawerEntry(
     selected: Boolean,
     subtitle: String? = null,
     expanded: Boolean? = null,
+    resourceTag: String? = null,
     onClick: () -> Unit
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by if (orbitActive) orbitPressScale(pressed, .985f) else animateFloatAsState(if (pressed) .98f else 1f, label = "drawer press")
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .coastSurfaceBackground(
                 if (selected) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
                 RoundedCornerShape(CoastChatTokens.DrawerEntryRadius)
             )
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
+            .then(if(resourceTag==null)Modifier else Modifier.testTag(resourceTag).semantics{testTagsAsResourceId=true})
             .padding(
                 horizontal = CoastChatTokens.DrawerEntryHorizontalPadding,
                 vertical = if (subtitle == null) {

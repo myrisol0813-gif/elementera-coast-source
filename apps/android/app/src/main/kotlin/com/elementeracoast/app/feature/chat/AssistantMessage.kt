@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -39,6 +40,12 @@ import com.elementeracoast.app.core.model.ChatMessage
 import com.elementeracoast.app.core.model.ReplySegments
 import com.elementeracoast.app.core.model.MessageAction
 import com.elementeracoast.app.core.model.ThoughtSoilSnapshot
+import com.elementeracoast.app.ui.theme.OrbitGearRing
+import com.elementeracoast.app.ui.theme.orbitGearSize
+import com.elementeracoast.app.ui.theme.orbitAvatarFaceSize
+import com.elementeracoast.app.ui.theme.orbitActive
+import com.elementeracoast.app.ui.theme.orbitPanel
+import com.elementeracoast.app.ui.theme.orbitSignalFace
 import com.elementeracoast.app.ui.theme.CoastChatTokens
 import com.elementeracoast.app.ui.theme.coastReadingMessageStyle
 import com.elementeracoast.app.ui.theme.SnowLetterSurface
@@ -63,7 +70,7 @@ internal fun AssistantMessage(
     onVoice: () -> Unit,
     onPlayVoice: (String) -> Unit,
     onAction: (MessageAction) -> Unit,
-    onFootprint: () -> Unit
+    onFootprint: () -> Unit,
 ) {
     val metadataTraceState = metadataMessageId?.takeIf(String::isNotBlank)?.let {
         rememberModelMetadataTraceState(
@@ -75,7 +82,7 @@ internal fun AssistantMessage(
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            AssistantAvatar(avatarBitmap, onAvatarClick)
+            AssistantAvatar(avatarBitmap, isStreamingTail, onAvatarClick)
             if (timeLabel.isNotBlank()) {
                 Spacer(Modifier.width(8.dp))
                 Text(
@@ -185,12 +192,7 @@ internal fun AssistantMessage(
 @Composable
 private fun ThoughtSoilHeaderPill(soil: ThoughtSoilSnapshot, onClick: () -> Unit) {
     val label = "整理纸条 · ${soil.afterthoughts.size} 条余思"
-    SnowLetterSurface(
-        modifier = Modifier.clickable(onClick = onClick),
-        role = SnowLetterSurfaceRole.StatusCard,
-        fallbackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .42f),
-        fallbackShape = RoundedCornerShape(999.dp)
-    ) {
+    val pillContent: @Composable () -> Unit = {
         Text(
             text = label,
             modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
@@ -200,13 +202,44 @@ private fun ThoughtSoilHeaderPill(soil: ThoughtSoilSnapshot, onClick: () -> Unit
             overflow = TextOverflow.Ellipsis
         )
     }
+    if (orbitActive) {
+        androidx.compose.foundation.layout.Box(
+            Modifier.orbitPanel(inset = true, display = true).clickable(onClick = onClick)
+        ) { pillContent() }
+    } else {
+        SnowLetterSurface(
+            modifier = Modifier.clickable(onClick = onClick),
+            role = SnowLetterSurfaceRole.StatusCard,
+            fallbackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .42f),
+            fallbackShape = RoundedCornerShape(999.dp)
+        ) { pillContent() }
+    }
 }
 
 @Composable
-private fun AssistantAvatar(bitmap: ImageBitmap?, onClick: () -> Unit) {
+private fun AssistantAvatar(bitmap: ImageBitmap?, streaming: Boolean, onClick: () -> Unit) {
+    if (orbitActive) {
+        androidx.compose.foundation.layout.Box(
+            modifier = Modifier.size(orbitGearSize).clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            OrbitGearRing(streaming, Modifier.size(orbitGearSize))
+            AssistantAvatarFace(bitmap, Modifier.size(orbitAvatarFaceSize)
+                .clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant))
+            if (streaming) androidx.compose.foundation.layout.Box(
+                Modifier.align(Alignment.BottomEnd).size(5.dp).background(orbitSignalFace, CircleShape)
+            )
+        }
+        return
+    }
     val modifier = Modifier.size(CoastChatTokens.AssistantAvatarSize).clip(CircleShape)
         .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .65f), CircleShape)
         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .82f)).clickable(onClick = onClick)
+    AssistantAvatarFace(bitmap, modifier)
+}
+
+@Composable
+private fun AssistantAvatarFace(bitmap: ImageBitmap?, modifier: Modifier) {
     if (bitmap != null) {
         Image(bitmap = bitmap, contentDescription = "更换助手头像", contentScale = ContentScale.Crop, modifier = modifier)
     } else {

@@ -90,23 +90,39 @@ object ArchiveV2NativeCollector {
                         return temp.inputStream().use { write(d,it) }
                     }finally{temp.delete()}
                 }
-                fun record(module:String,id:String,kind:String,data:JsonObject,deps:List<String> = emptyList(),media:List<String> = emptyList()){
+                fun record(module:String,id:String,kind:String,data:JsonObject,deps:List<String> = emptyList(),media:List<String> = emptyList()):ArchiveV2Object{
                     require(ids.add(module+"/"+id));available.add(module)
                     val raw=buildJsonObject { put("kind",kind);put("data",data) }.toString().encodeToByteArray()
                     val d=describe(raw);val h=ByteArrayInputStream(raw).use { write(d,it) }
-                    records.add(ArchiveV2Record(module,id,h,media,deps.distinct()));collected=records.size;onProgress(collected,bytes)
+                    records.add(ArchiveV2Record(module,id,h,media,deps.distinct()));collected=records.size;onProgress(collected,bytes);return d
                 }
                 for(m in caps.getValue("record_modules").jsonArray.map { it.jsonPrimitive.content }){
                     available.add(m)
+                    val journalParts=mutableListOf<ArchiveV2Journal.Link>();var journalBytes=0L;var journalRoot=false
                     pages({cursor->readAt("records:"+moduleLabel(m)+":page"){api.archiveV2RecordPage(m,cursor)}}){row->
                         stage="records:"+moduleLabel(m)+":item"
                         val id=row.string("id")
                         when(m){
                             "chat"->{val c=readAt("records:chat:detail"){api.archiveV2Chat(id)};record(m,id,m,JsonObject(c.filterKeys { it in setOf("conversation","history_json","history_updated_at","dream_tide") }))}
                             "voice"->{val item=readAt("voice:original"){api.archiveV2Voice(id)};val meta=item.getValue("metadata").jsonObject;val h=media(item){d,i->readAt("voice:chunk"){api.archiveV2VoiceChunk(id,d,i)}};record(m,id,m,meta,chatLinks(meta),listOf(h))}
-                            else->record(m,id,m,row,chatLinks(row))
+                            "rest_journal"->{
+                                require(!journalRoot)
+                                if(row.optional("group")==ArchiveV2Journal.ID){
+                                    require(ArchiveV2Journal.objectSize("rest_journal_part",row)<=ArchiveV2Journal.OBJECT_BYTES)
+                                    val d=record(m,id,"rest_journal_part",row);journalBytes+=d.size
+                                    require(journalBytes<=ArchiveV2Journal.GROUP_BYTES)
+                                    journalParts.add(ArchiveV2Journal.Link(id,d.objectSha256))
+                                }else{
+                                    require(id==ArchiveV2Journal.ID)
+                                    val data=if(row.optional("format")==ArchiveV2Journal.FORMAT)ArchiveV2Journal.bindRoot(row,journalParts)else{require(journalParts.isEmpty());row}
+                                    val size=ArchiveV2Journal.objectSize(m,data);require(size<=ArchiveV2Journal.OBJECT_BYTES&&journalBytes+size<=ArchiveV2Journal.GROUP_BYTES)
+                                    record(m,id,m,data,journalParts.map{"rest_journal/"+it.id});journalRoot=true
+                                }
+                            }
+                            else->record(m,id,m,row,if(m=="notebook")emptyList() else chatLinks(row))
                         }
                     }
+                    if(m=="rest_journal")require(journalParts.isEmpty()||journalRoot)
                 }
                 available.add("attachments")
                 pages({cursor->readAt("attachments:page"){api.archiveV2AttachmentPage(cursor)}}){row->
@@ -136,8 +152,8 @@ object ArchiveV2NativeCollector {
                 val counts=records.groupingBy { it.module }.eachCount()
                 val manifest=ArchiveV2Manifest("elementera-coast-archive",2,"backend",applicationId,Instant.now().toString(),
                     ArchiveV2Manifests.modules.map { ArchiveV2Coverage(it,if(it in available)"partial" else "unavailable",counts[it]?:0) },records,objects.values.toList())
-                stage="manifest:local";ArchiveV2Manifests.validate(manifest);readAt("manifest:validate"){api.archiveV2ValidateManifest(manifest)};stage="zip:finish";writer.finish(manifest)
-                manifest
+                stage="manifest:local";val target=ArchiveV2Manifests.forCloud(manifest,caps.getValue("manifest_modules").jsonArray.map{it.jsonPrimitive.content});readAt("manifest:validate"){api.archiveV2ValidateManifest(target)};stage="zip:finish";writer.finish(target)
+                target
             }
         }catch(e:Throwable){
             output.delete()

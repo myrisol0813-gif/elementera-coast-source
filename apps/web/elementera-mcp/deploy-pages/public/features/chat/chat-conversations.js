@@ -111,6 +111,7 @@ export function createChatConversations({
     if (runtime.deletedIds.has(conversationId)) return false;
     const conversation = runtime.conversations.find((item) => item.id === conversationId) || null;
     setComposerReady(false, '正在载入聊天记录…');
+    const switchingRoom = runtime.currentId && runtime.currentId !== conversationId;
     runtime.currentId = conversationId;
     if (ui.input && runtime.composerDrafts) ui.input.value = runtime.composerDrafts.read(conversationId);
     storage.setCurrentConversation(conversationId);
@@ -122,19 +123,25 @@ export function createChatConversations({
         const pending=runtime.historyRecovery?.list(conversationId)||[];
         if(pending.length){
           runtime.historyConflicts?.set(conversationId,{durable:true});
-          cached=normalizeState(pending[0].entry.history);
-          runtime.histories.set(conversationId,cached);
+          // Old snapshots are optional recovery material, not canonical history.
         }
       }catch{
         runtime.historyConflicts?.set(conversationId,{durable:false,unreadable:true});
       }
     }
-    const hasTask = () => runtime.generation?.conversationId === conversationId || runtime.pendingComposerSend === conversationId || runtime.finalizingConversationId === conversationId || runtime.saveChains.has(conversationId) || runtime.historyConflicts?.has(conversationId);
+    const hasTask = () => runtime.generation?.conversationId === conversationId || runtime.pendingComposerSend === conversationId || runtime.finalizingConversationId === conversationId || runtime.saveChains.has(conversationId);
     const cachedOnly = hasTask();
     runtime.desk?.onConversationChanged(cached, conversationId);
     if (conversation?.source !== 'rikkahub') runtime.rikkahubAttachments.delete(conversationId);
     if (!runtime.histories.has(conversationId)) runtime.histories.set(conversationId, cached);
     renderMessages(conversationId);
+    // Animate the viewport once per switch, never each streaming text patch.
+    if (switchingRoom && !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      ui.scroller?.animate?.(
+        [{ opacity: .6, translate: '0 7px' }, { opacity: 1, translate: '0 0' }],
+        { duration: 155, easing: 'ease-out' },
+      );
+    }
     try {
       const [data, attachments] = await Promise.all([
         cachedOnly ? Promise.resolve({ history: cached }) : requestJson(`${API.history}?conversation_id=${encodeURIComponent(conversationId)}`),
@@ -152,6 +159,8 @@ export function createChatConversations({
         // Optional heart index does not block history or model input.
       });
       void voice?.load(conversationId);
+      setComposerReady(true);
+      if(runtime.historyConflicts?.has(conversationId))setStatus('有旧的未确认保存记录，可选择恢复未发送文字。','error');
       runtime.memory?.onConversationChanged(conversationId)?.catch((error) => console.warn('[memory:conversation]', error));
       runtime.desk?.onConversationChanged(runtime.histories.get(conversationId) || {}, conversationId);
       dogtalk?.mountComposer(ui.dogtalk, {
@@ -173,13 +182,9 @@ export function createChatConversations({
     runtime.histories.set(conversationId, snapshot);
     const initialRevision=snapshot.history_revision||null;
     const previous=runtime.saveChains.get(conversationId);
-    let ticket=null, journalError=null;
-    if(initialRevision&&runtime.historyRecovery){try{ticket=runtime.historyRecovery.stage(conversationId,snapshot);}catch(error){journalError=error;}}
     const conflictError=()=>Object.assign(new Error('历史版本冲突；本地未保存记录仍在当前页面，请先复制保留。'),{type:'history_changed',status:409});
     const next=(previous?(initialRevision?previous:previous.catch(()=>undefined)):Promise.resolve()).then(async prior=>{
       if(runtime.deletedIds.has(conversationId))return;
-      if(journalError)throw Object.assign(new Error('这台设备无法暂存聊天，本次没有提交保存，请先下载聊天备份。'),{type:'history_recovery_unavailable',status:507});
-      if(runtime.historyConflicts?.has(conversationId))throw conflictError();
       if(initialRevision&&prior?.revision&&initialRevision!==prior.revision&&initialRevision!==prior.lineage)throw conflictError();
       const baseRevision=initialRevision?(prior?.revision||initialRevision):null;
       const body={...snapshot};delete body.history_revision;delete body.history_capacity;
@@ -192,15 +197,27 @@ export function createChatConversations({
       const current=runtime.histories.get(conversationId);
       if(saved.history&&current===snapshot)setHistory(conversationId,saved.history);
       else if(revision&&current?.history_revision===baseRevision){current.history_revision=revision;if(saved.history_capacity)current.history_capacity=saved.history_capacity;}
-      if(ticket&&revision){try{runtime.historyRecovery.confirm(conversationId,ticket);}catch{runtime.historyConflicts?.set(conversationId,{durable:true});if(runtime.currentId===conversationId)setComposerReady(false,'暂存记录尚未清理，请检查聊天备份。');}}
       if(runtime.currentId===conversationId)setStatus('');
       return {revision,lineage:prior?.lineage||initialRevision};
     }).catch(async error=>{
       if(initialRevision){
-        runtime.historyConflicts?.set(conversationId,{durable:!!ticket,capacityMessage:error.type==='history_capacity'?error.message:null});
-        if(runtime.currentId===conversationId&&!runtime.deletedIds.has(conversationId)){
-          setComposerReady(false,'存在尚未保存的冲突记录，请先复制保留。');
-          setStatus(ticket?'聊天可能没有保存成功，已在这台设备上暂存，请先下载聊天备份。':'聊天可能没有保存成功，暂存也未能确认。请先下载聊天备份，不要关闭或刷新页面。','error');
+        // Only the tail of a failed save chain may read back. Dependent
+        // snapshots are rejected, not replayed on a different revision.
+        if(runtime.saveChains.get(conversationId)===next&&!runtime.deletedIds.has(conversationId)){
+          const unsaved=runtime.histories.get(conversationId)||snapshot;
+          const prior=runtime.historyConflicts?.get(conversationId);
+          runtime.historyConflicts?.set(conversationId,{...prior,snapshot:unsaved,capacityMessage:error.type==='history_capacity'?error.message:null});
+          let readable=false;
+          try{
+            const fresh=await requestJson(`${API.history}?conversation_id=${encodeURIComponent(conversationId)}`);
+            if(!fresh.history||!Array.isArray(fresh.history.turns))throw Error('history_missing');
+            setHistory(conversationId,fresh.history);readable=true;
+          }catch{}
+          if(runtime.currentId===conversationId){
+            if(readable)renderMessages(conversationId);
+            setComposerReady(readable,readable?'':'聊天记录未能重新载入，请刷新后重试');
+            setStatus('聊天保存未确认；未发送输入仍可重试。','error');
+          }
         }
       }else if(runtime.currentId===conversationId&&!runtime.deletedIds.has(conversationId)){
         if(!initialRevision&&['image_pending','image_history_changed','history_changed','wake_history_changed'].includes(error.type))try{const fresh=await requestJson(`${API.history}?conversation_id=${encodeURIComponent(conversationId)}`);setHistory(conversationId,fresh.history);renderMessages(conversationId);}catch{}
@@ -250,8 +267,7 @@ export function createChatConversations({
   }
 
   async function deleteConversation(conversationId) {
-    if(runtime.historyConflicts?.has(conversationId)||(runtime.historyRecovery?.list(conversationId)||[]).length){toast('这个窗口还有可能未保存的聊天，请先下载备份并处理恢复提示。');return;}
-    if (runtime.generation?.conversationId === conversationId || runtime.pendingComposerSend === conversationId || runtime.finalizingConversationId === conversationId) {
+    if (runtime.generation?.conversationId === conversationId || runtime.pendingComposerSend === conversationId || runtime.finalizingConversationId === conversationId || runtime.saveChains.has(conversationId)) {
       toast('这个窗口仍有未结束的生成任务，请先停止或等待完成。'); return;
     }
     runtime.deletedIds.add(conversationId);
@@ -265,6 +281,7 @@ export function createChatConversations({
     }
     runtime.conversations = runtime.conversations.filter((item) => item.id !== conversationId);
     runtime.composerDrafts?.remove(conversationId);
+    try { runtime.historyRecovery?.removeConversation(conversationId); } catch { toast('窗口已删除，但本机旧暂存清理失败。'); }
     runtime.histories.delete(conversationId);
     runtime.historyConflicts?.delete(conversationId);
     runtime.searchPreview?.delete(conversationId);

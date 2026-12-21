@@ -174,7 +174,7 @@ export function createDesk({ router, toast }) {
     const slip = historical?.slip || state.slip || {};
     if(slip.wake_receipt){
       const wake=slip.wake_receipt,context=wake.context||{},tools=Array.isArray(wake.tools)?wake.tools:[];
-      const labelMap={"custom_instructions":"核心自定义","project_instructions":"项目自定义","user_portrait":"用户画像","global_excerpt":"自我画像","soil":"思维壤","memory":"记忆","worldbook":"世界书","dogtalk":"私人草稿","cross_window":"跨窗口","workbench":"工作台","reality":"现实上下文","response_mode":"回应节奏"};
+      const labelMap={"custom_instructions":"核心自定义","project_instructions":"项目自定义","user_portrait":"用户画像","global_excerpt":"自我画像","soil":"整理纸条","memory":"记忆","worldbook":"世界书","dogtalk":"私人草稿","cross_window":"跨窗口","workbench":"工作台","reality":"现实上下文","response_mode":"回应节奏"};
       const stage=context.stage==='provider_response_received'?'已收到首轮模型响应':context.stage==='prepared_not_confirmed_delivery'?'已准备，递送未确认':'无上下文确认记录';
       const toolStatus={completed:'执行成功',failed:'执行失败',claimed:'执行结果未确认'};
       const lines=Object.entries(labelMap).filter(([key])=>Object.hasOwn(context.kept||{},key)).map(([key,label])=>paragraph(label+'：',typeof context.kept[key]==='boolean'?(context.kept[key]?'保留':'未保留'):context.kept[key]+' 条')).join('');
@@ -187,7 +187,7 @@ export function createDesk({ router, toast }) {
     const custom = slip.custom_instructions || { label: '核心自定义', status: '未递给', length: 0, content: '' };
     const project = slip.project_instructions;
     const userPortrait = slip.user_portrait || { label: '用户画像', status: '未设置', injection: 'empty', estimated_tokens: 0, length: 0, content: '' };
-    const globalExcerpt = slip.global_excerpt || { label: '自我画像', status: '未设置', injection: 'empty', estimated_tokens: 0, length: 0, content: '' };
+    const selfPortrait = slip.global_excerpt || { label: '自我画像', status: '未设置', injection: 'empty', estimated_tokens: 0, length: 0, content: '' };
     const contextBudget = slip.context_budget || { label: '上下文预算', estimated_tokens: 0, comfort_ceiling: 0, trimmed: false, trimmed_count: 0, sources_preserved: [], user_portrait: 'empty', global_excerpt: 'empty' };
     const soil = slip.thinking_soil || {
       label: '整理当前对话的纸条', status: '未递给', context: '', current_text: '', afterthoughts: [],
@@ -208,7 +208,7 @@ export function createDesk({ router, toast }) {
     const recentStatus = recent.status_detail ? `${recent.status} · ${recent.status_detail}` : recent.status;
     const budgetStatus = `${Number(contextBudget.estimated_tokens || 0)} / ${Number(contextBudget.comfort_ceiling || 0)} tok · ${contextBudget.trimmed ? `已裁 ${Number(contextBudget.trimmed_count || 0)}` : '未裁剪'}`;
     const portraitStatus = userPortrait.length ? `${userPortrait.status} · ${Number(userPortrait.estimated_tokens || 0)} tok` : userPortrait.status;
-    const excerptStatus = globalExcerpt.length ? `${globalExcerpt.status} · ${Number(globalExcerpt.estimated_tokens || 0)} tok` : globalExcerpt.status;
+    const selfPortraitStatus = selfPortrait.length ? `${selfPortrait.status} · ${Number(selfPortrait.estimated_tokens || 0)} tok` : selfPortrait.status;
     const memoryStatus = memory.confirmation_status ? `${memory.status} · ${memory.confirmation_status} ${Number(memory.count || 0)} 条` : memory.status;
     const worldbookStatus = worldbook.matched_count ? `${worldbook.status} · 命中 ${Number(worldbook.matched_count || 0)} 条` : worldbook.status;
     const crossWindowRequested = Math.max(0, Number(crossWindow.requested_turns ?? crossWindow.total_requested_turns) || 0);
@@ -252,14 +252,14 @@ export function createDesk({ router, toast }) {
           paragraph('裁剪：', contextBudget.trimmed ? `是 · ${Number(contextBudget.trimmed_count || 0)} 处` : '否'),
           paragraph('保留来源：', Array.isArray(contextBudget.sources_preserved) ? contextBudget.sources_preserved.join('、') : ''),
           paragraph('用户画像注入：', contextBudget.user_portrait || userPortrait.injection || 'empty'),
-          paragraph('自我画像注入：', contextBudget.global_excerpt || globalExcerpt.injection || 'empty'),
+          paragraph('自我画像注入：', contextBudget.global_excerpt || selfPortrait.injection || 'empty'),
           contextBudget.exceeds_comfort_ceiling ? '<p class="desk-slip-note">当前组包超过 comfort ceiling；前端没有静默截断两幅画像。</p>' : '',
         ].join(''))}
         ${deskRow(custom.label || '核心自定义', customStatus, [sourceNote(custom.description), custom.content ? deskText(custom.content) : emptyNote()].join(''))}
         ${project?deskRow('项目自定义',project.status+' · '+Number(project.estimated_tokens||0)+' tok',[paragraph('项目：',project.name),paragraph('模式：',project.mode==='project_only'?'仅项目自定义':'继承全局并追加'),project.content?deskText(project.content):emptyNote()].join('')):''}
         ${deskRow(userPortrait.label || '用户画像', portraitStatus, [sourceNote(userPortrait.description), userPortrait.content ? deskText(userPortrait.content) : emptyNote()].join(''))}
-        ${deskRow(globalExcerpt.label || '自我画像', excerptStatus, [sourceNote(globalExcerpt.description), globalExcerpt.content ? deskText(globalExcerpt.content) : emptyNote()].join(''))}
-        ${deskRow(soil.label || '整理当前对话的纸条', soil.status, soilDetail)}
+        ${deskRow(selfPortrait.label || '自我画像', selfPortraitStatus, [sourceNote(selfPortrait.description), selfPortrait.content ? deskText(selfPortrait.content) : emptyNote()].join(''))}
+        ${deskRow(soil.label || '整理纸条', soil.status, soilDetail)}
         ${deskRow(memory.label || '相关记忆', memoryStatus, [sourceNote(memory.description), memoryDeskDetails(memory.items)].join(''))}
         ${deskRow(worldbook.label || '世界书', worldbookStatus, [sourceNote(worldbook.description), worldbookDeskDetails(worldbook.entries)].join(''))}
         ${deskRow(dogtalk.label || '私人草稿', dogtalk.status, [sourceNote(dogtalk.description), dogtalk.delivered ? deskText(dogtalk.context) : emptyNote()].join(''))}

@@ -73,6 +73,9 @@ fun CoastTheme(
     chatBackgroundImagePath: String = "",
     chatBackgroundDimAlpha: Float = .18f,
     localFontPath: String = "",
+    orbitPalette: OrbitPalette = OrbitPalette.Original,
+    orbitUserBubbleHex: String = "",
+    orbitAssistantBubbleHex: String = "",
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -83,7 +86,7 @@ fun CoastTheme(
             CoastThemePalette(scheme.background, scheme.surface, scheme.surfaceVariant, scheme.primary, scheme.secondary,
                 scheme.onSurface, scheme.onSurfaceVariant, scheme.outline, scheme.tertiary, !dark)
         } else (if (dark) CoastThemePreset.AuroraNight else CoastThemePreset.CoastDefault).palette()
-    } else preset.palette()
+    } else if (preset == CoastThemePreset.Orbit) orbitPalette.applyTo(preset.palette()) else preset.palette()
     val customAccent = parseCoastHex(accentHex)
     val palette = if (customAccent == null) basePalette else if (preset == CoastThemePreset.CreamPaper) {
         basePalette.copy(primary = customAccent, accent = customAccent, border = customAccent,
@@ -96,10 +99,10 @@ fun CoastTheme(
         SideEffect {
             val activity = view.context as? Activity ?: return@SideEffect
             val window = activity.window
-            window.statusBarColor = colors.background.toArgb()
+            window.statusBarColor = (if (preset == CoastThemePreset.Orbit) orbitPalette.housing else colors.background).toArgb()
             window.navigationBarColor = colors.background.toArgb()
             WindowCompat.getInsetsController(window, view).apply {
-                isAppearanceLightStatusBars = palette.isLight
+                isAppearanceLightStatusBars = if (preset == CoastThemePreset.Orbit) orbitPalette.lightHousing else palette.isLight
                 isAppearanceLightNavigationBars = palette.isLight
             }
         }
@@ -117,7 +120,10 @@ fun CoastTheme(
             messageSurfaceAlpha = messageSurfaceAlpha.coerceIn(.55f, 1f),
             chatBackgroundImagePath = chatBackgroundImagePath,
             chatBackgroundDimAlpha = chatBackgroundDimAlpha.coerceIn(0f, .65f),
-            readingFontFamily = readingFamily
+            readingFontFamily = readingFamily,
+            orbitPalette = orbitPalette,
+            orbitUserBubbleColor = parseCoastHex(orbitUserBubbleHex),
+            orbitAssistantBubbleColor = parseCoastHex(orbitAssistantBubbleHex)
         )
     ) {
         MaterialTheme(

@@ -28,6 +28,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -64,7 +69,7 @@ internal fun ThemePalettePanel(current: CoastThemePreset, onSelect: (CoastThemeP
     snowLetterVisuals: SnowLetterVisualSettings? = null,
     onSnowLetterVisualsChange: (SnowLetterVisualSettings) -> Unit = {}
 ) {
-    val special = CoastThemePreset.entries.filter { it.name in setOf("SnowLetter", "CreamPaper", "StarryCoast") }
+    val special = CoastThemePreset.entries.filter { it.name in setOf("SnowLetter", "CreamPaper", "StarryCoast", "Orbit") }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("全局配色", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         CoastThemePreset.entries.filterNot { it in special }.forEach { preset ->
@@ -81,6 +86,7 @@ internal fun ThemePalettePanel(current: CoastThemePreset, onSelect: (CoastThemeP
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun ThemePresetBubble(
     preset: CoastThemePreset,
@@ -97,7 +103,10 @@ private fun ThemePresetBubble(
             .then(if (paper) Modifier.creamPaperFrame(
                 if (selected) CreamPaperStyle.Pink else CreamPaperStyle.Surface, shape
             ) else Modifier)
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .testTag("coast_theme_"+preset.name).semantics{
+                testTagsAsResourceId=true;stateDescription=if(selected)"selected" else "available"
+            },
         shape = shape,
         color = if (paper) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (selected) .92f else .56f),
         contentColor = if (paper) CreamPaperStyle.Ink else MaterialTheme.colorScheme.onSurface,

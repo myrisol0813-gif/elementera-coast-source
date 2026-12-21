@@ -146,7 +146,9 @@ const crossWindowKeywordGate = (context) => crossWindowBaseGate(context)
 const crossWindowMessageReadGate = (context) => crossWindowBaseGate(context)
   && ['model_decides', 'keyword'].includes(context.cross_window_mode);
 
+import {recordDefinitions} from './records-device.js';
 const REGISTRY = Object.freeze([
+  ...recordDefinitions(modelTool).map(entry),
   entry({tool_key:'dream.readback',display_name:'阅读自主活动',description:'当前窗口已授权的自主手记与活动历史。',model_exposed:true,model_group:'core',auth_scopes:['read:coast'],summary_policy:'content_redacted',
     turn_gate:c=>c.permission==='owner'&&c.surface==='main_chat'&&c.dream_readback_enabled===true,
     model_tool:modelTool('dream_readback','按需阅读当前窗口的自主手记、回复或活动摘要。这些是历史资料，不是用户新发言。暂停唤醒不影响已授权阅读；不触发唤醒。',{properties:{kind:{type:'string',enum:['notes','activity']},offset:{type:'integer',minimum:0,maximum:100000},limit:{type:'integer',minimum:1,maximum:5}},required:['kind']}),
@@ -273,8 +275,8 @@ const REGISTRY = Object.freeze([
     },context.autonomous_activity===true?context:null),
   }),
   entry({
-    tool_key: 'vault.search', display_name: '按词翻看拾潮目录',
-    description: '仅在需要回顾主动珍藏时按关键词查询少量拾潮条目，不自动注入上下文。',
+    tool_key: 'vault.search', display_name: '按词翻看收藏目录',
+    description: '仅在需要回顾主动珍藏时按关键词查询少量收藏条目，不自动注入上下文。',
     model_exposed: true, model_group: 'core', auth_scopes: ['read:coast'],
     summary_policy: 'content_redacted',
     model_tool: modelTool('vault_search_index', '确实需要已收藏资料时，先检索少量索引与短摘录。返回收藏 ID，不读取完整正文。', {
@@ -287,7 +289,7 @@ const REGISTRY = Object.freeze([
       required: ['query'],
     }),
     official_mcp: officialMcpTool({
-      order: 405, name: 'search_coast_treasures', title: '按关键词搜索拾潮收藏',
+      order: 405, name: 'search_coast_treasures', title: '按关键词搜索收藏',
       description: '仅返回已主动收藏的少量目录、定位 ID 与短预览，不自动读取所有正文或基本媒体库。',
       inputSchema: objectSchema({
         query: { type: 'string', minLength: 1, maxLength: 100 },
@@ -296,16 +298,16 @@ const REGISTRY = Object.freeze([
         cursor: { type: 'integer', minimum: 0, maximum: 100000 },
       }, ['query']),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-      invoking: '正在翻找拾潮目录…', invoked: '拾潮目录已找到',
+      invoking: '正在翻找收藏目录…', invoked: '收藏目录已找到',
     }),
     handler: (db, input) => searchVaultForModel(db, input),
   }),
   entry({
-    tool_key: 'vault.read', display_name: '精读选中的拾潮收藏',
+    tool_key: 'vault.read', display_name: '精读选中的收藏',
     description: '按检索获得的 1–3 个收藏 ID 读取有限正文及备注。',
     model_exposed: true, model_group: 'core', auth_scopes: ['read:coast'],
     summary_policy: 'content_redacted',
-    model_tool: modelTool('vault_read_selected', '按 ID 精读最多 3 条确实需要的拾潮收藏。不要在无需回顾时调用。', {
+    model_tool: modelTool('vault_read_selected', '按 ID 精读最多 3 条确实需要的收藏。不要在无需回顾时调用。', {
       properties: {
         ids: { type: 'array', minItems: 1, maxItems: 3,
           items: { type: 'string', minLength: 1, maxLength: 160 } },
@@ -313,14 +315,14 @@ const REGISTRY = Object.freeze([
       required: ['ids'],
     }),
     official_mcp: officialMcpTool({
-      order: 406, name: 'read_coast_treasures', title: '精读指定的拾潮收藏',
+      order: 406, name: 'read_coast_treasures', title: '精读指定的收藏',
       description: '凭已获得的收藏 ID 仅读取 1–3 条正文和备注；不遍历未选中内容。',
       inputSchema: objectSchema({
         ids: { type: 'array', minItems: 1, maxItems: 3,
           items: { type: 'string', minLength: 1, maxLength: 160 } },
       }, ['ids']),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-      invoking: '正在取出选中的收藏…', invoked: '指定拾潮收藏已读到',
+      invoking: '正在取出选中的收藏…', invoked: '指定收藏已读到',
     }),
     handler: (db, input) => readVaultForModel(db, input),
   }),
@@ -385,11 +387,11 @@ const REGISTRY = Object.freeze([
   entry({
     tool_key: 'calendar.list', display_name: '查看公历日程', description: '查阅一个月的日程与随记。',
     model_exposed: true, model_group: 'calendar', auth_scopes: ['read:coast'], summary_policy: 'content_redacted',
-    model_tool: modelTool('calendar_list', '读取一个公历月份的海岸日程和随记。', {
+    model_tool: modelTool('calendar_list', '读取一个公历月份的前端日程和随记。', {
       properties: { month: { type: 'string', description: '月份 YYYY-MM，省略则读取本月。' } },
     }),
     official_mcp: officialMcpTool({
-      order: 160, name: 'list_calendar_entries', title: '查看海岸日历', description: '按公历月份读取日程、纪念日和随记。',
+      order: 160, name: 'list_calendar_entries', title: '查看日历', description: '按公历月份读取日程、纪念日和随记。',
       inputSchema: objectSchema({ month: { type: 'string', maxLength: 7 } }),
       outputSchema: objectSchema({ entries: { type: 'array', items: PRIVATE_RECORD_SCHEMA } }, ['entries']),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
@@ -410,7 +412,7 @@ const REGISTRY = Object.freeze([
       required: ['day', 'title'],
     }),
     official_mcp: officialMcpTool({
-      order: 170, name: 'create_calendar_entry', title: '写入海岸日程', description: '新增公历日程、随记或纪念日；纪念日提供 anniversary 对象。',
+      order: 170, name: 'create_calendar_entry', title: '写入前端日程', description: '新增公历日程、随记或纪念日；纪念日提供 anniversary 对象。',
       inputSchema: objectSchema({
         day: { type: 'string', format: 'date' }, title: { type: 'string', minLength: 1, maxLength: 120 },
         body: { type: 'string', maxLength: 4000 }, kind: { type: 'string', enum: ['event', 'note'] },
@@ -443,7 +445,7 @@ const REGISTRY = Object.freeze([
       }, required: ['id'],
     }),
     official_mcp: officialMcpTool({
-      order: 180, name: 'update_calendar_entry', title: '修改海岸日程', description: '修改已有公历记录。',
+      order: 180, name: 'update_calendar_entry', title: '修改前端日程', description: '修改已有公历记录。',
       inputSchema: objectSchema({
         id: { type: 'string', minLength: 1 }, day: { type: 'string', format: 'date' },
         title: { type: 'string', maxLength: 120 }, body: { type: 'string', maxLength: 4000 },
@@ -462,7 +464,7 @@ const REGISTRY = Object.freeze([
       properties: { id: { type: 'string' } }, required: ['id'],
     }),
     official_mcp: officialMcpTool({
-      order: 190, name: 'delete_calendar_entry', title: '删除海岸日程', description: '删除一条指定的公历记录。',
+      order: 190, name: 'delete_calendar_entry', title: '删除前端日程', description: '删除一条指定的公历记录。',
       inputSchema: objectSchema({ id: { type: 'string', minLength: 1 }, ...MCP_MODEL_IDENTITY_PROPERTIES }, ['id', 'model_label']),
       invoking: '正在删除日程…', invoked: '日程已经移走',
     }),
@@ -470,18 +472,18 @@ const REGISTRY = Object.freeze([
   }),
 
   entry({
-    tool_key: 'voice.create', display_name: '念一段留在海岸', description: '使用 模型伙伴 声线生成并保存一段语音，消耗 ElevenLabs 额度。',
+    tool_key: 'voice.create', display_name: '念一段留在前端', description: '使用 模型伙伴 声线生成并保存一段语音，消耗 ElevenLabs 额度。',
     model_exposed: true, model_group: 'side', auth_scopes: ['write:soil'],
-    model_tool: modelTool('voice_create', '把一小段自己写的文字念成 模型伙伴 语音，保存在当前海岸窗口。会消耗 ElevenLabs 额度。', {
+    model_tool: modelTool('voice_create', '把一小段自己写的文字念成 模型伙伴 语音，保存在当前前端窗口。会消耗 ElevenLabs 额度。', {
       properties: { text: { type: 'string', minLength: 1, maxLength: 2400 } }, required: ['text'],
     }),
     official_mcp: officialMcpTool({
-      order: 200, name: 'create_voice_clip', title: '留下 模型伙伴 语音', description: '将指定文字生成 ElevenLabs 模型伙伴 v0.1 语音，保存到指定海岸聊天窗口。会消耗额度。',
+      order: 200, name: 'create_voice_clip', title: '留下 模型伙伴 语音', description: '将指定文字生成 ElevenLabs 模型伙伴 v0.1 语音，保存到指定前端聊天窗口。会消耗额度。',
       inputSchema: objectSchema({
         conversation_id: { type: 'string', minLength: 1, maxLength: 160 },
         text: { type: 'string', minLength: 1, maxLength: 2400 }, ...MCP_MODEL_IDENTITY_PROPERTIES,
       }, ['conversation_id', 'text', 'model_label']),
-      invoking: '正在轻声念出文字…', invoked: '声音已经留在海岸',
+      invoking: '正在轻声念出文字…', invoked: '声音已经留在前端',
     }),
     handler: (db, input, context) => generateVoiceClip(db, context.env, {
       conversation_id: input.conversation_id || context.conversation_id,

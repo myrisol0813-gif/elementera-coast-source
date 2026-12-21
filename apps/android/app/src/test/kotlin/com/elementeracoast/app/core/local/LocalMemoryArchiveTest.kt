@@ -23,7 +23,13 @@ class LocalMemoryArchiveTest {
             val local=LocalMemoryStore(target)
             val selected=setOf("memory_entries")
             ArchiveV2Local.restore(manifest,stage,selected,app,target,true)
-            ids.take(12).forEach(local::delete)
+            val deleted = ids.take(12).toSet()
+            val old = local.snapshot()
+            // These are pre-upgrade tombstones, not new deletions.
+            local.write(old.copy(entries=old.entries.map { row ->
+                if(row.getValue("id").jsonPrimitive.content in deleted)
+                    JsonObject(row + ("deleted_at" to JsonPrimitive(1700000000000L))) else row
+            }))
             val before=local.snapshot()
             val preview=ArchiveV2Local.restore(manifest,stage,selected,app,target,false).counts.getValue("memory_entries")
             assertEquals(0,preview.ready)
@@ -94,6 +100,7 @@ class LocalMemoryArchiveTest {
             assertEquals("confirmed",restored.snapshot().pockets.single()["status"]!!.jsonPrimitive.content)
             restored.delete(seed.id)
             assertTrue(restored.entries("seed").isEmpty())
+            assertFalse(restored.snapshot().entries.any{it.getValue("id").jsonPrimitive.content==seed.id})
         }finally{root.deleteRecursively()}
     }
 }

@@ -97,7 +97,7 @@ export function createChatActions({
   async function handleAction(name, target) {
     const conversationId = target.dataset.id;
     if(name==='recovery-export'||name==='recovery-resume')return recoverHistory?.(name);
-    if(runtime.historyConflicts?.has(runtime.currentId)&&['composer-primary','generate-image','edit-user','delete-user','delete-assistant','regenerate','switch-variant','like','favorite'].includes(name))return toast('请先处理聊天保存提示，再继续聊天。');
+    if(!runtime.composerReady&&['generate-image','edit-user','delete-user','delete-assistant','regenerate','switch-variant','like'].includes(name))return toast('聊天记录尚未载入，请刷新后重试。');
     if (name.startsWith('project-')) return projectAction?.(name,target);
     if (name.startsWith('partition-')) return partitionAction?.(name, target);
     if (name.startsWith('window-')) return windowSettings?.handleAction?.(name, target);
@@ -167,8 +167,9 @@ export function createChatActions({
       setHistory(runtime.currentId, edited.state);
       renderMessages();
       const conversation = runtime.conversations.find((item) => item.id === runtime.currentId);
-      if (conversation?.room_type === 'lighthouse') return saveHistory(runtime.currentId, edited.state).catch(() => undefined);
-      return generate(runtime.currentId, turnId);
+      const id=runtime.currentId;
+      try{await saveHistory(id,edited.state);}catch{return;}
+      if(conversation?.room_type!=='lighthouse')return generate(id,turnId);
     }
     if (name === 'delete-user') {
       const previous=currentHistory();

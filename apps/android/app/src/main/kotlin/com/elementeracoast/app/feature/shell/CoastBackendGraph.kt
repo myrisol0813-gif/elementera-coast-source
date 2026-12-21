@@ -51,7 +51,7 @@ data class CoastBackendGraph(
     val crossWindow: CrossWindowRepository,
     val archive: GlobalArchiveRepository,
     val officialChat: ChatRepository? = null,
-    val dreamApi: CoastApiClient? = null
+    val dreamApi: CoastApiClient? = null,
 ) {
     companion object {
         fun production(
@@ -75,7 +75,7 @@ data class CoastBackendGraph(
             val localSoil=if(config.localTransport!=null)LocalSoilOrganizer(persistence,LocalProviderStore(context),chatGptPlan)else null
             return CoastBackendGraph(
                 auth = DefaultAuthRepository(authStore, api),
-                conversations = DefaultConversationRepository(api, cache, titleRemote),
+                conversations = DefaultConversationRepository(api, cache, titleRemote,localAuthority=config.localTransport!=null),
                 profile = DefaultProfileRepository(api, cache),
                 chat = if (config.localTransport != null) LocalDirectChatRepository(chatRepository, LocalProviderStore(context), LocalKnowledgeStore(persistence,com.elementeracoast.app.core.local.LocalIndependentWeb(context.applicationContext),com.elementeracoast.app.core.local.LocalVoiceProvider(context.applicationContext)),sequenceStore=persistence,
                     planInference=chatGptPlan?.let{com.elementeracoast.app.feature.chatgpt.ChatGptNativeInference(it,api)},

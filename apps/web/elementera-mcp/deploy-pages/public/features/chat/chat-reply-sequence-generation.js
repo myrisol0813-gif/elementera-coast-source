@@ -8,7 +8,7 @@ import { localDateKey, localDateTimeKey } from './chat-local-time.js';
 const CONNECTING_TEXT = '正在连接当前模型……';
 
 export function createReplySequenceGenerator({runtime,toast,dogtalk,setHistory,composerState,renderMessages,patchAssistantStreamingText,saveHistory,voice,chatRequestContext,patchGeneratedVariant,autoTitle}){
-  async function generateSequence(conversationId,turnId,original,{dogtalkSubmission,crossWindowSubmission}){
+  async function generateSequence(conversationId,turnId,original,{dogtalkSubmission,crossWindowSubmission,reality,humanSaved}){
     const turn=original.turns.find(t=>t.id===turnId);
     if(!turn)return false;
     const branch=activeBranch(turn),userId=branch.user?.id;
@@ -23,13 +23,14 @@ export function createReplySequenceGenerator({runtime,toast,dogtalk,setHistory,c
     let canonical=original,pending=null,started=false,ended=null,committed=0,partial='',lastModel=modelId;
     try{
       // Persist the human message before the server can acquire a run.
-      await saveHistory(conversationId,original);
+      if(!humanSaved)await saveHistory(conversationId,original);
       canonical=runtime.histories.get(conversationId)||original;
       if(controller.signal.aborted)return true;
-      const payload={conversation_id:conversationId,source_turn_id:turnId,user_variant_id:userId,sequence_id:sequenceId,
+      const payload={...(reality?{reality_context:reality}:{}),conversation_id:conversationId,source_turn_id:turnId,user_variant_id:userId,sequence_id:sequenceId,
         model:modelId,settings:requestContext.settings,budget:cfg,local_date:localDateKey(),local_datetime:localDateTimeKey(),
         recent_entry_ids:requestContext.recentEntryIds,...(runtime.profile.current_image_model?{image_tool_enabled:true,image_model_id:runtime.profile.current_image_model}:{}),...(crossWindowSubmission?{cross_window:crossWindowSubmission}:{}),...(dogtalkSubmission?{dogtalk:dogtalkSubmission}:{})};
       await requestChatStream(payload,{endpoint:API.replySequence,signal:controller.signal,onEvent:item=>{
+        controller.signal.throwIfAborted();
         const data=item.data||{};
         if(runtime.deletedIds.has(conversationId)){controller.abort();return;}
         if(ended)throw Error('unexpected_reply_sequence_event');
@@ -74,8 +75,8 @@ export function createReplySequenceGenerator({runtime,toast,dogtalk,setHistory,c
       if(!runtime.deletedIds.has(conversationId)){
         // The server may have committed after the last visible SSE event.
         // Never save a local placeholder or replay an uncertain paid request.
-        try{const fresh=await requestJson(`${API.history}?conversation_id=${encodeURIComponent(conversationId)}`);canonical=setHistory(conversationId,fresh.history);}
-        catch{setHistory(conversationId,canonical);}
+        try{const fresh=await requestJson(`${API.history}?conversation_id=${encodeURIComponent(conversationId)}`);if(!runtime.deletedIds.has(conversationId)&&runtime.generation===task)canonical=setHistory(conversationId,fresh.history);}
+        catch{if(!runtime.deletedIds.has(conversationId)&&runtime.generation===task)setHistory(conversationId,canonical);}
         if(error.name!=='AbortError')toast(`连续回复未确认完成：${error.message}；不会自动重试。`);
       }
     }finally{
@@ -96,10 +97,10 @@ export function createReplySequenceGenerator({runtime,toast,dogtalk,setHistory,c
     if(ended&&committed){
       try{
         const organized=await runtime.memory?.onReplyCompleted(conversationId,{modelId:lastModel,sequenceId});
-        if(organized?.ok===false)toast('回复组已保存；思维壤整理未确认，保留原纸条。');
+        if(organized?.ok===false)toast('回复组已保存；整理纸条整理未确认，保留原纸条。');
         dogtalk?.resetCrossWindow?.({room_scope:'conversation',conversation_id:conversationId});
         autoTitle(conversationId,canonical,turnId).catch(()=>undefined);
-      }catch(error){console.warn('[memory:reply-sequence]',error);toast('回复组已保存；思维壤整理未确认。');}
+      }catch(error){console.warn('[memory:reply-sequence]',error);toast('回复组已保存；整理纸条整理未确认。');}
       finally{runtime.finalizing=false;runtime.finalizingConversationId=null;composerState();}
     }
     return true;

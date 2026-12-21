@@ -77,13 +77,13 @@ fun TidalLibraryScreen(
     onSnackbar: (String) -> Unit,
     importRequest: Int = 0,
     onShelfChanged: (Boolean) -> Unit = {},
-    onReadingChromeChanged: (Boolean) -> Unit = {}
+    onReadingChromeChanged: (Boolean) -> Unit = {},initialBookId:String?=null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var page by remember { mutableStateOf(LibraryPage.Shelf) }
+    var page by remember { mutableStateOf(if(initialBookId.isNullOrBlank())LibraryPage.Shelf else LibraryPage.Notes) }
     var books by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
-    var bookId by remember { mutableStateOf("") }
+    var bookId by remember { mutableStateOf(initialBookId.orEmpty()) }
     var book by remember { mutableStateOf<JsonObject?>(null) }
     var notes by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var loadedNotesKey by remember { mutableStateOf("") }
@@ -360,7 +360,7 @@ fun TidalLibraryScreen(
             }
         }
         readError?.let { Text(it,color=MaterialTheme.colorScheme.error); TextButton(onClick={revision++}) { Text("重试读取") } }
-        if (loading) Text("正在翻阅海岸书房…",color=MaterialTheme.colorScheme.onSurfaceVariant)
+        if (loading) Text("正在翻阅前端书房…",color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
 
     if (writeNote) {

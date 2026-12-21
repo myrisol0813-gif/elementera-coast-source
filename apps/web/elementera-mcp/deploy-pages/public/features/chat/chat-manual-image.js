@@ -10,7 +10,7 @@ export function createManualImageSender({runtime,toast,currentHistory,setHistory
     const conversation=runtime.conversations.find(item=>item.id===id);
     if(!['main','radio'].includes(conversation?.room_type)){toast('当前窗口不支持生图。');return false;}
     const revision=runtime.composerDrafts?.write(id,text);
-    const appended=appendTurn(currentHistory(),prompt,{message_source:'xiaohan_web',display_author:'屋主'});
+    const appended=appendTurn(currentHistory(),prompt,{message_source:'owner_web',display_author:'屋主'});
     const turn=appended.turn;
     const messageId='assistant_image_'+crypto.randomUUID();
     runtime.finalizing=true;runtime.finalizingConversationId=id;
@@ -42,15 +42,13 @@ export function createManualImageSender({runtime,toast,currentHistory,setHistory
   return sendImage;
 }
 
-/** Reserve the exact normal-chat variant before exposing the model image tool. */
-export async function prepareAutonomousImageTurn(runtime,conversationId,appended,payload,saveHistory){
+/** Advertise tools without persisting an empty assistant reply. */
+export function prepareAutonomousImageTurn(runtime,original,appended,payload){
   const image=runtime.profile.current_image_model;
   const settings=appended.state.context_settings||{};
   if(!image&&!settings.sticker_send_enabled&&!settings.sticker_add_enabled)return;
-  appended.variant.finish_reason=image?'image_tool_ready':'sticker_tool_ready';
-  await saveHistory(conversationId,appended.state);
   if(image){payload.image_tool_enabled=true;payload.image_model_id=image;}
-  return runtime.histories.get(conversationId)||null;
+  return original||null;
 }
 export function imageToolSucceeded(data){
   return ['image_generate','sticker_send'].includes(data?.name)&&data?.result?.ok===true&&data.result.status==='saved'&&typeof data.result.attachment?.id==='string';

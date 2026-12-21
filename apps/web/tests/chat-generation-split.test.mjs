@@ -17,7 +17,7 @@ assert.doesNotMatch(generation, /function contextMessages\(/);
 assert.doesNotMatch(generation, /function chatRequestContext\(/);
 assert.doesNotMatch(generation, /item\.event === 'delta'/);
 
-for (const name of ['chat-context.js', 'chat-request-context.js', 'chat-stream-flow.js', 'chat-local-time.js', 'chat-title-landing.js', 'chat-reply-sequence-generation.js']) {
+for (const name of ['chat-cross-window-errors.js', 'chat-context.js', 'chat-request-context.js', 'chat-stream-flow.js', 'chat-local-time.js', 'chat-title-landing.js', 'chat-reply-sequence-generation.js']) {
   const source = await read(`${base}${name}`);
   assert.ok(source.trim(), `${name} must exist`);
   assert.ok(worker.includes(`/public/features/chat/${name}`), `${name} must be precached`);

@@ -26,6 +26,7 @@ for (const access of ownerAccess) {
   assert.equal(access.soil, 'conversation');
   assert.equal(access.memory, 'conversation_and_global');
   assert.deepEqual(access.modelVisibleTools, [
+    'records.read', 'records.control', 'records.review',
     'web.independent_search', 'web.independent_read',
     'daily.create_moment', 'daily.create_diary', 'daily.moment_comment', 'daily.moment_like',
     'dogtalk.read', 'vault.search', 'vault.read', 'memory.search', 'memory.write_candidate', 'memory.global_excerpt_propose', 'memory.user_portrait_propose',
@@ -34,7 +35,7 @@ for (const access of ownerAccess) {
     'library.books', 'library.read', 'library.notes', 'library.write', 'voice.create',
     ...(access.surface==='main_chat'?['dream.readback','daily.moments.list','daily.diaries.list','worldbook.list']:[]),
   ]);
-  assert.deepEqual(access.backendTools, ['web.independent_search', 'web.independent_read', 'daily.*', 'dogtalk.*', 'memory.*', 'cross_window.*', 'calendar.*', 'library.*', 'voice.create', 'vault.*', ...(access.surface==='main_chat'?['dream.readback','worldbook.list']:[])]);
+  assert.deepEqual(access.backendTools, ['records.*', 'web.independent_search', 'web.independent_read', 'daily.*', 'dogtalk.*', 'memory.*', 'cross_window.*', 'calendar.*', 'library.*', 'voice.create', 'vault.*', ...(access.surface==='main_chat'?['dream.readback','worldbook.list']:[])]);
 }
 for (const access of ownerAccess.slice(1)) {
   assert.deepEqual(access.backendTools, ownerAccess[0].backendTools.filter(k=>!['dream.readback','worldbook.list'].includes(k)), 'only main chat may read autonomous history');
