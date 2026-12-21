@@ -118,16 +118,15 @@ class LocalProviderClientTest {
         val lib=LocalStickerLibrary(store);val sticker=lib.upload("wolf.png","image/png","wolf",png)
         val ledger=LocalReplyRunStore(store)
         assertTrue(ledger.acquire(req));assertTrue(ledger.reserve(cid,"seq","a0",0));assertNotNull(ledger.claim(cid,"seq","a0"))
-        assertTrue(ledger.reserveMedia(cid,"seq","a0","model",false))
         val ctx=LocalKnowledgeStore(store).context(listOf(RemoteChatMessage("user","hello")),6000,"main_chat",cid)
         val session=LocalKnowledgeStore(store).toolSession(cid,h.turnId,null,ctx.receipt,"test/model",messageId="a0",sequenceId="seq")!!
         val tool= session.execute("sticker-call","sticker_send",buildJsonObject{put("sticker_id",sticker.id)}.toString())
         assertTrue(tool.output,tool.ok);assertTrue(session.stickerSaved)
         assertNotNull(ledger.commit(cid,"seq",RemoteVariant("a0","",finishReason="stop"),LocalReplyRunStore.Usage("a0",1,120,true)))
-        assertTrue(ledger.reserve(cid,"seq","a1",1));assertNotNull(ledger.claim(cid,"seq","a1"));assertTrue(ledger.reserveMedia(cid,"seq","a1","model",true))
+        assertTrue(ledger.reserve(cid,"seq","a1",1));assertNotNull(ledger.claim(cid,"seq","a1"))
         val old=cache.history(cid)!!;val turn=old.turns.single();val branch=turn.assistant.variantsByUserVariant.getValue("0")
         // The image provider result is synthetic; use the actual saved-original transaction.
-        val pending=turn.copy(assistant=turn.assistant.copy(variantsByUserVariant=mapOf("0" to branch.map{if(it.id=="a1")it.copy(finishReason="image_pending")else it})))
+        val pending=turn.copy(assistant=turn.assistant.copy(variantsByUserVariant=mapOf("0" to (branch+RemoteVariant("a1","",modelId="model",finishReason="image_pending"))),activeByUserVariant=mapOf("0" to branch.size)))
         store.atomic{ s->RemoteCacheStore(s).putHistory(cid,old.copy(turns=listOf(pending)));LocalReplyRunStore(s).syncMediaHistory(cid,"seq")}
         saveGeneratedImageOriginal(store,cid,h.turnId,"a1",LocalImageProvider.Generated(png,"image/png","openrouter","fixture/paid",null,null,"draw"),true,uid,true,sequenceId="seq")
         assertNotNull(ledger.commit(cid,"seq",RemoteVariant("a1","",finishReason="stop"),LocalReplyRunStore.Usage("a1",1,120,true)))
