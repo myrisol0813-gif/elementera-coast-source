@@ -210,11 +210,12 @@ streamScenarios.push({
 send('第一轮');
 await waitFor(() => document.querySelector('.assistant-text')?.textContent.includes('海'), 'first partial delta');
 assert.equal(document.querySelectorAll('.message.assistant').length, 1, 'partial deltas must stay in one assistant message');
-assert.equal(historyPutCount, 0, 'streaming must not write D1 per chunk or for the placeholder');
+assert.equal(historyPutCount, 1, 'only the human turn is persisted before streaming completes');
+assert.equal(activeAssistant(), undefined, 'no persisted assistant placeholder or partial chunk');
 assert.equal(titleCount, 0, 'auto title must wait for stream completion');
 assert.equal(soilCount, 0, 'thought soil must wait for stream completion');
 successGate.release();
-await waitFor(() => historyPutCount === 1 && titleCount === 1 && soilCount === 1, 'successful stream finalization');
+await waitFor(() => historyPutCount === 2 && titleCount === 1 && soilCount === 1, 'successful stream finalization');
 const successVariant = activeAssistant();
 assert.equal(successVariant.content, '海岸');
 assert.equal(serverHistory.turns.at(-1).assistant.variantsByUserVariant['0'].length, 1, 'stream deltas must not create assistant variants');
@@ -239,7 +240,7 @@ streamScenarios.push({
   },
 });
 send('第二轮');
-await waitFor(() => historyPutCount === modelOnlySaves + 1 && soilCount === modelOnlySoil + 1, 'stream without usage');
+await waitFor(() => historyPutCount === modelOnlySaves + 2 && soilCount === modelOnlySoil + 1, 'stream without usage');
 assert.equal(titleCount, modelOnlyTitles, 'auto title must only run for the first completed reply');
 const modelOnlyFootprint = [...document.querySelectorAll('.generation-footprint')].at(-1);
 assert.equal(modelOnlyFootprint.textContent, 'GPT-5.5', 'missing provider usage must not display fake tokens');
@@ -259,12 +260,12 @@ streamScenarios.push({
 send('取消这一轮');
 await waitFor(() => [...document.querySelectorAll('.assistant-text')].at(-1)?.textContent.includes('半截保留'), 'cancel partial');
 document.querySelector('#composerActionButton').click();
-await waitFor(() => historyPutCount === cancelSaves + 1, 'cancel final save');
+await waitFor(() => historyPutCount === cancelSaves + 2, 'cancel final save');
 assert.equal(activeAssistant().content, '半截保留');
 assert.equal(activeAssistant().finish_reason, 'cancelled');
 assert.equal(titleCount, cancelTitles, 'cancelled stream must not auto title');
 assert.equal(soilCount, cancelSoil, 'cancelled stream must not organize thought soil');
-assert.equal(historyPutCount, cancelSaves + 1, 'cancelled stream must save its final partial state once');
+assert.equal(historyPutCount, cancelSaves + 2, 'cancelled stream must save its final partial state once');
 
 const errorSaves = historyPutCount;
 const errorTitles = titleCount;
@@ -280,13 +281,13 @@ streamScenarios.push({
   },
 });
 send('错误这一轮');
-await waitFor(() => historyPutCount === errorSaves + 1, 'provider error final save');
+await waitFor(() => historyPutCount === errorSaves + 2, 'provider error final save');
 assert.equal(activeAssistant().content, '残页');
 assert.equal(activeAssistant().finish_reason, 'error');
 assert.match(activeAssistant().errorDetail, /^provider_unavailable: 上游模型暂时不可用。$/);
 assert.equal(titleCount, errorTitles, 'errored stream must not auto title');
 assert.equal(soilCount, errorSoil, 'errored stream must not organize thought soil');
-assert.equal(historyPutCount, errorSaves + 1, 'errored stream must save partial state once');
+assert.equal(historyPutCount, errorSaves + 2, 'errored stream must save partial state once');
 
 state.runControl.streamingEnabled = false;
 const jsonRequestIndex = chatBodies.length;
@@ -294,7 +295,7 @@ const jsonSaves = historyPutCount;
 send('关闭流式');
 await waitFor(() => [...document.querySelectorAll('.assistant-text')].at(-1)?.textContent.includes('json: 关闭流式'), 'non-streaming JSON reply');
 assert.equal(chatBodies[jsonRequestIndex].stream, undefined, 'streamingEnabled=false must keep the ordinary JSON request path');
-assert.ok(historyPutCount >= jsonSaves + 2, 'the existing JSON path keeps its placeholder and final persistence behavior');
+assert.equal(historyPutCount, jsonSaves + 2, 'JSON saves the human turn and final assistant reply without a placeholder');
 assert.equal(activeAssistant().usage.total_tokens, 35);
 
 await chat.importFlatMessages([{ role: 'user', content: 'old' }, { role: 'assistant', content: 'legacy reply' }]);

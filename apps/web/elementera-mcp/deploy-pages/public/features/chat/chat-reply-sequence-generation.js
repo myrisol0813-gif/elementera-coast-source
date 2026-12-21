@@ -8,7 +8,7 @@ import { localDateKey, localDateTimeKey } from './chat-local-time.js';
 const CONNECTING_TEXT = '正在连接当前模型……';
 
 export function createReplySequenceGenerator({runtime,toast,dogtalk,setHistory,composerState,renderMessages,patchAssistantStreamingText,saveHistory,voice,chatRequestContext,patchGeneratedVariant,autoTitle}){
-  async function generateSequence(conversationId,turnId,original,{dogtalkSubmission,crossWindowSubmission,reality}){
+  async function generateSequence(conversationId,turnId,original,{dogtalkSubmission,crossWindowSubmission,reality,humanSaved}){
     const turn=original.turns.find(t=>t.id===turnId);
     if(!turn)return false;
     const branch=activeBranch(turn),userId=branch.user?.id;
@@ -23,7 +23,7 @@ export function createReplySequenceGenerator({runtime,toast,dogtalk,setHistory,c
     let canonical=original,pending=null,started=false,ended=null,committed=0,partial='',lastModel=modelId;
     try{
       // Persist the human message before the server can acquire a run.
-      await saveHistory(conversationId,original);
+      if(!humanSaved)await saveHistory(conversationId,original);
       canonical=runtime.histories.get(conversationId)||original;
       if(controller.signal.aborted)return true;
       const payload={...(reality?{reality_context:reality}:{}),conversation_id:conversationId,source_turn_id:turnId,user_variant_id:userId,sequence_id:sequenceId,

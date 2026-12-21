@@ -328,13 +328,17 @@ const fromSoilIndex = await executeRegisteredTool(db, 'vault.search', {
 }, vaultContext);
 assert.equal(fromSoilIndex.results[0].kind, 'soil');
 
-// A removed conversation must not remain searchable through saved excerpts.
+// Deleting chat removes its original history; explicitly saved excerpts remain
+// independently readable, never linked back to a recoverable original message.
 await deleteConversation(db, conversation.id);
-assert.equal((await listTreasures(db)).items.length, 0, 'deleted chat stays hidden from treasure shelves');
-assert.equal((await listTreasures(db, { q: '书页' })).items.length, 0);
-await assert.rejects(() => updateTreasure(db, textFavorite.id, { notes: '不可复活已删窗口' }), TreasureError);
-assert.equal((await removeTreasure(db, textFavorite.id)).removed, false,
-  'deleted chat treasures cannot be mutated by the normal owner shelf endpoint');
+const kept=(await listTreasures(db)).items;
+assert.equal(kept.length,3);
+assert.ok(kept.every(t=>t.conversation_id!==conversation.id&&!t.turn_id&&!t.message_id));
+const vanished=await db.prepare('SELECT conversation_id FROM conversation_states WHERE conversation_id=?').bind(conversation.id).first();
+assert.equal(vanished,null);
+assert.equal((await listTreasures(db,{conversation_id:conversation.id})).items.length,0);
+assert.ok((await updateTreasure(db,textFavorite.id,{notes:'独立收藏仍可编辑'})));
+assert.equal((await removeTreasure(db,textFavorite.id)).removed,true);
 const chatFeature = readFileSync(new URL('../elementera-mcp/deploy-pages/public/features/chat.js', import.meta.url), 'utf8');
 const chatRenderPreview = readFileSync(new URL('../elementera-mcp/deploy-pages/public/features/chat/chat-render.js', import.meta.url), 'utf8');
 const chatActionsPreview = readFileSync(new URL('../elementera-mcp/deploy-pages/public/features/chat/chat-actions.js', import.meta.url), 'utf8');

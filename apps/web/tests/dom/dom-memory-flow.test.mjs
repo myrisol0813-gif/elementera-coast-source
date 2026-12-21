@@ -108,7 +108,7 @@ export async function runMemoryFlow() {
   let manualEntryCard = document.querySelector(`[data-entry-id="${manualEntry.id}"]`);
   manualEntryCard.querySelector('[data-action="memory:entry-delete"]').click();
   danger = await waitForDanger('删除这条记忆内容？');
-  assert.ok(danger.textContent.includes('删除后它会从对应库中移除，并不再参与召回。'));
+  assert.ok(danger.textContent.includes('将永久删除该条目并移出召回。已有聊天和外部备份会保留。'));
   cancelDanger(danger);
   await tick();
   assert.equal(Boolean(manualEntry.deleted_at), false, 'cancel must keep the memory entry');

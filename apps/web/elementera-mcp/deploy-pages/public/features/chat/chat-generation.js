@@ -1,3 +1,4 @@
+import { visibleCrossWindowFailure } from './chat-cross-window-errors.js';
 import { capturePlayback } from '../records-player.js';
 import { createManualImageSender, prepareAutonomousImageTurn, imageToolSucceeded } from './chat-manual-image.js';
 import { readReservedMediaRebase, ownsVariant } from './chat-media-rebase.js';
@@ -19,37 +20,6 @@ function soilIsBlank(soil = {}) {
     && !(Array.isArray(soil.hand_seeds) && soil.hand_seeds.length)
     && !String(soil.do_not_repeat || '').trim()
     && !(Array.isArray(soil.pocket_candidates) && soil.pocket_candidates.length);
-}
-
-function crossWindowFailureSection(error, deskSlip) {
-  const candidates = [deskSlip?.cross_window, error?.details?.cross_window, error?.details?.details?.cross_window];
-  return candidates.find((section, index) => section && typeof section === 'object' && (index !== 0 || section.mode !== 'off')) || null;
-}
-
-function visibleCrossWindowFailure(error, deskSlip) {
-  const section = crossWindowFailureSection(error, deskSlip);
-  if (!section || section.status !== '递送失败') return '';
-  const requested = Math.max(0, Number(section.requested_turns ?? section.total_requested_turns) || 0);
-  const loaded = Math.max(0, Number(section.loaded_turns ?? section.total_loaded_turns) || 0);
-  const attempted = Math.max(0, Number(section.attempted_delivered_turns ?? loaded) || 0);
-  const chars = Math.max(0, Number(section.attempted_chars ?? section.loaded_chars) || 0);
-  const estimated = Math.max(0, Number(section.attempted_estimated_tokens) || 0);
-  const type = String(section.provider_error_type || error?.type || 'request_failed');
-  const message = String(section.provider_error_message || error?.message || '模型请求失败。');
-  const tooLong = ['provider_context_limit', 'provider_body_limit'].includes(String(section.failure_reason || ''));
-  const head = tooLong
-    ? '这轮跨窗口读取内容太长，provider / 模型未能完成回复。前端没有偷偷裁剪内容，也没有假装递完。'
-    : '这轮跨窗口读取没有完成递送。前端没有偷偷裁剪内容，也没有假装递完。';
-  return [
-    head,
-    `requested_turns=${requested}`,
-    `loaded_turns=${loaded}`,
-    `attempted_delivered_turns=${attempted}`,
-    `attempted_chars=${chars}`,
-    ...(estimated ? [`estimated_tokens=${estimated}`] : []),
-    `provider_error_type=${type}`,
-    `provider_error_message=${message}`,
-  ].join('\n');
 }
 
 export function createChatGeneration({
@@ -88,14 +58,14 @@ export function createChatGeneration({
   }
   const generateSequence=createReplySequenceGenerator({runtime,toast,dogtalk,setHistory,composerState,renderMessages,patchAssistantStreamingText,saveHistory,voice,chatRequestContext,patchGeneratedVariant,autoTitle});
 
-  async function generate(conversationId, turnId, { dogtalkSubmission = null, crossWindowSubmission = null, reality = capturePlayback(runtime.histories.get(conversationId)?.context_settings) } = {}) {
+  async function generate(conversationId, turnId, { dogtalkSubmission = null, crossWindowSubmission = null, humanSaved = false, reality = capturePlayback(runtime.histories.get(conversationId)?.context_settings) } = {}) {
     if (runtime.generation || runtime.finalizing || runtime.deletedIds.has(conversationId)) return;
     const targetConversation = runtime.conversations.find((item) => item.id === conversationId);
     if (targetConversation?.room_type === 'lighthouse') return;
     const original = runtime.histories.get(conversationId);
     if(original&&!onlineHistoryFits(original)){toast('在线窗口剩余容量不足以生成回复，请保留历史并换新窗口。');return false;}
     if(original?.context_settings?.reply_sequence_enabled===true&&['main','radio'].includes(targetConversation?.room_type)&&targetConversation?.source!=='rikkahub')
-      return generateSequence(conversationId,turnId,original,{dogtalkSubmission,crossWindowSubmission,reality});
+      return generateSequence(conversationId,turnId,original,{dogtalkSubmission,crossWindowSubmission,reality,humanSaved});
     const appended = appendAssistantVariant(original, turnId, { content: CONNECTING_TEXT });
     if (!appended.turn || !appended.variant) return;
     setHistory(conversationId, appended.state);
@@ -264,7 +234,7 @@ export function createChatGeneration({
         return !!actual&&actual.id===original.id&&actual.content===original.content&&JSON.stringify(actual.attachments||[])===JSON.stringify(original.attachments||[]);
       }catch{return false;}
     });
-    if(accepted&&conversation?.room_type!=='lighthouse')await generate(id,appended.turn.id,turnPapers);
+    if(accepted&&conversation?.room_type!=='lighthouse')await generate(id,appended.turn.id,{...turnPapers,humanSaved:true});
     if (runtime.currentId === id) dogtalk?.mountComposer(ui.dogtalk, target);
     return accepted === true;
   }
