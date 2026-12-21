@@ -77,7 +77,7 @@
 .ec-spindle:after { content:''; position:absolute; inset:38%; background:linear-gradient(145deg,#fff,#758086 60%,#b9c2c0); border-radius:50%; box-shadow:.12cqw .3cqw .3cqw #000b; }
 .ec-glint { inset:1.35%; pointer-events:none; background:linear-gradient(130deg,#fffb,transparent 18%,#fff2 20%,#fff2 24%,transparent 24.4% 63%,#fff2 64%,transparent 72%),radial-gradient(circle at 42% 40%,transparent 60%,#14284025 74%,#fff2);
   border:.26cqw solid #bcccd478; box-shadow:inset .63cqw .7cqw .34cqw #ffffff50,inset -.4cqw -.6cqw .6cqw #c7eced44; }
-.ec-unit .ec-sticker { position:absolute; bottom:1.8cqw; right:2cqw; width:28cqw; transform:rotate(-7deg); filter:drop-shadow(.4cqw .65cqw .27cqw #1b222d69); }
+.ec-unit .ec-sticker { position:absolute; bottom:1.8cqw; right:2cqw; width:28cqw; transform:rotate(-7deg); }
 .ec-pad { background:linear-gradient(116deg,#ffffff0d,transparent 55%,#0002),var(--pad); color:#e3e5dc; padding:0 5.2cqw 6.2cqw; border-radius:8cqw; --side:var(--bottom); }
 .ec-cap { display:flex; align-items:center; justify-content:space-between; height:10.2cqw; padding:0 .88cqw; color:#dfebe6; font-size:2.95cqw; letter-spacing:.6cqw; }
 .ec-cap span { margin-left:auto; margin-right:3cqw; color:var(--special); font-size:4cqw; }

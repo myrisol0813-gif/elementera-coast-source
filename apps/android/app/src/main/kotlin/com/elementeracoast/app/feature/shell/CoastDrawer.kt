@@ -286,11 +286,11 @@ internal fun CoastDrawer(
                             Text("ORBIT  /  EC–01", color = orbitCaseInk, style = MaterialTheme.typography.labelSmall)
                         }
                         val decal = when (orbitSticker) {
-                            0 -> R.drawable.orbit_star
-                            1 -> R.drawable.orbit_moon
-                            2 -> R.drawable.orbit_note
-                            4 -> R.drawable.orbit_kite
-                            5 -> R.drawable.orbit_bloom
+                            0 -> R.drawable.orbit_sticker_binary_keys
+                            1 -> R.drawable.orbit_sticker_pixel_film
+                            2 -> R.drawable.orbit_sticker_retro_terminal
+                            4 -> R.drawable.orbit_sticker_orbit_disc
+                            5 -> R.drawable.orbit_sticker_bolt_cassette
                             else -> null
                         }
                         if (decal != null) androidx.compose.foundation.Image(painterResource(decal), null, Modifier.size(40.dp))
